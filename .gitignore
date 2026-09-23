@@ -1,0 +1,5 @@
+/build/
+/toolchain/
+/third_party/research/
+.minenano-save
+.minenano-save.tmp
