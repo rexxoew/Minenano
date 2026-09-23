@@ -9,12 +9,18 @@ The automated release script checks that:
 5. The desktop metadata ends with a blank line required by the FunKey SDK
    tutorial.
 
-Game-logic checks should also cover deterministic world initialization,
-movement, bedrock protection, mining, placement, and save/load round trips
-before changes to the world update code are accepted. Run `./tests/run.ps1` on
-Windows or `./tests/run.sh` on Linux.
+Game-logic checks cover world initialization and bedrock protection, movement,
+aiming, mining, inventory changes, placement, block selection, the wood-to-plank
+recipe, and save/load round trips. Run `./tests/run.ps1` on Windows or
+`./tests/run.sh` on Linux. `./tests/render-preview.ps1` builds the software
+renderer for the host and writes a 240x240 preview image.
 
-The initial validation also requires inspection of the ELF for static
-dependencies and a rendering run on RG Nano hardware. Neither physical
-hardware nor an emulator is available in the current workspace, so those
-checks must remain marked NOT RUN.
+On 2026-09-23, the game-logic checks, renderer preview, ARM release build and OPK
+verification passed. `readelf` confirmed ELF32 ARM, EABI5 hard-float, Cortex-A7,
+VFPv4 and NEON attributes; the binary has no `PT_INTERP` segment. The verifier
+also checks executable permission, launcher target, icon and desktop metadata.
+
+No RG Nano or emulator is available in this workspace. Device boot, actual
+input mapping, framebuffer rendering, save paths, FPS and peak RAM remain NOT
+RUN / NOT MEASURED. A successful host preview and valid OPK are not device
+validation.

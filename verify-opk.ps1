@@ -29,6 +29,10 @@ if ($elf.Length -lt 20 -or $elf[0] -ne 0x7f -or $elf[1] -ne 0x45 -or
     $elf[18] -ne 40 -or $elf[19] -ne 0) {
     throw 'Packaged executable is not a 32-bit ARM ELF.'
 }
+$flags = [BitConverter]::ToUInt32($elf, 36)
+if (($flags -band 0x05000000) -ne 0x05000000 -or ($flags -band 0x400) -eq 0) {
+    throw 'Packaged executable is not ARM EABI5 hard-float.'
+}
 $phoff = [BitConverter]::ToUInt32($elf, 28)
 $phentsize = [BitConverter]::ToUInt16($elf, 42)
 $phnum = [BitConverter]::ToUInt16($elf, 44)
@@ -42,5 +46,10 @@ for ($i = 0; $i -lt $phnum; $i++) {
 $desktopBytes = [System.IO.File]::ReadAllBytes((Join-Path $verifyDir 'minenano.funkey-s.desktop'))
 if ($desktopBytes.Length -lt 2 -or $desktopBytes[-1] -ne 10 -or $desktopBytes[-2] -ne 10) {
     throw 'Desktop metadata must end with an empty line for the FunKey launcher.'
+}
+$desktop = [System.Text.Encoding]::UTF8.GetString($desktopBytes)
+if ($desktop -notmatch '(?m)^Exec=minenano$' -or
+    $desktop -notmatch '(?m)^Icon=minenano$') {
+    throw 'Desktop metadata must launch the packaged minenano binary and icon.'
 }
 Write-Host "Valid OPK contents and ARM ELF: $opk"
