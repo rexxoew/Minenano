@@ -38,7 +38,7 @@ int game_save(const Game *game) {
     FILE *file = fopen(temp, "wb");
     if (!file) return 0;
     const char magic[8] = {'M','I','N','E','N','A','N','O'};
-    const uint32_t version = 1, width = WORLD_X, height = WORLD_Y, depth = WORLD_Z;
+    const uint32_t version = 2, width = WORLD_X, height = WORLD_Y, depth = WORLD_Z;
     const uint32_t hash = checksum(game->blocks, sizeof(game->blocks));
     const int ok = write_value(file, magic, sizeof(magic)) &&
         write_value(file, &version, sizeof(version)) &&
@@ -52,6 +52,7 @@ int game_save(const Game *game) {
         write_value(file, &game->yaw, sizeof(game->yaw)) &&
         write_value(file, &game->pitch, sizeof(game->pitch)) &&
         write_value(file, &game->selected_block, sizeof(game->selected_block)) &&
+        write_value(file, game->inventory, sizeof(game->inventory)) &&
         write_value(file, game->blocks, sizeof(game->blocks)) &&
         write_value(file, &game->changed_blocks, sizeof(game->changed_blocks)) &&
         fflush(file) == 0;
@@ -73,6 +74,7 @@ int game_load(Game *game) {
     uint32_t version, width, height, depth, hash;
     float x, y, z, yaw, pitch;
     uint8_t selected;
+    uint8_t inventory[BLOCK_COUNT];
     uint32_t changed_blocks;
     uint8_t *blocks = (uint8_t *)malloc(sizeof(game->blocks));
     if (!blocks) { fclose(file); return 0; }
@@ -86,11 +88,12 @@ int game_load(Game *game) {
         fread(&z, sizeof(z), 1, file) == 1 && fread(&yaw, sizeof(yaw), 1, file) == 1 &&
         fread(&pitch, sizeof(pitch), 1, file) == 1 &&
         fread(&selected, sizeof(selected), 1, file) == 1 &&
+        fread(inventory, 1, sizeof(inventory), file) == sizeof(inventory) &&
         fread(blocks, 1, sizeof(game->blocks), file) == sizeof(game->blocks) &&
         fread(&changed_blocks, sizeof(changed_blocks), 1, file) == 1;
     fclose(file);
     const char expected[8] = {'M','I','N','E','N','A','N','O'};
-    if (!ok || memcmp(magic, expected, sizeof(magic)) != 0 || version != 1 ||
+    if (!ok || memcmp(magic, expected, sizeof(magic)) != 0 || version != 2 ||
         width != WORLD_X || height != WORLD_Y || depth != WORLD_Z ||
         checksum(blocks, sizeof(game->blocks)) != hash ||
         !isfinite(x) || !isfinite(y) || !isfinite(z) || !isfinite(yaw) ||
@@ -103,7 +106,11 @@ int game_load(Game *game) {
     for (size_t i = 0; i < sizeof(game->blocks); ++i) {
         if (blocks[i] >= BLOCK_COUNT) { free(blocks); return 0; }
     }
+    for (size_t i = 0; i < sizeof(inventory); ++i) {
+        if (inventory[i] > 99) { free(blocks); return 0; }
+    }
     memcpy(game->blocks, blocks, sizeof(game->blocks));
+    memcpy(game->inventory, inventory, sizeof(game->inventory));
     free(blocks);
     game->x = x; game->y = y; game->z = z;
     game->yaw = yaw; game->pitch = pitch;

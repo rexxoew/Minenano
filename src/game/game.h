@@ -14,6 +14,7 @@ enum {
     BLOCK_STONE,
     BLOCK_WOOD,
     BLOCK_LEAVES,
+    BLOCK_PLANKS,
     BLOCK_BEDROCK,
     BLOCK_COUNT
 };
@@ -28,9 +29,10 @@ enum {
     INPUT_NEXT_BLOCK = 1u << 6,
     INPUT_SAVE = 1u << 7,
     INPUT_LOAD = 1u << 8,
-    INPUT_EXIT = 1u << 9,
-    INPUT_LOOK_UP = 1u << 10,
-    INPUT_LOOK_DOWN = 1u << 11
+    INPUT_CRAFT = 1u << 9,
+    INPUT_EXIT = 1u << 10,
+    INPUT_LOOK_UP = 1u << 11,
+    INPUT_LOOK_DOWN = 1u << 12
 };
 
 typedef struct {
@@ -38,6 +40,7 @@ typedef struct {
     float yaw;
     float pitch;
     uint8_t blocks[WORLD_X * WORLD_Y * WORLD_Z];
+    uint8_t inventory[BLOCK_COUNT];
     uint8_t selected_block;
     uint32_t changed_blocks;
 } Game;
@@ -47,5 +50,6 @@ void game_update(Game *game, uint32_t held, uint32_t pressed, float dt);
 uint8_t game_block(const Game *game, int x, int y, int z);
 int game_save(const Game *game);
 int game_load(Game *game);
+int game_craft(Game *game);
 
 #endif

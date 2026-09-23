@@ -5,6 +5,10 @@
 
 typedef struct { uint8_t r, g, b; } Color;
 
+#define RENDER_WIDTH 160
+#define RENDER_HEIGHT 160
+static uint32_t internal_pixels[RENDER_WIDTH * RENDER_HEIGHT];
+
 static Color block_color(uint8_t id) {
     switch (id) {
         case BLOCK_GRASS: return (Color){92, 169, 67};
@@ -12,6 +16,7 @@ static Color block_color(uint8_t id) {
         case BLOCK_STONE: return (Color){126, 128, 126};
         case BLOCK_WOOD: return (Color){133, 96, 54};
         case BLOCK_LEAVES: return (Color){58, 127, 54};
+        case BLOCK_PLANKS: return (Color){190, 150, 91};
         case BLOCK_BEDROCK: return (Color){53, 57, 62};
         default: return (Color){0, 0, 0};
     }
@@ -29,6 +34,51 @@ static uint32_t shade(Color c, float light, float fog) {
     const int gi = g > 255.0f ? 255 : (int)g;
     const int bi = b > 255.0f ? 255 : (int)b;
     return ((uint32_t)ri << 16) | ((uint32_t)gi << 8) | (uint32_t)bi;
+}
+
+static void rectangle(Fbdev *fb, int x, int y, int width, int height,
+                      uint32_t color) {
+    for (int py = y < 0 ? 0 : y; py < y + height && py < fb->height; ++py)
+        for (int px = x < 0 ? 0 : x; px < x + width && px < fb->width; ++px)
+            fb->pixels[(size_t)py * fb->width + px] = color;
+}
+
+static void draw_digit(Fbdev *fb, int x, int y, int digit, uint32_t color) {
+    static const uint8_t glyphs[10][5] = {
+        {7,5,5,5,7}, {2,6,2,2,7}, {7,1,7,4,7}, {7,1,7,1,7},
+        {5,5,7,1,1}, {7,4,7,1,7}, {7,4,7,5,7}, {7,1,1,1,1},
+        {7,5,7,5,7}, {7,5,7,1,7}
+    };
+    if (digit < 0 || digit > 9) return;
+    for (int row = 0; row < 5; ++row)
+        for (int col = 0; col < 3; ++col)
+            if (glyphs[digit][row] & (1u << (2 - col)))
+                rectangle(fb, x + col, y + row, 1, 1, color);
+}
+
+static void draw_hotbar(Fbdev *fb, const Game *game) {
+    static const uint8_t item_ids[] = {BLOCK_GRASS, BLOCK_DIRT, BLOCK_STONE,
+                                       BLOCK_WOOD, BLOCK_LEAVES, BLOCK_PLANKS};
+    const int slot_width = 18, gap = 2;
+    const int total_width = (int)(sizeof(item_ids)) * slot_width +
+                            ((int)sizeof(item_ids) - 1) * gap;
+    const int left = (fb->width - total_width) / 2;
+    const int top = fb->height - 22;
+    for (int i = 0; i < (int)sizeof(item_ids); ++i) {
+        const int x = left + i * (slot_width + gap);
+        const uint8_t id = item_ids[i];
+        rectangle(fb, x, top, slot_width, 20, 0x15202a);
+        const uint32_t border = id == game->selected_block ? 0xffd875 : 0x6c7981;
+        rectangle(fb, x, top, slot_width, 1, border);
+        rectangle(fb, x, top + 19, slot_width, 1, border);
+        rectangle(fb, x, top, 1, 20, border);
+        rectangle(fb, x + slot_width - 1, top, 1, 20, border);
+        rectangle(fb, x + 3, top + 3, 8, 7, pack(block_color(id)));
+        const int count = game->inventory[id];
+        if (count >= 10) draw_digit(fb, x + 4, top + 12, count / 10, 0xf2f2df);
+        draw_digit(fb, x + (count >= 10 ? 9 : 7), top + 12,
+                   count % 10, 0xf2f2df);
+    }
 }
 
 static int cast(const Game *game, float rx, float ry, float rz,
@@ -76,7 +126,7 @@ static int cast(const Game *game, float rx, float ry, float rz,
 }
 
 void voxel_renderer_draw(Fbdev *fb, const Game *game) {
-    const int w = fb->width, h = fb->height;
+    const int w = RENDER_WIDTH, h = RENDER_HEIGHT;
     const float dx = sinf(game->yaw), dz = cosf(game->yaw);
     const float plane_x = cosf(game->yaw) * 0.68f;
     const float plane_z = -sinf(game->yaw) * 0.68f;
@@ -107,14 +157,25 @@ void voxel_renderer_draw(Fbdev *fb, const Game *game) {
                     color = (uint32_t)(g << 16) | (uint32_t)((g + 24) << 8) | 36u;
                 }
             }
-            fb->pixels[(size_t)y * w + x] = color;
+            internal_pixels[(size_t)y * w + x] = color;
         }
     }
 
-    const int cx = w / 2, cy = h / 2;
+    for (int y = 0; y < fb->height; ++y) {
+        const int source_y = y * RENDER_HEIGHT / fb->height;
+        for (int x = 0; x < fb->width; ++x) {
+            const int source_x = x * RENDER_WIDTH / fb->width;
+            fb->pixels[(size_t)y * fb->width + x] =
+                internal_pixels[(size_t)source_y * RENDER_WIDTH + source_x];
+        }
+    }
+
     const uint32_t white = pack((Color){238, 236, 216});
     for (int i = -3; i <= 3; ++i) {
-        fb->pixels[(size_t)cy * w + cx + i] = white;
-        fb->pixels[(size_t)(cy + i) * w + cx] = white;
+        const int cross_x = fb->width / 2;
+        const int cross_y = fb->height / 2;
+        fb->pixels[(size_t)cross_y * fb->width + cross_x + i] = white;
+        fb->pixels[(size_t)(cross_y + i) * fb->width + cross_x] = white;
     }
+    draw_hotbar(fb, game);
 }

@@ -105,8 +105,10 @@ static void interact(Game *game, int place) {
     int hx, hy, hz, lx, ly, lz;
     if (!ray_target(game, &hx, &hy, &hz, &lx, &ly, &lz)) return;
     if (!place) {
-        if (game_block(game, hx, hy, hz) == BLOCK_BEDROCK) return;
+        const uint8_t harvested = game_block(game, hx, hy, hz);
+        if (harvested == BLOCK_BEDROCK) return;
         game->blocks[index_of(hx, hy, hz)] = BLOCK_AIR;
+        if (game->inventory[harvested] < 99) game->inventory[harvested]++;
         game->changed_blocks++;
         return;
     }
@@ -119,8 +121,9 @@ static void interact(Game *game, int place) {
                                 head > (float)ly && feet < (float)(ly + 1);
     if (overlaps_player || game_block(game, lx, ly, lz) != BLOCK_AIR ||
         lx < 0 || lx >= WORLD_X || ly < 1 || ly >= WORLD_Y - 1 ||
-        lz < 0 || lz >= WORLD_Z) return;
+        lz < 0 || lz >= WORLD_Z || game->inventory[game->selected_block] == 0) return;
     game->blocks[index_of(lx, ly, lz)] = game->selected_block;
+    game->inventory[game->selected_block]--;
     game->changed_blocks++;
 }
 
@@ -128,6 +131,8 @@ void game_init(Game *game) {
     for (size_t i = 0; i < sizeof(game->blocks); ++i) game->blocks[i] = BLOCK_AIR;
     game->yaw = 0.0f;
     game->pitch = -0.18f;
+    for (size_t i = 0; i < BLOCK_COUNT; ++i) game->inventory[i] = 0;
+    game->inventory[BLOCK_DIRT] = 20;
     game->selected_block = BLOCK_DIRT;
     game->changed_blocks = 0;
     generate_world(game);
@@ -169,10 +174,21 @@ void game_update(Game *game, uint32_t held, uint32_t pressed, float dt) {
     }
     if (pressed & INPUT_BREAK) interact(game, 0);
     if (pressed & INPUT_PLACE) interact(game, 1);
+    if (pressed & INPUT_CRAFT) (void)game_craft(game);
     if (pressed & INPUT_NEXT_BLOCK) {
-        game->selected_block++;
-        if (game->selected_block >= BLOCK_COUNT ||
-            game->selected_block == BLOCK_BEDROCK)
-            game->selected_block = BLOCK_GRASS;
+        for (int i = 0; i < BLOCK_COUNT; ++i) {
+            game->selected_block++;
+            if (game->selected_block >= BLOCK_BEDROCK)
+                game->selected_block = BLOCK_GRASS;
+            if (game->inventory[game->selected_block] > 0) break;
+        }
     }
+}
+
+int game_craft(Game *game) {
+    if (game->inventory[BLOCK_WOOD] == 0 ||
+        game->inventory[BLOCK_PLANKS] > 95) return 0;
+    game->inventory[BLOCK_WOOD]--;
+    game->inventory[BLOCK_PLANKS] += 4;
+    return 1;
 }

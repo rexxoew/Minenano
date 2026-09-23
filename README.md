@@ -41,6 +41,8 @@ Launcher and OS variants can differ; see `docs/PORTING.md`.
 
 Controls: D-pad moves and turns, X/Y aim up/down, A breaks a block, B places a
 block, Select changes the block, Mode or F5 saves, Thumb-R or F9 loads, and
-Start exits. Saves use `$HOME/.minenano-save` (or the working directory when
-`HOME` is unset). The current slice has no inventory, crafting, audio or
-measured frame-rate result. See `ROADMAP.md` and `docs/`.
+Thumb-L or E crafts one wood block into four planks. A six-slot hotbar shows
+your available blocks. Saves use `$HOME/.minenano-save` (or the working
+directory when `HOME` is unset). The current slice has no entities or audio,
+and its frame rate has not been measured on the handheld. See `ROADMAP.md` and
+`docs/`.

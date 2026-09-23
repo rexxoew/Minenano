@@ -27,6 +27,7 @@ static uint32_t key_action(unsigned short code) {
         case BTN_SELECT: case KEY_C: return INPUT_NEXT_BLOCK;
         case BTN_MODE: case KEY_F5: return INPUT_SAVE;
         case BTN_THUMBR: case KEY_F9: return INPUT_LOAD;
+        case BTN_THUMBL: case KEY_E: return INPUT_CRAFT;
         case BTN_START: case KEY_ESC: return INPUT_EXIT;
         default: return 0;
     }

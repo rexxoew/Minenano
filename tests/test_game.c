@@ -13,6 +13,7 @@
 int main(void) {
     Game game;
     game_init(&game);
+    CHECK(game.inventory[BLOCK_DIRT] == 20);
     CHECK(game.x > 0.0f && game.x < WORLD_X);
     CHECK(game.z > 0.0f && game.z < WORLD_Z);
     CHECK(game.y > 1.0f && game.y < WORLD_Y);
@@ -34,11 +35,16 @@ int main(void) {
     const unsigned long after_break = game.changed_blocks;
     game_update(&game, 0, INPUT_PLACE, 0.016f);
     CHECK(game.changed_blocks > after_break);
+    CHECK(game.inventory[BLOCK_DIRT] < 20);
     game_update(&game, 0, INPUT_NEXT_BLOCK, 0.016f);
     CHECK(game.selected_block != BLOCK_AIR && game.selected_block != BLOCK_BEDROCK);
+    game.inventory[BLOCK_WOOD] = 1;
+    CHECK(game_craft(&game));
+    CHECK(game.inventory[BLOCK_WOOD] == 0 && game.inventory[BLOCK_PLANKS] == 4);
     const float saved_x = game.x, saved_yaw = game.yaw;
     const uint32_t saved_changes = game.changed_blocks;
     const uint8_t saved_block = game_block(&game, 32, 0, 32);
+    const uint8_t saved_planks = game.inventory[BLOCK_PLANKS];
     CHECK(game_save(&game));
     game.x = 10.0f;
     game.yaw = 2.0f;
@@ -47,6 +53,7 @@ int main(void) {
     CHECK(game.x == saved_x && game.yaw == saved_yaw);
     CHECK(game.changed_blocks == saved_changes);
     CHECK(game.blocks[0] == BLOCK_BEDROCK);
+    CHECK(game.inventory[BLOCK_PLANKS] == saved_planks);
     CHECK(game_block(&game, 32, 0, 32) == saved_block);
     puts("game logic checks passed");
     return 0;
