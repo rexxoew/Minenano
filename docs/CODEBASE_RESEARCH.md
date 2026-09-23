@@ -18,6 +18,8 @@ Do not begin with SwedenMC. The current repository instead establishes an
 original, dependency-free framebuffer/OPK path. Revisit a game-code base only
 after finding an authoritative source repository and a redistributable license
 that fits this project. A clean-room voxel slice remains the safe baseline.
+The current SwedenMC revision and the reasons it was not built or imported are
+recorded in [`BASELINE.md`](BASELINE.md).
 
 ## Sources and open questions
 
