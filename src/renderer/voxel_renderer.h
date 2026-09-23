@@ -4,6 +4,7 @@
 #include "fbdev.h"
 #include "game.h"
 
+int voxel_renderer_load_atlas(const char *path);
 void voxel_renderer_draw(Fbdev *fb, const Game *game);
 
 #endif

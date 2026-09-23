@@ -2,10 +2,12 @@
 set -euo pipefail
 root="$(cd "$(dirname "$0")/.." && pwd)"
 "$root/scripts/build.sh"
+python3 "$root/scripts/generate_texture_atlas.py"
 stage="$root/build/opk"
 mkdir -p "$stage" "$root/dist"
 cp "$root/build/armv7/minenano" "$stage/minenano"
 cp "$root/assets/minenano.funkey-s.desktop" "$stage/minenano.funkey-s.desktop"
+cp "$root/assets/minenano-atlas.ppm" "$stage/minenano-atlas.ppm"
 chmod +x "$stage/minenano"
 python3 - "$stage/minenano.funkey-s.desktop" <<'PY'
 import pathlib, sys

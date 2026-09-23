@@ -2,12 +2,64 @@
 
 #include <math.h>
 #include <stddef.h>
+#include <stdio.h>
 
 typedef struct { uint8_t r, g, b; } Color;
 
+#ifndef RENDER_WIDTH
 #define RENDER_WIDTH 160
+#endif
+#ifndef RENDER_HEIGHT
 #define RENDER_HEIGHT 160
+#endif
+#define TILE_SIZE 16
+#define ATLAS_COLUMNS 4
+#define ATLAS_WIDTH (TILE_SIZE * ATLAS_COLUMNS)
+#define ATLAS_HEIGHT (TILE_SIZE * 2)
+#define ATLAS_BYTES (ATLAS_WIDTH * ATLAS_HEIGHT * 3)
+
 static uint32_t internal_pixels[RENDER_WIDTH * RENDER_HEIGHT];
+static uint8_t texture_atlas[ATLAS_BYTES];
+static int atlas_loaded;
+
+static int ppm_token(FILE *file, char *token, size_t capacity) {
+    int ch;
+    do {
+        ch = fgetc(file);
+        if (ch == '#') {
+            do { ch = fgetc(file); } while (ch != '\n' && ch != EOF);
+        }
+    } while (ch != EOF && (ch == ' ' || ch == '\t' || ch == '\r' || ch == '\n'));
+    if (ch == EOF || capacity < 2) return 0;
+    size_t length = 0;
+    do {
+        if (length + 1 >= capacity) return 0;
+        token[length++] = (char)ch;
+        ch = fgetc(file);
+    } while (ch != EOF && ch != ' ' && ch != '\t' && ch != '\r' && ch != '\n');
+    token[length] = '\0';
+    return 1;
+}
+
+int voxel_renderer_load_atlas(const char *path) {
+    char magic[8], width[8], height[8], maximum[8];
+    FILE *file = fopen(path, "rb");
+    if (!file) return 0;
+    const int header_ok = ppm_token(file, magic, sizeof(magic)) &&
+        ppm_token(file, width, sizeof(width)) &&
+        ppm_token(file, height, sizeof(height)) &&
+        ppm_token(file, maximum, sizeof(maximum)) &&
+        magic[0] == 'P' && magic[1] == '6' && magic[2] == '\0' &&
+        width[0] == '6' && width[1] == '4' && width[2] == '\0' &&
+        height[0] == '3' && height[1] == '2' && height[2] == '\0' &&
+        maximum[0] == '2' && maximum[1] == '5' && maximum[2] == '5' &&
+        maximum[3] == '\0';
+    const size_t read = header_ok ? fread(texture_atlas, 1, sizeof(texture_atlas), file) : 0;
+    const int has_extra = fgetc(file);
+    fclose(file);
+    atlas_loaded = header_ok && read == sizeof(texture_atlas) && has_extra == EOF;
+    return atlas_loaded;
+}
 
 static Color block_color(uint8_t id) {
     switch (id) {
@@ -20,6 +72,38 @@ static Color block_color(uint8_t id) {
         case BLOCK_BEDROCK: return (Color){53, 57, 62};
         default: return (Color){0, 0, 0};
     }
+}
+
+static Color sample_texture(uint8_t id, int axis, int step,
+                            float world_x, float world_y, float world_z) {
+    unsigned tile = 3;
+    switch (id) {
+        case BLOCK_GRASS:
+            tile = axis == 0 ? (step < 0 ? 0u : 2u) : 1u;
+            break;
+        case BLOCK_DIRT: tile = 2; break;
+        case BLOCK_STONE: case BLOCK_BEDROCK: tile = 3; break;
+        case BLOCK_WOOD: tile = axis == 0 ? 5u : 4u; break;
+        case BLOCK_LEAVES: tile = 6; break;
+        case BLOCK_PLANKS: tile = 7; break;
+        default: tile = 3; break;
+    }
+
+    float u, v;
+    if (axis == 0) { u = world_x; v = world_z; }
+    else if (axis == 1) { u = world_z; v = world_y; }
+    else { u = world_x; v = world_y; }
+    u -= floorf(u);
+    v -= floorf(v);
+    int tx = (int)(u * TILE_SIZE);
+    int ty = (int)((1.0f - v) * TILE_SIZE);
+    if (tx >= TILE_SIZE) tx = TILE_SIZE - 1;
+    if (ty >= TILE_SIZE) ty = TILE_SIZE - 1;
+    const size_t offset =
+        ((size_t)(tile / ATLAS_COLUMNS * TILE_SIZE + (unsigned)ty) * ATLAS_WIDTH +
+         (size_t)(tile % ATLAS_COLUMNS * TILE_SIZE + (unsigned)tx)) * 3;
+    return (Color){texture_atlas[offset], texture_atlas[offset + 1],
+                   texture_atlas[offset + 2]};
 }
 
 static uint32_t pack(Color c) {
@@ -82,7 +166,8 @@ static void draw_hotbar(Fbdev *fb, const Game *game) {
 }
 
 static int cast(const Game *game, float rx, float ry, float rz,
-                uint8_t *block, int *face, float *distance) {
+                uint8_t *block, int *face_axis, int *face_step,
+                float *distance) {
     const float px = game->x, py = game->y, pz = game->z;
     int x = (int)floorf(px), y = (int)floorf(py), z = (int)floorf(pz);
     const int sx = rx < 0.0f ? -1 : 1;
@@ -94,27 +179,34 @@ static int cast(const Game *game, float rx, float ry, float rz,
     float tx = rx < 0.0f ? (px - x) * ddx : (x + 1.0f - px) * ddx;
     float ty = ry < 0.0f ? (py - y) * ddy : (y + 1.0f - py) * ddy;
     float tz = rz < 0.0f ? (pz - z) * ddz : (z + 1.0f - pz) * ddz;
-    int last_face = 0;
+    int entered_axis = 0, entered_step = 0;
+    float travelled = 0.0f;
     for (int step = 0; step < 40; ++step) {
         if (y >= WORLD_Y) { *block = BLOCK_AIR; return 0; }
         if (y < 0 || x < 0 || x >= WORLD_X || z < 0 || z >= WORLD_Z) {
             *block = BLOCK_BEDROCK;
-            *face = last_face;
+            *face_axis = entered_axis;
+            *face_step = entered_step;
+            *distance = travelled;
             return 1;
         }
         const uint8_t id = game_block(game, x, y, z);
         if (id != BLOCK_AIR) {
             *block = id;
-            *face = last_face;
-            *distance = (tx < ty ? (tx < tz ? tx : tz) : (ty < tz ? ty : tz));
+            *face_axis = entered_axis;
+            *face_step = entered_step;
+            *distance = travelled;
             return 1;
         }
         if (tx < ty && tx < tz) {
-            *distance = tx; x += sx; tx += ddx; last_face = 1;
+            travelled = tx; x += sx; tx += ddx;
+            entered_axis = 1; entered_step = sx;
         } else if (ty < tz) {
-            *distance = ty; y += sy; ty += ddy; last_face = 0;
+            travelled = ty; y += sy; ty += ddy;
+            entered_axis = 0; entered_step = sy;
         } else {
-            *distance = tz; z += sz; tz += ddz; last_face = 2;
+            travelled = tz; z += sz; tz += ddz;
+            entered_axis = 2; entered_step = sz;
         }
         if (x < 0 || x >= WORLD_X || y < 0 || z < 0 || z >= WORLD_Z) {
             *block = BLOCK_AIR;
@@ -140,13 +232,22 @@ void voxel_renderer_draw(Fbdev *fb, const Game *game) {
             const float rx = dx + plane_x * screen_x;
             const float rz = dz + plane_z * screen_x;
             uint8_t id;
-            int face;
+            int face_axis, face_step;
             float distance = 0.0f;
             uint32_t color;
-            const int hit = cast(game, rx, ry, rz, &id, &face, &distance);
+            const int hit = cast(game, rx, ry, rz, &id, &face_axis, &face_step,
+                                 &distance);
             if (hit) {
-                Color base = block_color(id);
-                const float light = face == 0 ? 1.12f : (face == 1 ? 0.83f : 0.69f);
+                const float hit_x = game->x + rx * distance;
+                const float hit_y = game->y + ry * distance;
+                const float hit_z = game->z + rz * distance;
+                const Color base = atlas_loaded ?
+                    sample_texture(id, face_axis, face_step, hit_x, hit_y, hit_z) :
+                    block_color(id);
+                const float light = face_axis == 0 ?
+                    (face_step < 0 ? 1.12f : 0.62f) :
+                    (face_axis == 1 ? (face_step > 0 ? 0.88f : 0.79f) :
+                                      (face_step < 0 ? 0.74f : 0.83f));
                 const float fog = distance > 17.0f ? 0.78f : distance / 22.0f;
                 color = shade(base, light, fog);
             } else {

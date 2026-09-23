@@ -66,7 +66,24 @@ static void generate_world(Game *game) {
                         if (radius > 2 || (x == tx && z == tz && y <= ground + 3)) continue;
                         if (game->blocks[index_of(x, y, z)] == BLOCK_AIR)
                             game->blocks[index_of(x, y, z)] = BLOCK_LEAVES;
-                    }
+            }
+        }
+    }
+
+    /* A small exposed stone outcrop gives the starting valley a rocky landmark. */
+    for (int dz = -2; dz <= 2; ++dz) {
+        for (int dx = -2; dx <= 2; ++dx) {
+            const int radius = dx * dx + dz * dz;
+            const int levels = radius <= 1 ? 3 : (radius <= 5 ? 2 :
+                                (radius <= 8 ? 1 : 0));
+            const int x = 33 + dx, z = 41 + dz;
+            const int base = surface_y(game, (float)x + 0.5f,
+                                       (float)z + 0.5f);
+            for (int level = 1; level <= levels; ++level) {
+                const int y = base + level;
+                if (y < WORLD_Y - 1)
+                    game->blocks[index_of(x, y, z)] = BLOCK_STONE;
+            }
         }
     }
 }

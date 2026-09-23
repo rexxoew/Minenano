@@ -1,8 +1,8 @@
 # Legal and provenance
 
-Minenano's current C files and icon are original work created for this
-repository. The project uses its MIT license and contains no Minecraft assets,
-audio, Java archives, or Mojang binaries.
+Minenano's current C files, icon and procedural pixel-art atlas are original
+work created for this repository. The project uses its MIT license and
+contains no Minecraft assets, audio, Java archives, or Mojang binaries.
 
 SwedenMC is a useful technical reference for the breadth of a C Beta 1.7.3
 client. Its upstream README says it is translated from decompiled Java source

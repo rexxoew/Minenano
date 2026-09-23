@@ -8,11 +8,12 @@
    save/load. The host logic checks pass; physical controls remain unverified.
 3. **World — partial:** terrain and bounded persistence work; chunk streaming,
    larger worlds and broader save compatibility remain.
-4. **Game systems — partial:** one recipe and hotbar exist. Add gravity/jump,
-   fuller collision, menu/options, entities and audio.
-5. **Device validation and optimization — pending:** first confirm boot, input,
-   framebuffer, save path, stability and memory on the RG Nano; then benchmark
-   resolution and frame pacing before tuning for FPS.
+4. **Texture milestone — implemented locally:** generated original 16x16 tiles,
+   per-face UVs, startup PPM loading, a 240x240 screenshot and a four-resolution
+   host benchmark are in place. The atlas is part of the OPK.
+5. **Device validation and profiling — pending:** first confirm boot, input,
+   framebuffer, save path and stability on RG Nano; then measure resolution,
+   FPS and memory there. No additional gameplay is planned before those checks.
 
 Each milestone must be built and tried on hardware before its status is marked
 complete. The project does not claim a Minecraft Beta 1.7.3 implementation.

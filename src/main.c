@@ -13,6 +13,33 @@
 #include <unistd.h>
 
 #define MAX_INPUTS 8
+#define ATLAS_NAME "minenano-atlas.ppm"
+
+static int load_atlas_near(const char *program_path) {
+    char path[512];
+    const char *slash = program_path ? strrchr(program_path, '/') : NULL;
+    if (!slash) return 0;
+    const size_t directory_length = (size_t)(slash - program_path) + 1;
+    if (directory_length + sizeof(ATLAS_NAME) <= sizeof(path)) {
+        memcpy(path, program_path, directory_length);
+        memcpy(path + directory_length, ATLAS_NAME, sizeof(ATLAS_NAME));
+        if (voxel_renderer_load_atlas(path)) return 1;
+    }
+    return 0;
+}
+
+static int load_atlas(const char *program_path) {
+    char executable[512];
+    const ssize_t executable_length = readlink("/proc/self/exe", executable,
+                                               sizeof(executable) - 1);
+    if (executable_length > 0) {
+        executable[executable_length] = '\0';
+        if (load_atlas_near(executable)) return 1;
+    }
+    if (load_atlas_near(program_path)) return 1;
+    if (voxel_renderer_load_atlas(ATLAS_NAME)) return 1;
+    return voxel_renderer_load_atlas("assets/" ATLAS_NAME);
+}
 
 static uint32_t key_action(unsigned short code) {
     switch (code) {
@@ -61,7 +88,12 @@ static void consume_events(const struct pollfd *poll_fds, const int fds[],
     }
 }
 
-int main(void) {
+int main(int argc, char **argv) {
+    (void)argc;
+    if (!load_atlas(argv[0])) {
+        (void)fprintf(stderr, "minenano: could not load %s\n", ATLAS_NAME);
+        return 1;
+    }
     Fbdev fb;
     if (fbdev_open(&fb, "/dev/fb0") != 0) {
         (void)fprintf(stderr, "minenano: could not open /dev/fb0: %s\n",

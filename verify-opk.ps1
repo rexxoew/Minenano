@@ -20,8 +20,14 @@ if (-not $binaryMode -or $binaryMode -notmatch '^-rwx') {
 }
 & $unsquashfsPath -f -d $verifyDir $opk
 if ($LASTEXITCODE -ne 0) { throw 'SquashFS extraction failed.' }
-foreach ($name in @('minenano', 'minenano.png', 'minenano.funkey-s.desktop')) {
+foreach ($name in @('minenano', 'minenano.png', 'minenano.funkey-s.desktop',
+                    'minenano-atlas.ppm')) {
     if (-not (Test-Path (Join-Path $verifyDir $name))) { throw "OPK is missing $name" }
+}
+$atlasBytes = [System.IO.File]::ReadAllBytes((Join-Path $verifyDir 'minenano-atlas.ppm'))
+$atlasHeader = [System.Text.Encoding]::ASCII.GetString($atlasBytes, 0, [Math]::Min(13, $atlasBytes.Length))
+if ($atlasBytes.Length -ne 6157 -or $atlasHeader -ne "P6`n64 32`n255`n") {
+    throw 'OPK atlas must be a 64x32 binary PPM with 16x16 tiles.'
 }
 $elf = [System.IO.File]::ReadAllBytes((Join-Path $verifyDir 'minenano'))
 if ($elf.Length -lt 20 -or $elf[0] -ne 0x7f -or $elf[1] -ne 0x45 -or

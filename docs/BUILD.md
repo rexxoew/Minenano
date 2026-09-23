@@ -14,7 +14,21 @@ Requirements: Zig 0.13 or newer, Python 3, and MSYS2 `squashfs-tools`.
 
 The checked-in `build-release.ps1` compiles the C sources for
 `arm-linux-musleabihf`, statically links, packs SquashFS using gzip, extracts
-the OPK back, and checks the ELF machine id and launcher metadata.
+the OPK back, and checks ARM EABI5 hard-float, launcher metadata, icon and the
+included atlas.
+
+Regenerate the original atlas with `python scripts/generate_texture_atlas.py`.
+The preview script compiles the software renderer for Windows and accepts a
+camera angle, for example:
+
+```powershell
+./tests/render-preview.ps1 -Yaw 0.9 -Pitch 0.12 -OutputName renderer-preview-showcase
+./tests/benchmark-renderer.ps1
+```
+
+The benchmark compares internal resolutions 240, 200, 180 and 160 while
+rendering to a simulated 240x240 back-buffer. Its numbers are host measurements
+only, not RG Nano performance.
 
 ## Linux host
 
@@ -27,7 +41,8 @@ uses Zig too, to match the Windows bootstrap build.
 
 The package should be `dist/minenano.opk`; `dist/SHA256SUMS.txt` contains its
 SHA-256 digest. The OPK is a SquashFS archive with gzip compression and uses a
-`.desktop` filename ending in `.funkey-s.desktop`.
+`.desktop` filename ending in `.funkey-s.desktop`. It contains the executable,
+atlas, icon and desktop entry.
 
 `build/armv7/minenano` is an ELF executable. A successful build and a
 successful SquashFS extraction are not evidence that a device can launch it.
