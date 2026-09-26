@@ -1,17 +1,90 @@
 # Current limitations
 
 * This is an early software prototype, not a feature-complete game.
-* The framebuffer has not been opened on an RG Nano.
-* Controller input mapping and launcher startup have not been tested on the
-  target firmware.
-* Movement has simple terrain collision but no gravity, jumping or full AABB
-  player physics. There is no menu, chunk streaming or larger-world save.
-* Inventory is limited to six block types and one crafting recipe. There are no
-  entities, audio or multiplayer.
-* The original atlas uses simple opaque pixel patterns and nearest sampling;
-  it has no transparency or texture animation. It has only been viewed in a
-  host preview.
-* Host benchmark numbers do not establish RG Nano FPS. Peak application RAM
-  and compatibility across OS variants are unknown.
+* The framebuffer has not been opened on an RG Nano. Everything below the
+  rendering and input abstraction still needs a physical-device pass; an
+  unreadable `/dev/input/event*` now at least shows a message on the panel instead
+  of exiting silently.
+* **Saves are MNR2 only.** A world is a small `world.dat` manifest plus one
+  `r.<x>.<z>.mnr` region file per 16x16 chunk columns. The legacy
+  `minenano-save.dat` (formats up to v12) is **kept on disk but never read,
+  written or imported**; a first run without `world.dat` creates a new world
+  and reports that the old save was left alone. There is no importer yet, and
+  device-side save/load has not been tested on the RG Nano.
+* The save location is probed for writability, but which directories are actually
+  writable on each RG Nano firmware image is unverified. Use `MINENANO_SAVE_DIR`
+  to force a known-good location such as the SD card.
+* Input is not grabbed, so firmware/system key chords can still receive their
+  events. The camera map follows the Nintendo diamond (X up, B down, Y left,
+  A right) and the pure mapper now has host tests for key aliases and chords;
+  full evdev reading and physical controls still need testing on an RG Nano.
+  `L` places on release and is the modifier only while a chord partner is
+  pressed during the press, with an explicit state machine and host tests; how
+  that split feels on the physical shoulder still needs device testing.
+* Movement has terrain collision, jump, gravity, step-up and water physics,
+  plus falling damage, drowning, health/food and a recovery-based respawn.
+  There is still no full AABB physics (collision is leading-edge plus body
+  clearance) and no hunger drain.
+* There is a **startup title screen** with continue / new world / game mode /
+  settings / quit, and a **Survival/Creative** mode switch (creative is
+  invincible, breaks in one hit and places for free). Creative has no flight
+  and no separate item picker: it reuses the same inventory list, just without
+  the stock filter. There is still only one world slot — no world list, naming
+  or deletion — and the startup menu has no animated background or music.
+* The world is a **finite 864x864x128 map** (54x54 chunk columns, 4x4 region
+  files) with a bounded 5x5 column cache (about 1.56 MiB of block/metadata).
+  Streaming advances at most one 16^3 section per loop step; there is no
+  worker thread and no mesh cache. A chunk that is not resident is never
+  treated as air: reads return bedrock, edits are rejected and the raycaster
+  stops in haze, so the player waits at a loading border instead of walking
+   into a hole. The 7x7 cache exists but stays disabled pending the LOD2 gate.
+   Device-side throughput is no longer in that list: the device's own calibration
+   screen has measured it (`NANO_PERFORMANCE_PROFILE.md` §2). Region compaction
+   and the 7x7 window still are.
+* **The distance beyond the window is LOD1 only.** 2x2x2 cells derived
+   straight from the seed (805,984 bytes, 224x224 blocks) extend the horizon
+   under the FAR preset, but LOD2/LOD3/LOD4 do not exist yet — the plan stops
+   after LOD1 by agreement. At that resolution caves are not resolved, and
+   water, foliage and structures aggregate into a single dominant block. The
+   distant walk now has the same empty-section skip the detailed walk has, and
+   it is byte-identical to the plain walk; measured, it removed 49% of the
+   distant cell steps on `relief` and cut the cost the level adds from +8.62 to
+   +3.01 ms (`LOD1_PERFORMANCE.md`). Host A/B captures exist; **no RG Nano FPS
+   or RAM number has been measured for the hierarchy**, so whether the far
+   preset is usable on the device is still open.
+* **The horizon silhouette is worldgen, not a renderer artefact.** A probe of
+   the generator along the relief camera's view direction returns a plateau at
+   height 74–81 over more than 200 blocks — a +-3 block variation that
+   silhouettes as a straight top edge, and at 2-block LOD1 resolution it has a
+   flat top. Three shading defects made it read as a wall (a 28% contact-shading
+   darkening applied to the whole horizon, fog saturating at 0.90 instead of
+   1.00, and a texture cutoff before the fog distance) and all three are fixed.
+   Rounding the silhouette itself needs a finer representation or different
+   terrain, and neither is in scope for this phase.
+* **The L press/release feel is untuned on the device.** The rule is
+   partner-driven, not time-based: releasing `L` places the block unless a
+   chord partner (`A`/`B`/`X`/`Y` or `←`/`→`) was pressed *during* the press, in
+   which case it is the modifier. There is no tap threshold to tune any more,
+   but whether a 250 ms shoulder press and a deliberate chord feel right on the
+   RG Nano still needs hands-on testing; the states are exercised by
+   `tests/test_input_tap_hold.c` and `tests/test_lod_input.c`.
+* The inventory browser lists placeable block types, eight material counts and
+  equipped pickaxe durability. Pickaxes now cover wood (60 uses), stone (132),
+  iron (251) and diamond (1562), and the recipe browser can make all four
+  tiers. A contextual furnace accepts iron/gold ore and coal, planks/logs or
+  sticks as fuel, then produces ingots; up to 16 sparse furnace records persist
+  in v10+ saves. Crafting remains a quick sequence/browser, not the Beta
+  2x2/3x3 grid. The 97 internal IDs map to Beta IDs 0–96, but many textures,
+  metadata/states, geometry, collision rules, mining drops and interactions are
+  still generic or absent. A full inventory keeps a block in place when its
+  drop cannot be collected.
+* Water is non-solid but fully opaque when rendered, and there is no bucket, so it
+  cannot be placed. Static water does not flow.
+* Leaves, glass, plants and rails use binary cutout (clear texels continue the
+  ray); there is still no sorted translucency for water or ice.
+* There are no entities beyond fixed-pool item drops, audio or multiplayer.
+* Host benchmark numbers do not establish RG Nano FPS and were measured on a
+  shared workstation with a few percent of run-to-run variance. Peak application
+  RAM and compatibility across OS variants are unknown.
 * The SwedenMC codebase is reference-only because its repository has no
   redistribution license and describes a decompiled-source origin.

@@ -1,0 +1,46 @@
+# minenano nano performance profile v1
+# Written by the in-game PERFORMANCE CALIBRATION screen on the
+# device that produced it. Every *_ns value is NANOSECONDS PER UNIT
+# OF WORK on that device. There is no host number in this file and
+# nothing here is a ratio.
+#
+# Consumed by: tests/automated_benchmark.c --target=nano, which
+# multiplies these costs by the work counters of a HOST run to
+# produce a CALIBRATED MODEL. That model is not a measurement and
+# must never be reported as one; see docs/NANO_PERFORMANCE_PROFILE.md
+# for which numbers are device measurements and which are model.
+profile_version 1
+seed 3209048611
+frame_width 240
+frame_height 240
+stage_target_ns 400000000
+resident_kib 3568
+int_math_ns 11.752001
+float_math_ns 21.508743
+memcpy_ns 0.685328
+mem_scan_ns 4.562973
+pixel_ns 18.309463
+shade_ns 88.633009
+texture_ns 60.700546
+world_lookup_ns 179.430133
+lod_probe_ns 104.575136
+dda_ns 31.058852
+cast_ns 4355.838208
+section_skip_ns 569.140304
+frame_lod0_ns 57824964.428571
+frame_lod1_ns 89297366.600000
+# measured work per stage, the denominator behind each value
+# int_math_ns    34037760 ITER in 400011798 ns
+# float_math_ns  18597888 ITER in 400017188 ns
+# memcpy_ns      583663616 BYTE in 400000958 ns
+# mem_scan_ns    87703552 BYTE in 400188898 ns
+# pixel_ns       21848064 PIXEL in 400026321 ns
+# shade_ns       4513792 PIXEL in 400070969 ns
+# texture_ns     6590464 TEXEL in 400044764 ns
+# world_lookup_ns 2232320 LOOKUP in 400545475 ns
+# lod_probe_ns   3825664 PROBE in 400069333 ns
+# dda_ns         12879872 CELL in 400034042 ns
+# cast_ns        91840 RAY in 400040181 ns
+# section_skip_ns 702976 JUMP in 400091974 ns
+# frame_lod0_ns  7 FRAME in 404774751 ns
+# frame_lod1_ns  5 FRAME in 446486833 ns

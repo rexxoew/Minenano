@@ -1,28 +1,297 @@
 # Testing
 
-The automated release script checks that:
+## Automated game-logic suite
+
+`tests/test_game.c` runs on the host (`./tests/run.ps1` on Windows,
+`./tests/run.sh` on Linux). It builds the world on a **deterministic flat arena**
+and an explicit seed so collisions can be asserted exactly, and covers:
+
+1. **Spawn and world sanity** — spawn is dry, supported and not inside a tree;
+   the streaming window loads and frees cleanly.
+2. **Generated ingredients** — the seed's loaded window contains water, sand,
+   grass, stone, wood, leaves and coal in expected quantities, with bedrock at
+   y=0.
+3. **Section determinism** — regenerating a section (including after generating
+   another chunk) is byte-identical; an unsupported generator version writes
+   nothing.
+4. **Movement** — forward travel, strafing, sprint being faster than walking, and
+   a jump returning to the ground.
+5. **Camera** — look input changes yaw and pitch, and `invert_x` reverses it.
+6. **Pause menu** — opening, cursor navigation, the `Y` invert shortcut, resume,
+   render-size / FPS / sensitivity cycling, and `NEW WORLD` requiring two
+   confirmations before regenerating.
+7. **Inventory and hotbar** — the overlay opens and closes, D-pad selects blocks
+   with stock, and the cycle reaches **every** hotbar block (the sand regression)
+   and returns to its starting slot.
+8. **Mining, placing and crafting** — breaking, held-repeat mining, placement
+   consuming inventory, 2x2 quick recipes, contextual 3x3 recipes for furnace,
+   construction blocks and pickaxes, stone requiring a wooden pickaxe for
+   cobblestone, and tiered drops.
+9. **Furnace** — contextual open/close and slot transfers, iron/gold smelting,
+   fuel timing for coal/planks/logs/sticks, output handling, burning block state
+   and sparse entity removal.
+10. **Six collision scenarios** — passage under tree canopy, a one-block ceiling
+   blocking movement, a jump clamped by a low ceiling, walking under a cave
+   overhang, climbing a one-block step, a two-block wall blocking movement, and
+   non-solid water with swimming.
+11. **MNR2 round trip** — a block and its metadata edited at the 255/256
+    chunk/region border survive save, window unload and reload, along with
+    player state, drops and day phase. A failed write keeps the column resident
+    and `DIRTY`.
+12. **Legacy save policy** — a v12 `minenano-save.dat` marker is left
+    byte-for-byte intact and is never parsed; only a missing `world.dat` creates
+    a new world, and the legacy file is never removed.
+13. **World clock** — a new world starts at sunrise; time advances in play and
+    inventory, wraps after a full cycle, and freezes while paused.
+14. **Sky layer** — checks the four phase palettes, sun/moon directions and
+    visibility, six-face lighting, night stars, deterministic seed variation in
+    clouds, cloud distance cutoff, and sky sampling.
+15. **Voxel renderer smoke** — loads the atlas, renders a deterministic 240×240
+    frame twice, and checks that the result is non-empty and not nearly uniform.
+    This catches basic renderer/atlas regressions; it does not replace visual QA.
+16. **Settings persistence** — saved, reloaded, and preserved across a new world.
+17. **Hotbar exclusions** — air, water and bedrock are never selectable build
+    blocks.
+18. **RG Nano input mapper** — fkgpiod letter keys and BTN aliases map to the
+   expected movement/menu actions; L+A jumps; Select crafts on release and
+   firmware chords suppress the game action.
+19. **RG Nano evdev processing** — multiple input devices, shared held keys,
+   autorepeat edges, both Select aliases, shoulder chord recognition,
+   disconnect state, and `SYN_DROPPED` recovery/retry with stale-edge clearing
+   through a host-testable event layer.
+   The Linux `ioctl` itself and physical hardware are not simulated.
+20. **Menu/inventory controls integration** — physical BTN events pass through
+   the event aggregator and key mapper into `game_update`; Start opens the menu,
+   D-pad moves the cursor, A confirms, L+Y opens the inventory, D-pad changes
+   its selection to the next stocked block, and B closes it. The suite also
+   checks the only-stocked-block case and confirms L+Y while paused does not
+   toggle Y's unmodified aim-inversion shortcut.
+21. **Spawn/pose recovery** — a valid saved pose is preserved; a save with a
+   solid block through the player's body loads at a clear, supported position
+   without losing seed, blocks, inventory or time.
+22. **Break particles** — a successful break emits fragments with the block's
+   id; a rejected break (under-tier ore, or a furnace refused for a full
+   inventory) emits none; the pool never exceeds 16 and ages stop while paused.
+23. **Biome tint** — grass rendered in a plains column and a taiga column
+   produces different frames, while stone produces identical frames in both.
+24. **Immediate movement after spawn** — a freshly created world must let the
+   player displace the body in at least one cardinal direction and gain height
+   on a grounded jump. This is the regression guard for the legacy 48-block
+   ceiling that used to reject every pose above y≈46 and freeze all movement.
+25. **Creative mode** — a stone block breaks in a single frame with no pickaxe
+   (survival needs real time for the same block), placement succeeds with an
+   empty stack and does not consume it (survival refuses), and damage is
+   ignored in creative but applied in survival.
+26. **Startup menu** — navigation wraps, Continue without a save reports
+   `NO WORLD` and keeps the menu open, the Game Mode row toggles the mode used
+   by the next world, New World creates a world with that mode and closes the
+   menu, the settings page toggles the first settings entry and B returns to
+   the main list, and Quit requests exit.
+27. **Game mode persistence** — a creative world reloads as creative, and a
+   manifest written without the appended mode byte still loads as survival.
+28. **LOD1 post-fog cap** — twelve shared camera scenes render twice (cap off
+   and on) and must match pixel for pixel; the cap must remove LOD1 cells in
+   every terrain scene while leaving `lod1_fog_steps_down` at 0, and in the
+   sky/climbing scenes it must stop nothing, move no cell, and actually reach
+   the fog with climbing rays (an exempt pool of zero would prove nothing).
+
+## Dedicated suites
+
+`tests/run.ps1` and `tests/run.sh` also build and run three focused binaries:
+
+- `tests/test_world.c` — coordinate/region math at 0/15/16/255/256/863; a 5x5
+  request fills exactly 25 columns; one `world_stream_step` advances at most one
+  16^3 section; unloaded and outside reads are distinct from air; a failed write
+  keeps the column dirty and resident; and a window shift that would evict a
+  dirty column is deferred until the flush makes it durable.
+- `tests/test_region_store.c` — column round-trip (uniform, RLE and raw-fallback
+  patterns), higher-sequence index selection, fallback to the older slot when
+  the newer is corrupt, section corruption returning an error rather than air,
+  furnace payloads and compaction.
+- `tests/test_worldgen.c` — section determinism, unsupported-version safety,
+  bedrock floor, height budget 1–121 with peaks and valleys, caves below the
+  surface, section-vs-oracle parity across chunk and region borders, four biomes
+  over wide contiguous regions, distinct tint tables, and structure candidates
+  that are sorted, unique and independent of query order.
+- `tests/test_texture_atlas.py` — the ten crack masks are transparent off the
+  fissures and their coverage grows monotonically.
+- `tests/test_lod.c` — LOD1 derivation determinism, seed sensitivity,
+  unsupported-version and out-of-bounds safety, the structural "below is solid,
+  above is air" cases, that the LOD never invents a block the detailed
+  generator lacks, that the cache reaches 96 blocks past a 40-block window and
+  drops back to `LOD1_UNKNOWN` outside itself — and the invariant the distant
+  occupancy skip rests on: every section reported empty really contains nothing
+  but air, and `lod1_probe` never disagrees with `lod1_cell`.
+- `tests/test_input_tap_hold.c` — the L tap/hold machine end to end through the
+  real event parser and mapper: a quick tap places exactly once and never opens
+  the modifier; a press and release inside one frame is still a tap; holding
+  past the threshold is the modifier and never a tap; the 120/160/200 ms
+  thresholds each flip exactly where they say; every documented chord reaches
+  its modified action with no placement leaking through; chords decide in
+  either order and once decided stay decided until L is released; two taps are
+  two placements; 40 spam taps are 40 placements; and a `SELECT`+`L` system
+  chord suppresses the tap entirely.
+- `tests/test_controls_integration.c` — menu, inventory and pause behaviour
+  driven through the real input layer, plus an end-to-end placement: a tap
+  places a block in the world and a hold does not.
+- `tests/test_renderer.c` — the 240x240 voxel-renderer smoke, plus the LOD
+  probes that prove the detailed→LOD1 handoff: inside the 5x5 window the
+  cast must equal a LOD-disabled cast cell by cell (G1); sweeping the whole
+  frame across LOD off/on finds no gap, no duplicated surface and no
+  `LOD1_UNKNOWN` shown as air, with "left the finite world" separated from
+  "no data" by the reported exit cell (G2); the handoff landing cell is
+  continuous across the border (G6); a probe deliberately aimed outside the
+  window must return haze, never sky (G5, 4,760 rays from mid-air, zero
+  misses); and 9,800 rays fired from a section corner (camera exactly on the
+  x/z section faces) must return the same hit, block, distance and cell with
+  the empty-section skip on and off, with zero ray-budget burns — the
+  regression for the stall where the skip's exit `t` was measured from the
+  camera origin and cycled between two cells forever. Seven views are then
+  rendered with the *distant* occupancy skip on and off and must hash
+  identically, the same guard one level up.
+- `tests/lod_post_fog_cap.c` — the adopted LOD1 post-fog cap, A/B over the
+  twelve scenes of `tests/preview_scenes.c` under the shipping preset (240
+  steps, fog 96): any differing pixel fails, the terrain scenes must show the
+  cap firing with cells removed and no surviving level/descending post-fog
+  step, and the exempt scenes must show zero stops, identical cell counts and
+  a non-empty climbing pool. `tests/post-fog-cap.ps1` produces the same A/B as
+  PPM/PNG pairs plus `build/postfog/summary.csv`.
+- `tests/test_worldgen_integrity.c` — the contracts the phase asks for and the
+  existing pair do not state. Coordinate math including negatives (864 accepted,
+  160 rejected, every round-trip exact); **the oracle against the shipping
+  generator**, every block of every section of eight chunks (262 144 cells, 0
+  disagreements); generation order (the same chunk after its neighbours in
+  **five different orders**, all hashing to one value) plus idempotence;
+  regeneration from negative chunks refused; seam steps against interior steps
+  (boundary max 17 ≤ interior max 20, region 7) and 2 048 blocks either side of
+  x=431/432 against the oracle; unload/reload byte equality after proving the
+  column was evicted; a **floating-material detector** for both the detail
+  blocks (solid with air below and no lateral neighbour) and the distant cells
+  (non-air with all six neighbours air), reporting seed, coordinate, material,
+  the column's surface height and whether the block is above it; and 54 stress
+  seeds. The above-surface count and the detached-cell count must both be zero,
+  which is what makes "material hanging in the air" a regression rather than a
+  report. See `docs/WORLDGEN_INTEGRITY.md`.
+- `tests/sky_probe.c` — the sky-integrity matrix. 103 views (5 yaw × 7 pitch,
+  three presets, the distant level on and off, five camera sites: ground, 40
+  blocks up, feet height, and the last column of the finite world) rendered
+  through the real `voxel_renderer_draw`, then read back and measured against
+  the renderer's own per-pixel provenance. It asserts that no pixel is left
+  unwritten (sentinel fill, with the cosmetic overlays off **and** on), that no
+  pixel's provenance disagrees with a re-cast of the same ray, that a haze pixel
+  above the horizon matches the sky its ray would have shown (tolerance 16 of
+  765, L1 RGB), that no row above the horizon is one flat colour where the sky
+  is not, and that no FAR ray ends on its step budget. The flat-row rule is
+  computed from the framebuffer alone so it cannot be satisfied by a matching
+  error on both sides. With an output directory it writes each horizon view as
+  PPM twice — what is drawn, and the same frame under the pre-fix fill — which
+  is where the evidence images in `docs/images/minenano-sky-cut-*.png` come
+  from. See `docs/SKY_INTEGRITY.md`.
+- **Debug hooks, test builds only.** `voxel_renderer_debug_cast` runs one ray
+  outside the draw loop; `LodStats` counts `rays`, LOD0/LOD1 cells,
+  `lod1_fog_steps`, `lod0_hit_pixels`/`lod1_hit_pixels`,
+  `lod1_hit_max_blocks`, `miss_init/miss_world/miss_budget/miss_lod1` and the
+  final budget cell, plus a host-only wall-clock split (`ns_cast`,
+  `ns_cast_lod1`, `ns_shade`) measured in a separate counter-on pass;
+  `voxel_renderer_trace_cast(n)` prints the next `n` DDA steps (t, cell,
+  section, branch) with `!! STALLED` / `!! BACKWARDS` markers whenever `t`
+  fails to advance; and `voxel_renderer_set_source_map` makes the next frame
+  record, per pixel, which path produced it (`MISS` / `LOD0` / `LOD1` / `HAZE`
+  / `WATER`), which is what turns "the near field looks the same" into a set
+  comparison and a byte comparison. All of it sits behind `MINENANO_TESTING`,
+  which `build.ps1`/`scripts/build.sh` never define; a string scan of the ARMv7
+  binary confirms none of the names are present.
+
+`tests/test_calib.c` covers the device instrument itself: every stage the
+machine can run must report work and a positive cost per unit, a stage that
+cannot run (no world, no atlas, no distant cache) must be reported as
+**unavailable** rather than zeroed, the pure stages' unit counts must be exact
+multiples of their fixed chunk size, and `nano_profile.txt` must carry every
+measured key. The renderer does not link `calib.c` — the panel reads the struct
+only — so the renderer suites stay free of it.
+
+Not part of the suite, but kept for reproducibility:
+
+- `./run-performance-suite.sh` (and `.ps1`) — builds and runs
+  `tests/automated_benchmark.c`: ten deterministic scenarios x five
+  configurations, no player input, CSV plus a human summary, and optionally the
+  calibrated model (`--model`) and an ARMv7 build for `qemu-arm` (`--device`).
+
+- `tests/lod-benchmark.ps1` — the LOD A/B, the 2x2 switch matrix, the
+  interleaved A/B that gives the trustworthy cost figure, the detailed-band
+  equivalence report, and the occupancy-skip pixel comparison
+  (`docs/LOD1_PERFORMANCE.md`).
+- `scripts/height_profile.c` — prints the generator's surface height along a
+  line, so a silhouette seen in a capture can be checked against real terrain
+  instead of being blamed on the renderer (`docs/LOD1_DEBUG.md`).
+- `tests/benchmark-device.md` §6-7 — the on-device measurement matrix (the
+  `PERF OVERLAY` pause-menu row) and the physical L tap/hold checklist. **Not
+  yet run on hardware.**
+
+Run it with:
+
+```powershell
+./tests/run.ps1
+```
+
+## Release checks
+
+The automated release script additionally checks that:
 
 1. Zig produces a 32-bit ARM ELF executable.
 2. `mksquashfs` produces a gzip-compressed SquashFS archive.
-3. `unsquashfs` reads and extracts the OPK.
-4. The executable, PPM atlas, PNG icon and `.desktop` entry are present.
+3. `unsquashfs` confirms gzip compression, reads, and extracts the OPK.
+4. The executable, PAM P7 atlas, PNG icon and `.desktop` entry are present.
 5. The desktop metadata ends with a blank line required by the FunKey SDK
    tutorial.
 
-Game-logic checks cover world initialization and bedrock protection, movement,
-aiming, mining, inventory changes, placement, block selection, the wood-to-plank
-recipe, and save/load round trips. Run `./tests/run.ps1` on Windows or
-`./tests/run.sh` on Linux. `./tests/render-preview.ps1` builds the software
-renderer for the host, loads the packaged-format atlas and writes a 240x240
-preview image. `./tests/benchmark-renderer.ps1` measures the textured renderer
-at four internal resolutions on the PC, with a simulated 240x240 framebuffer.
+## Tools
 
-On 2026-09-23, the game-logic checks, renderer preview, ARM release build and OPK
-verification passed. `readelf` confirmed ELF32 ARM, EABI5 hard-float, Cortex-A7,
-VFPv4 and NEON attributes; the binary has no `PT_INTERP` segment. The verifier
-also checks executable permission, launcher target, icon and desktop metadata.
+- `./tests/render-preview.ps1` renders a host preview at the native 240x240
+  resolution and converts it to PNG.
+- `./tests/render-demo.ps1` renders the nine-block showcase scene.
+- `./tests/profile-stages.ps1` breaks a frame into simulation, render and present
+  at 240 and 160.
+- `./tests/benchmark-renderer.ps1` measures the whole adaptive ladder
+  (240 / 200 / 176 / 160) in dawn, day, dusk and night with a simulated
+  240x240 framebuffer.
+- `./tests/render-preview.ps1` accepts `-DayPhase` for deterministic sky
+  captures; `-DayPhase` 0, 0.25, 0.5 and 0.75 represent midnight, sunrise,
+  noon and sunset.
+- `./tests/render-preview.ps1 -Overlay worldgen -OutputName minenano-worldgen`
+  stands on the highest column of a fixed search box and looks across the
+  terrain, giving a deterministic worldgen showcase at
+  `build/minenano-worldgen.png`. Other overlays are `mining`, `crafting`,
+  `furnace` and `inventory`. New captures go to `build/`, never over the
+  committed screenshots in `docs/images/`.
+- `./tests/render-preview.ps1 -RenderDist 2 -Lod 0 -OutputName lod-off` and
+  the same with `-Lod 1 -OutputName lod-on` capture the **LOD A/B**: identical
+  viewpoint, preset and budget, only the hierarchy toggled. The committed
+  comparison is `build/lod-off.png` / `build/lod-on.png` plus the amplified
+  difference `build/lod-ab-diff.png` (2.38% of pixels, all in the horizon
+  band).
+- `tests/benchmark-device.md` documents cross-compiling
+  `benchmark_renderer` and `profile_stages` (with real `/dev/fb0` present) for
+  the RG Nano and the exact commands to run them on the device. Not yet run on
+  hardware.
 
-No RG Nano or emulator is available in this workspace. Device boot, actual
-input mapping, framebuffer rendering, save paths, FPS and peak RAM remain NOT
-RUN / NOT MEASURED. A successful host preview and valid OPK are not device
-validation.
+## Status
+
+On 2026-09-24, `tests/run.ps1` passed the full host suite: game logic, world
+cache/streaming, region store, worldgen, collision, sky, deterministic
+voxel-renderer smoke (including the biome-tint scene), the Python atlas
+crack-mask checks, normalized-key mapping, host-testable evdev events, and the
+menu/inventory integration suite. `zig cc -Wall -Wextra` compiles the game,
+world, region-store, worldgen and renderer sources with **no warnings**.
+
+The ARMv7 static build and `dist/minenano.opk` were produced and the SHA-256 in
+`dist/SHA256SUMS.txt` matches the package. The ELF is 32-bit little-endian ARM
+(`e_machine` 40) with no dynamic interpreter.
+
+No RG Nano or emulator is available in this workspace, so nothing on this page is
+a device run. Device boot, framebuffer rendering and menu input are no longer
+open questions — the handheld has produced a `nano_profile.txt` from its own
+`CALIBRATE` screen, which it cannot do without all three — and FPS and peak RAM
+are measured there (`docs/NANO_PERFORMANCE_PROFILE.md` §2, `docs/NANO_MEMORY.md`
+§5). microSD save latency, region compaction and the 7x7 cache remain NOT RUN /
+NOT MEASURED. A successful host suite and a valid OPK are not device validation.

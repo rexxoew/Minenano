@@ -1,0 +1,1219 @@
+# Changelog
+
+## Iteration 33 — LOD0 conditional section-entry vertical occupancy **ADOPTED (FAR-only)** (2026-09-27)
+
+Reuso do metadado `section_min/max` (Iteração 32, NOT ADOPTED por custo
+por-voxel +0,40…+1,16 ms): a decisão passa a **uma vez por entrada de seção**
+— intervalo `Y(t_enter)→Y(t_exit)` (mults com `ddd` pré-computado, zero
+divisões) vs `[min,max]`; sem interseção ⇒ simulação DDA bit-exata até a saída
+(sem loads); com interseção ⇒ DDA normal com zero verificações verticais
+(`ent_valid`, invalidação em passo-Y/chunk/jumps).
+
+- **Gate:** 0 px em 12×240²/176²/160² + 112 raios sintéticos; `tests==entries
+  << cells` (sky 297 k vs 1.328 k); `section_skips` idênticos (complementar).
+- **Células:** sky −882 k, water −1.573 k, region −988 k, border −706 k,
+  low −525 k, flat −382 k, seam −251 k, descending −206 k, worldgen −184 k,
+  high −90 k; down/far 0.
+- **Frame lean (64 pares, 3 runs):** sky −16 %, water −21 %, region −18 %,
+  border −15 %, flat −9 %, low −10 %, seam/high/worldgen/descending −1…−5 %;
+  só down +2,2 % (+0,25 ms) e far +1,4 % (+0,20 ms, sem oportunidade).
+- **Shipping:** default ON + preset FAR-only (SHORT/NORMAL preservam budget).
+- Relatório (16 seções): `docs/LOD0_SECTION_ENTRY_VERTICAL_REPORT.md`.
+
+## Iteration 32 — LOD0 vertical empty-space skip medido e **NOT ADOPTED** (2026-09-26)
+
+Fase do AR dentro de seção não-vazia (raio em Y alto, terreno em Y baixo da
+mesma seção): metadado mínimo `section_min/max` por seção 16³ (conservativo,
+expand sem shrink, 16 B/coluna, derivado no load), salto bit-exato por
+**simulação** do DDA (mesmas ops/tie-break, sem divisão/floor — 0 px por
+construção; protótipo por divisão morto no código após 1 px estável em water
+por 1 ulp no texel 6→7).
+
+- **Gate:** 0 px em 12 cenas × 240²/176²/160² (64 pares cada) + 72 raios
+  sintéticos + 200 seções de metadados; `section_skips` idênticos (complementar
+  ao section skip, nunca rouba).
+- **Células:** sky −1,27 M (−57 %), water −1,79 M (−59 %), region −1,30 M,
+  border −0,92 M, low −0,61 M, flat −0,44 M, seam −0,37 M, descending −0,38 M,
+  worldgen −0,23 M, high −0,13 M; down/far +0.
+- **Frame lean (contadores off, 64 pares, 3 runs 240²):** sky −1,53, water
+  −3,51, region −2,22, border −1,67, high −0,23 — mas down **+1,16 (+12 %)**,
+  flat +0,77, worldgen +1,11, seam +0,67, low +0,40, descending +0,41 (estáveis
+  nas 3 runs; 176²/160² repetem os sinais). Média −0,39 ms com 6 perdas.
+- **Decisão: NOT ADOPTED** (benefício inconsistente nas abertas + custo em
+  densas). Default `0`, switch de teste, release dobra para nada; sem tocar
+  section skip, LOD1, post-fog, cache, water resume.
+- Relatório (17 seções + tabelas): `docs/LOD0_VERTICAL_SKIP_REPORT.md`.
+
+## Iteration 31 — Cast LOD0 primário: índice incremental medido e **NOT ADOPTED** (2026-09-25)
+
+Fase do cast primário: medir o custo real, escolher **uma** otimização, gater
+0 px e decidir. A auditoria mostrou que a bookkeeping por iteração é o que
+sobrou depois de o skip de seção já remover o ar de seções vazias, e a única
+candidata puramente aritmética era o **rebuild absoluto do índice de bloco a
+cada iteração** (`(y&15)*256 + (z&15)*16 + (x&15) + (y>>4)*4096`).
+
+- **Mudança única:** o índice passa a ser carregado no passo simples
+  (+1 x, +16 z, +256 y — e o ±256 vale atravessando seção, `15→16`); jump e
+  re-resolve de chunk mantêm o rebuild absoluto. É **bit-exato por
+  construção**: nenhum t é recalculado, então a célula, a face e o hit são os
+  mesmos.
+- **Gate de imagem:** **0 px** em 12 cenas × 240²/176²/160² × contadores
+  on/off (72 comparações de frame, 64 pares cada), com `cells0`, `skips_lod0`
+  e `rays` idênticos entre braços.
+- **A/B interleaved (64 pares, 240², shipping-equivalente = contadores off,
+  3 execuções):** média **−0,118 ms** (0,4 % do frame), 29/36 negativas, mas
+  4 cenas **trocam de sinal** entre execuções e o spread por cena chega a
+  **1,75 ms**. Com contadores ligados, duas execuções do mesmo A/B dão
+  **sinais opostos** (+0,5 ms médio vs −0,19 ms médio). O relógio cast-only
+  sugere −0,02…−0,48 ms em 10 de 12 cenas, mas o frame não reproduz.
+- **Decisão: NOT ADOPTED** (regra de parada: ganho dentro do ruído). O código
+  fica com `index_incremental_enabled = 0` + switch de teste, precedente do
+  probe cache LOD1, para o A/B ser reproduzível; no release o compilador
+  elimina o switch (asm sem nenhuma referência de código ao símbolo).
+- **Achado extra (Fase 5, `skipab`):** o skip de seção mede **−15,9 ms** em
+  `far`, **−18,1 ms** em `high`, **−10,0 ms** em `border`, **−8,4 ms** em
+  `sky` — e **custa** onde não dispara: `down` **+0,71 ms** com as células
+  idênticas, `water` +2,13 ms, `region` +0,80 ms. `skip_pool = cells0` em
+  todas as cenas. O salto calcula o t da face por divisão, então o skip
+  **não** é byte-idêntico em ângulo rasante (1 px/par em `descending`,
+  70 comparações acumuladas) — não veio desta fase.
+- **Regressão:** `tests/run.ps1` exit 0; `build.ps1` (ARM) exit 0, 0 erros,
+  0 warnings. `ARM/DEVICE MEASUREMENT UNAVAILABLE`.
+- Relatório completo (16 seções + tabela obrigatória):
+  `docs/LOD0_PRIMARY_CAST_REPORT.md`.
+
+## Iteration 30 — Água: o re-cast continua o walk em vez de recomeçar (2026-09-25)
+
+Primeira otimização da fase de água/transparência, escolhida depois da
+auditoria do segundo cast. O caminho antigo fazia `cast(game, rx, ry, rz, 1,
+…)` **do zero**, com a mesma origem da câmera, re-caminhando todas as células
+anteriores à superfície que o cast primário acabara de caminhar.
+
+- **Instrumentado antes de decidir:** `water_recast_empty_cells`,
+  `water_back_near`, `water_back_deep` (test build) e `AB_PAIRS` 40 → 64 com
+  gate de pixels por par. O `water_recast_skips = 0` ficou explicado: o pool de
+  células em seção all-air dentro do re-cast é **0** — não era buraco de
+  instrumentação.
+- **Baseline (cena `water`, 64 pares interleaved):** água ON vs passthrough
+  **+10,34 ms (+21,2 %)**; re-cast com **1.425.475** células, das quais
+  **339.452 (23,8 %)** eram prefixo.
+- **Otimização única:** `CastLanding` guarda o **estado vivo** do walk no hit
+  (célula, `tx/ty/tz`, `travelled`, face, `index`, coluna resolvida, iterações
+  gastas) e o re-cast **continua** a partir dele (`cast_resume`). Como o estado
+  é transportado, não reconstruído, a igualdade é estrutural. Hit de água vindo
+  do nível distante não tem célula detalhada para continuar e mantém o caminho
+  antigo, byte a byte.
+- **Orçamento herdado:** a continuação roda `ray_max_steps − steps_used`
+  iterações. Sem isso, sob os presets SHORT/NORMAL o re-cast alcançava um fundo
+  que o caminho antigo não tinha passos para ver — **1.992 px** diferentes em
+  SHORT e **6.255 px** em NORMAL (0 px em FAR). Com o orçamento herdado:
+  **0 px nos três presets**. Achado registrado em §7 do relatório.
+- **Resultado (mesmo binário, 64 pares, cena `water`):** **−1,79 ms (−8,6 %)**
+  em SHORT, **−2,09 ms (−7,7 %)** em NORMAL, **−2,75 a −2,89 ms (−5,8 % a
+  −6,1 %)** em FAR. Trabalho removido: **325.010 células LOD0** por frame
+  (−9,6 % do total, −22,8 % do re-cast, −95,7 % do prefixo), **38.132
+  `world_lookups`**; o bloco de água cai de 17,77 ms para 14,84 ms no relógio
+  de teste. Custo da água na cena: **+10,34 → +7,48 ms** (−28 %).
+- **Gate visual:** 0 px em 12 cenas (240²), em 176²/160², e nos 3 presets de
+  render distance via `render_preview` (`-WaterResume` novo, argv[17]);
+  classificação por pixel idêntica (213 raso-imediato / 540 raso / 33.300
+  profundo / 0 céu) e contadores do LOD1 bit a bit iguais.
+- **Regressão:** `tests/run.ps1` exit 0; `build.ps1` (ARM release) 0 errors,
+  0 warnings. `ARM/DEVICE MEASUREMENT UNAVAILABLE` — projeção, não medição.
+- Relatório completo (16 seções): `docs/WATER_RENDER_REPORT.md`.
+
+## Iteration 29 — L deixa de ser toque×tempo: soltar coloca, parceiro faz o acorde (2026-09-25)
+
+Sintoma no aparelho: um clique rápido em `L` não colocava bloco e, ao segurar,
+o HUD abria o leque de ações. Investigação dirigindo o parser de eventos real e
+o mapper real (`build/l_probe.c`, gitignored) mostrou duas causas:
+
+- **Conflito por tempo.** `L` só colocava se fosse solto **antes de 200 ms**; a
+  partir daí virava o modificador. Um toque de ombro real dura 180–300 ms, então
+  boa parte dos toques caía no lado do modificador e não colocava nada.
+- **Conflito por parceiro.** `chord_partner_down` incluía `A`/`B`/`X`/`Y` (a
+  câmera) e `←`/`→` (o strafe). Girar a câmera ou dar strafe e então tocar `L`
+  era reclassificado como acorde → nenhuma colocação; andar para a frente
+  (D-pad ↑, não-parceiro) colocava. Inconsistente.
+
+**Correção (chord-first, sem limiar de tempo).** `resolve_modifier` agora decide
+por **borda de descida de um parceiro durante a pressão de `L`**
+(`chord_partner_pressed`):
+
+```text
+  IDLE --L down--> PENDING --released, no partner--> IDLE + PLACE
+                       |
+                       +--partner PRESSED while L down--> CHORD (modifier)
+```
+
+- Soltar `L` coloca, **qualquer que seja a duração**.
+- Um parceiro **já segurado** quando `L` desce (câmera/strafe) **não** é acorde:
+  a colocação continua.
+- Removidos `RG_L_HELD`, `RG_NANO_L_TAP_THRESHOLD`, os campos `l_timer`/
+  `l_threshold` e `rg_nano_input_set_tap_threshold`; `rg_nano_input_modifier_active`
+  agora é `CHORD` apenas.
+- Testes reescritos para a nova spec (`test_input_tap_hold.c`,
+  `test_lod_input.c`, bloco fim-a-fim de `test_controls_integration.c`),
+  cobrindo: hold longo coloca; parceiro pré-segurado não consome a colocação;
+  acorde com `L`+parceiro não coloca no release; invariante de 1 colocação/frame.
+- Docs: `docs/CONTROLS.md` (§3, §4, §5.2, §5.2.1, §5.3, §6.5),
+  `docs/LIMITATIONS.md`, `tests/benchmark-device.md` §7 (procedimento físico
+  atualizado para o comportamento chord-first).
+- Verificado: `tests/run.ps1` exit 0 e `build.ps1` (ARM release) 0 errors/0
+  warnings.
+
+## Iteration 28 — Frame-column cache do cast LOD0: build release corrigido e A/B medido (2026-09-25)
+
+A fase corrige primeiro o estado quebrado e só então mede a otimização já
+implementada — sem abrir uma segunda otimização.
+
+- **Bug de release (CORRIGIDO).** As `static frame_col_*` do frame-column
+  cache estavam dentro de `#ifdef MINENANO_TESTING`, mas os usos no caminho
+  shipping ficam fora; o build release (que não define a macro) falhava com
+  ~12 `use of undeclared identifier`. As statics foram movidas para fora do
+  bloco (precedente de `hud_enabled`); dentro do bloco ficou só o setter de
+  teste. Verificado: `build.ps1` (ARM release) e a linha `-DMINENANO_TESTING`
+  do `tests/lod0-audit.ps1` compilam com **0 errors / 0 warnings**.
+- **A/B interleaved (`cacheab`) das 12 cenas, 3 execuções.** Convenção do
+  CSV: **A = cache ON, B = cache OFF** (delta negativo ⇒ cache mais rápido).
+  Média **−0,106 ms/frame @240²** (sd 0,092), sinal consistente em 11/12
+  cenas (`high`/`worldgen` ruído). Escala com o número de raios: −0,056 @176²,
+  −0,053 @160².
+- **Gate visual:** **0 pixels** de diferença em 36 comparações de frame
+  inteiro + sweep de resolução + evidência `render_preview` (`far`/`water`
+  BEFORE/AFTER idênticas, DIFF preto). Controle de método: `far` vs `water`
+  difere 49.460 px.
+- **Regressão:** `tests/run.ps1` exit 0 (suíte completa verde, incl.
+  post-fog cap) e `build.ps1` exit 0.
+- **Decisão: ADOPTED** (`frame_col_cache_enabled = 1`). Próximo gargalo:
+  volume de iterações de célula do LOD0 e o overlap cast⇄shade.
+- Detalhes e a tabela por cena em `docs/LOD0_CAST_REPORT.md`.
+
+## Iteration 27 — Colunas deslocadas e árvores cortadas: reuso de região entre seeds, regra árvore×feature, lábio FAR medido (2026-09-26)
+
+Sintoma: colunas de terreno como se um chunk tivesse gerado mais acima e
+árvores incompletas — no primeiro mundo e, mais frequente, após NEW WORLD.
+
+- **Causa nº1 (NEW WORLD): reuso de região entre seeds (CONFIRMADO e
+  CORRIGIDO).** `game_new_world` trocava a seed sem invalidar os
+  `r.<x>.<z>.mnr`, e os registros não guardavam seed nem versão do gerador:
+  colunas da seed antiga carregavam como `OK` sob a seed nova. Agora cada
+  record é carimbado com `(seed, generator_version)` no prefixo
+  (`region_store.c`, bytes 112/119, cobertos pelo `record_crc`); mismatch lê
+   `REGION_MISSING` e regenera em silêncio. `world.dat` grava a versão do
+   gerador após `game_mode` e o load recusa manifesto de gerador
+   irreproduzível; manifestos antigos continuam válidos. NEW WORLD e LOAD
+   fixam a chave da sessão; arquivos NÃO são apagados (só colunas editadas
+   são persistidas, então o peso morto é pequeno) e um load posterior na
+   mesma sessão reencontra as edições do mundo anterior — propriedade
+   coberta pelo teste cross-chunk de `test_game.c`. Teste novo em
+   `tests/test_region_store.c`: mesma chave lê OK, outra chave dá MISSING
+   (seções e fornalhas), chave sobrevive ao reopen, registro legado (pad
+   zerado) regenera.
+- **Causa nº2 (árvores): feature sobrescrevia árvore (CORRIGIDO).**
+  Structures carimbam por último e sempre vencem, então um anchor dentro de
+  torre/vila virava tronco cortado. `tree_for_chunk` agora rejeita anchors
+  com a coluna do tronco dentro do bbox de feature (`worldgen.c`), sem
+  circularidade (features só leem altura/bioma); LOD1 herda via
+  `worldgen_block_at`. Teste novo em `tests/test_worldgen.c`: zero runs de
+  WOOD ≥4 enraizados na superfície dentro de bboxes em 2 seeds (postes de
+  torre isentos).
+- **Causa nº3 (FAR): lábio de handoff MEDIDO, sem defeito.** Mesma pose
+  (`far`, FAR): LOD OFF×ON difere 20.812/57.600 px (36%), todos nas linhas
+  116–239 (faixa do horizonte, delta máx 44 em cor com fog) — extensão
+  pretendida de horizonte, campo próximo idêntico. Em NORMAL: 0 px. Sem
+  coluna deslocada vinda do handoff.
+
+## Iteration 26 — Persistência provada, 2 bugs de load corrigidos, streaming/temporal medidos, gargalo LOD1 atribuído (2026-09-25)
+
+A fase fechou as provas que faltavam com testes novos (4 na suíte) e dois
+bugs reais de LOAD corrigidos. Relatório completo com evidências em
+`docs/PHASE_REPORT_PERSISTENCE_LOD1.md`.
+
+- **Persistência real (PASS).** `tests/test_persistence.c` executa o caminho
+de jogo inteiro: WRITE (game_save → region files no disco) → CLOSE →
+REOPEN (game_alloc novo) → READ (game_load), 3 sessões, 2 saves, edições
+múltiplas na mesma célula e na costura de região, hash byte-a-byte de 11
+colunas — **0 divergências**, `r.0.0.mnr`/`r.1.1.mnr` verificados no disco.
+- **Bug 1 (load perdia a pose).** `game_load` chamava a recuperação de pose
+ANTES de qualquer coluna existir: game_block lia BEDROCK em toda parte, a
+pose salva era declarada insegura e o jogador caía no fallback do centro do
+mundo em TODO load. Corrigido em `save.c` (a recuperação diferida em
+game_load_progress já era o caminho certo); teste prova pose bit-idêntica.
+- **Bug 2 (LOD sem re-key no load).** O horizonte distante continuava
+derivado da seed antiga depois de LOAD. `lod_set_seed` agora é chamado no
+carregar; sonda de 75 células vs oráculo = 0 divergências.
+- **Detector A–E (PASS).** `tests/test_floating_structures.c`: 100 seeds,
+componentes 6-conectados com âncora no fundo do mundo. **E (acima da
+superfície) = 0**; 32 achados subterrâneos classificados (carve × minério,
+decisão de gameplay); 37 "acima" são categoria D — copas cortadas pela borda
+do box, provado por slice.
+- **Streaming (PASS).** 6 ordens (radial, 4 caminhadas, eviction) até a
+mesma janela: hash idêntico e **0 pixels diferentes** na imagem final
+(`tests/test_streaming_order.c`; PPMs/PNGs em `docs/images/streaming/`).
+- **LOD temporal (PASS com número).** Câmera fixa, fronteira móvel:
+troca = **2.997 px** (12,5% da tela), 8/8 frames transientes idênticos a um
+dos dois estados (não existe terceira imagem), fill do horizonte completo
+no frame 48, pior passo = 76% do próprio pop → **acceptable**
+(`tests/test_lod_temporal.c`; imagens em `docs/images/lodtemp/`).
+- **Auditoria LOD1 (gargalo = probes).** `tests/lod_cost_audit.c` + contador
+novo `section_skips_lod1`: o delta de ~5,1 ms é **~83% probes** (4,2 ms),
+não DDA (1,5 ms) nem saltos (0,26 ms); modelo aditivo fecha com −0,99 ms
+(~5%). O estágio LOD PROBE isolado superestima o custo in-frame.
+- **Otimização NÃO adotada (regra de parada).** A view direta do chunk
+(`lod1_chunk_view` + fast path no renderer) é byte-idêntica (20 poses) mas o
+A/B interleaved de 80 poses deu **mediana +0,002 ms — sem ganho
+mensurável**. Shipping continua no probe plain; switch fica default OFF e
+re-executável.
+- **Evidência visual surfada.** 35 PNGs novos (worldgen nas costuras de
+chunk/região, 6 trajetórias de streaming, refA/refB + rampa de fill) em
+`docs/images/{phase-evidence,streaming,lodtemp}/`, com metadados no
+relatório da fase.
+
+## Iteration 25 — BENCHMARK BEFORE do LOD1, e o A/B que derruba a conclusão antiga do skip (2026-09-25)
+
+Antes de otimizar, medir. E antes de medir, corrigir o instrumento: a linha do CSV
+tinha **cinco `%llu` onde os seis contadores de trabalho pedem seis**, então
+`lod1_fog_steps` era lido como `double` e **todas as colunas seguintes andavam uma
+casa** — `cells_per_ray`, a fração de fog, as contagens de sonda, o split de
+wall-clock e as colunas de memória de todo CSV publicado antes disto. Corrigido,
+um especificador por coluna na ordem do cabeçalho; build sem avisos.
+
+- **Matriz ortogonal.** A matriz alternava só o skip detalhado, e por isso
+  `cells_lod1` era idêntico nas quatro linhas: os dois skips eram
+  indistinguíveis. Agora são seis modos com **uma variável por par adjacente**
+  (skip distante com o detalhado ligado, skip distante com o detalhado desligado,
+  skip detalhado) e a linha ganhou `world_lookups`, `lod_lookups`,
+  `section_skips`, `lod_cache_hits`, `lod_cache_misses` — sem isso uma mudança de
+  tempo não se atribui a mecanismo nenhum.
+- **O skip distante é ganho, não perda.** A/B pareado, uma variável por vez, host,
+  40 frames, mediana, preset FAR fixado: **240² 27,094 → 23,209 ms (−3,885 ms,
+  −14,3%)**, 176² −2,334 (−15,4%), 160² −1,686 (−13,7%). Com o skip detalhado
+  ligado (o envio): **25,547 → 21,718 ms (−3,829 ms, −15,0%)**. Confirmação
+  interleaved (9 reps × 12 frames, configurações alternadas): **−3,915 ms
+  (−15,5%)** a 240², −1,903 (−13,9%) a 176², −1,596 (−13,9%) a 160². E o skip
+  remove **827.595 de 1.690.474 células distantes (−49%)** com
+  `max_terrain_distance` idêntico — as células que ele tira não podem mudar pixel.
+  Portanto a conclusão anterior de "net loss de ~10,5 ms", tirada de
+  `section_skip_ns ≈ 569`, **não vale para a implementação atual**: aquele valor é
+  do perfil v1, contaminado pelo setup dentro do relógio, e o v2 já o substituiu
+  por 239,75 ns. Nada no renderer foi alterado por causa dele.
+- **Custo do LOD1 no host:** +5,350 ms (+32,7%) sobre a mesma cena com o nível
+  distante desligado, para um horizonte de 166 blocos contra 53.
+- **Cache do LOD1 é ~99% residente:** `lod_cache_misses` = 16.887 de 1.690.474
+  sondas, e não se move com nenhum switch. `LOD1_UNKNOWN` é desprezível nesta
+  cena.
+- **Resolução é linear em pixels:** 176² (53,8% dos pixels) dá 54,6% do tempo;
+  160² (44,4%) dá 45,6%. É a rota mais barata conhecida até os 33,3 ms, e é troca
+  de qualidade.
+- **Dois números que NÃO são ganho grátis:** 31,2% das células distantes
+  (269.055 de 862.880) são percorridas **depois** de o fog saturar — provadamente
+  incapazes de mudar a cor de um *acerto*, mas um teto de distância também termina
+  o raio onde ele não acharia nada, o que troca cor de fog por céu: o mesmo modo de
+  falha que a trilha do céu acabou de corrigir. Fica medido, não proposto.
+- **Prints do jogo** (240×240, com HUD, `render_preview`):
+  `docs/images/minenano-horizon-far-lod-on.png`, `-lod-off.png`, `-far-dusk.png`,
+  e `minenano-short-void-below-horizon.png`, que mostra o segundo achado do céu
+  (vazio abaixo do horizonte em SHORT).
+- **Doc:** `docs/LOD1_OPTIMIZATION.md` (BEFORE completo, os dois vereditos de A/B,
+  o defeito do instrumento, e os candidatos com a grandeza que cada um deve
+  mover). `src/` inalterado: o OPK da Iteração 23 continua corrente.
+
+## Iteration 24 — integridade do worldgen: os contratos passam, e o sintoma relatado não se reproduz (2026-09-25)
+
+A fase pede prova de que a geração é função pura de `(seed, versão, coordenadas)`,
+de que fronteiras de chunk são costuras e não paredes, de que negativos são
+recusados, e de que não existe material flutuante. Tudo isso passou a ser medido
+por `tests/test_worldgen_integrity.c`, que roda na suíte.
+
+- **Oráculo = gerador, célula por célula.** `worldgen_block_at` é documentado como
+  "sempre corresponde a `worldgen_generate_section`", e o LOD1 é derivado dele.
+  Comparados **todos** os blocos de todas as seções de 8 chunks:
+  **262.144 células, 0 divergências**. Não é amostra.
+- **Ordem de geração.** O mesmo chunk gerado depois dos vizinhos em **5 ordens
+  diferentes** dá **5 hashes iguais** (`2322543cc6123781`), e regerar é idempotente.
+- **Negativos.** 864 coordenadas aceitas, **160 recusadas**, todo round-trip exato;
+  o gerador e o campo de altura recusam chunk/coluna negativos com
+  `WORLDGEN_INVALID_COORD` em vez de dobrá-los no chunk 0.
+- **Costuras.** O maior degrau de altura em qualquer fronteira de chunk é **17**
+  contra **20** no interior do mundo (região: 7) — a fronteira não é uma parede;
+  e 2.048 blocos dos dois lados da costura x=431/432 conferem com o oráculo.
+- **Unload/reload.** Coluna carregada, **despejo comprovado** (janela movida 20
+  chunks), recarregada: os 32.768 blocos idênticos.
+- **54 seeds**, 0 divergências, com regeração e detector em cada uma.
+- **Detector de material flutuante**, em dois níveis: bloco sólido com ar abaixo e
+  sem vizinho lateral, e célula distante com os seis vizinhos em ar.
+  **O sintoma relatado não se reproduz**: no mundo, 1 bloco destacado em 48×48
+  (seed 1374496513, `(412,74,425)`, superfície em y=78) e **0 acima da
+  superfície**; nas 54 seeds, 4 blocos, **0 acima da superfície**; e **0 células
+  distantes** destacadas. O teste exige que ambos continuem zero.
+- **Um defeito real, localizado e NÃO corrigido.** Em `terrain_cell` o teste de
+  caverna é avaliado **só na célula que está sendo escrita**, e o minério (carvão
+  por célula, e patches 3×2×3 via `ore_at`) é estampado logo depois sem consultar
+  o campo de escavação dos vizinhos. O resultado é minério pendurado dentro de uma
+  caverna — invisível de fora (é sempre abaixo da faixa da superfície), e não o
+  sintoma relatado. Fica registrado com a causa em vez de removido: corrigir é uma
+  decisão de abundância de minério, não uma passagem de integridade.
+- **Onde o sintoma deve ser procurado agora.** A evidência aponta para fora do
+  gerador: o round-trip do region store, a entrega da janela de streaming, ou o
+  handoff do LOD1. O próximo passo é capturar a pose de onde foi visto.
+- **Doc:** `docs/WORLDGEN_INTEGRITY.md` (pipeline real, contratos, números, o que
+  não está provado). Inalterado em `src/`: o OPK da Iteração 23 continua corrente.
+
+## Iteration 23 — o corte do céu: uma placa reta na cor do horizonte, medida e corrigida (2026-09-25)
+
+O céu parecia cortado no preset FAR. Não era falta de pixel nem o fog: era a
+resposta do renderer para "a marcha acabou os dados", que pintava **exatamente a
+cor do céu no horizonte** em todo pixel sem terreno, inclusive acima dele.
+
+- **Causa medida, não suposta.** `handoff_haze` / `LOD1_UNKNOWN` devolvem
+  `BLOCK_UNLOADED`, e `shade_hit` pintava isso com
+  `shade(base = fog_color, 1.0f, MAX_FOG, fog_color)` — que é `fog_color` bit a
+  bit — enquanto `sky.c` define `fog_color = sky_horizon`. O céu acima do
+  horizonte é `lerp(horizonte, zênite, ray_y/|r|·3)`, que satura a ~19,5°: a
+  placa era exata no horizonte e errada por até **229 de 765** (L1, RGB) mais
+  acima. A borda superior da faixa fica na elevação em que "subir até o teto do
+  mundo" deixa de caber no raio dos dados — daí a aresta reta.
+- **Só o FAR.** Janela residente `WORLD_CACHE_SIDE 5` = ±32 blocos, cache LOD1
+  `LOD1_CACHE_SIDE 7` = ±112 blocos, fog do FAR = 96 blocos contra 15 no NORMAL
+  e 9 no SHORT. Em NORMAL e SHORT o fog satura **dentro** da janela e a placa é
+  invisível. O defeito é a interação entre distância de fog e raio de dados, e
+  FAR é o preset padrão.
+- **Correção.** Em `shade_hit`, uma parada sem dados acima do horizonte (`ry > 0`)
+  passa a devolver **o céu daquele raio**, que é o que o pixel pergunta
+  ("terreno ou céu") e o que a fase exige: o céu é função da direção do raio, não
+  de onde o cache termina. Em/abaixo do horizonte o preenchimento continua — ali
+  a pergunta é "terreno ou nada", e a cor do fog lê como distância em vez de
+  buraco — agora esmaecido por `distance / ray_fog_distance` em vez de forçado a
+  fog cheio. A mudança é contínua no horizonte por construção, porque
+  `sky_horizon == fog_color`.
+- **Instrumento novo, `tests/sky_probe.c`.** 103 vistas (yaw × pitch × preset ×
+  LOD × cinco câmeras) renderizadas pelo `voxel_renderer_draw` real e medidas
+  contra o source map do próprio renderer. Antes: **35.563 px** no pior caso
+  (62% do frame) acima do horizonte com ≥16 de diferença para o céu, **82 linhas
+  de largura total** de cor plana. Depois: **0** e **0**, com o pior delta em 1.
+  Zero pixels não escritos em todas as vistas, zero paradas por orçamento no FAR.
+- **Segundo achado, medido e NÃO alterado.** Em SHORT/NORMAL uma parada por
+  **passos** abaixo do horizonte é pintada com o gradiente de vazio em vez da cor
+  do fog (9.819 px no NORMAL, 6.006 no SHORT; **0 no FAR**), embora o fog já
+  tivesse saturado antes de a marcha desistir. O ramo é compartilhado com
+  `miss_world`, o vazio deliberado da borda do mundo finito; separar os dois é
+  uma decisão de desenho visual, não uma correção de bug, e por isso está
+  relatado com magnitude em vez de alterado.
+- **Evidência visual.** `docs/images/minenano-sky-cut-{far-lod-on,far-lod-off,cam-high}-{before,after}.png`,
+  onde `-before` é a regra antiga reaplicada ao **mesmo** frame (o código antigo
+  devolvia a cor do fog bit a bit, então a reconstrução é exata).
+- **Suíte:** `sky_probe` ligado em `tests/run.sh` e `tests/run.ps1`
+  (103 vistas, verde). `test_lod_complete` e `test_lod_transition` passam sem
+  alteração, porque a correção muda a **cor** de um pixel sem dados, não a
+  resolução: `cast()` continua devolvendo `BLOCK_UNLOADED`. OPK reconstruído e
+  verificado; nenhum símbolo de teste no binário ARMv7.
+- **Doc:** `docs/SKY_INTEGRITY.md`.
+
+## Iteration 22 — segunda sessão no aparelho: perfil v2, e onde o frame realmente está (2026-09-25)
+
+O `profile_version 2` chegou do aparelho. Com custos limpos o modelo deixa de ser
+um estimador sobrevalorizado e passa a ser limite inferior também no aparelho — e a
+análise de otimização pedida passa a ter números. Nenhuma mudança em `src/`.
+
+- **Segunda sessão, outra pose.** `FRAME LOD OFF` **67,04 ms (14,9 FPS)** e
+  `FRAME LOD ON` **95,65 ms (10,5 FPS)**: LOD1 custa **+28,61 ms (+42,7%)**. A
+  primeira sessão deu 57,82 / 89,30 (+31,48 ms, +54%). As poses são diferentes,
+  então a diferença entre as sessões é a cena e não uma regressão; o que as duas
+  concordam é a forma: **+29 a +31 ms de LOD1 e o aparelho abaixo de 30 FPS com o
+  LOD desligado** (57,8–67,0 ms contra os 33,3 ms da meta).
+- **O modelo agora cai na mesma faixa do host.** Com o perfil v1 (custos
+  contaminados) a faixa era **0,82–1,66, mediana 1,38**; com o v2 é **0,56–1,21,
+  mediana 0,84**, contra 0,51–0,79 / 0,63 do host. O custo por célula mudou só
+  8,7% (31,06 → 28,37 ns/cell) e a mediana do modelo mudou de 1,38 para 0,84 —
+  que é a demonstração de que nada devia ter sido afirmado sobre o número antigo.
+- **Um achado que o §2.3 não explicava: os custos das etapas de caminhada dependem
+  da pose.** `cast_ns` não mudou entre as sessões (+1,3%) enquanto
+  `section_skip_ns` caiu 58%, e uma fração de 1/512 do chunk não explica isso.
+  Medido no host em 96 poses, duas vezes: **DDA 1,57–1,78×**, **CAST RAY
+  8,05–10,10×**, **SECTION SKIP 2,04–2,23×**. O contador dessas etapas conta
+  voltas do laço, não o trabalho feito; a ferramenta é `tests/pose_sweep.c` e o
+  ratio se move um terço entre execuções, então o achado é "as etapas de caminhada
+  variam de uma a duas ordens de grandeza com a pose", não três números exatos. O
+  perfil v2 registra a pose, o que fixa o ponto em vez de esconder a dispersão.
+- **Onde o frame está** (custos do aparelho aplicados aos frames medidos no
+  aparelho): travessia de células **~73%** (no mínimo ~46%, pela dispersão acima),
+  aritmética de shading ~6,7%, textura ~2,6%, escrita no framebuffer ~1,3%, não
+  explicado ~16%. **Consequência para o plano: shading + framebuffer somam ~8% do
+  frame; zerar os dois economiza ~5 ms de 67.** Os passos 3 e 4 do plano de
+  otimização têm um teto que não chega à meta.
+- **A alavanca que escala a travessia, medida.** Há exatamente um raio por pixel,
+  então a travessia escala com a contagem de pixels — e escala de verdade (53,8%
+  dos pixels deu 53,8% das células). Modelo com custos do aparelho, LOD
+  desligado: 240² = 51,7 ms, 176² = **27,8 ms**, 160² = **23,0 ms**. Dividindo
+  pela mediana de viés (0,84), isso põe o aparelho em ~33 ms a 176² e ~27 ms a
+  160². É o caminho mais curto conhecido até 30 FPS, e custa resolução.
+- **O skip de seção vazio, medido com os custos v2:** no `idle` com LOD desligado,
+  51,71 ms ligado contra 70,80 ms desligado — **19,09 ms, 27% do frame**. É o maior
+  ganho conhecido neste renderer, já embarcado, e é a régua que qualquer trabalho
+  novo de travessia precisa bater.
+- **LOD1 no FAR é custo de horizonte, não economia.** A janela detalhada (80
+  blocos) é fixa e o nível distante estende a vista além dela: +28,6 ms medidos.
+  Em SHORT e NORMAL o modelo mostra +0,3 e +0,8 ms, porque a névoa termina antes
+  do handoff.
+- **O benchmark passou a imprimir os quatro termos**, no CSV
+  (`model_pixel_ms`, `model_shade_ms`, `model_traversal_ms`, `model_texture_ms`) e
+  no resumo: o total sozinho não diz onde otimizar.
+- **Os dois perfis do aparelho estão versionados** (`docs/nano_profile-rg_nano-2026-09-25.txt`
+  e `-v2.txt`), porque `build/` é ignorado e a única medição de hardware do projeto
+  não pode viver fora do repositório.
+
+## Iteration 21 — o setup sai da região cronometrada: `profile_version 2` (2026-09-25)
+
+O pedido: **corrigir o instrumento antes de qualquer decisão de otimização.** O
+perfil da Iteração 20 tem dois números de frame confiáveis e três `ns/unit` de
+caminhada que não são.
+
+- **`dda_ns`, `cast_ns` e `section_skip_ns` passam a ser tratados como
+  inválidos** — não "inflados": inválidos. O perfil foi gravado com o setup
+  *dentro* da região cronometrada. A Iteração 20 moveu o leque de direções para o
+  topo do chunk e chamou isso de correção; não era. O cronômetro é do chamador,
+  então o que o estágio faz primeiro continua contado como o estágio — a mudança
+  só diluiu o erro de uma vez por raio para uma vez por 32 raios, e por uma
+  fração pequena o bastante para ser invisível no PC (CAST RAY de 87,2 para 88,4
+  ns, DDA STEP de 1,889 para 1,884 ns/célula).
+- **A correção que vale é estrutural.** `voxel_renderer_calibrate_prepare` roda a
+  preparação (leque de direções, cópia do `Game` para o estágio de frame,
+  enchimento do buffer dos estágios puros) e o **chamador o invoca antes de ler o
+  relógio**; `voxel_renderer_calibrate` devolve 0 para um estágio não preparado,
+  de modo que um estágio sem setup vira **unavailable** em vez de virar um número
+  errado. `tests/test_calib.c` afirma a recusa.
+- **Nenhuma otimização será decidida com o perfil atual.** O termo por célula é o
+  maior termo do modelo (93% nas linhas com LOD ligado) e é justamente o termo
+  sem valor. DDA, skip de seção e LOD1 esperam o perfil v2.
+- **O setup que *não* era defeito.** A cópia de `Game` no estágio de frame
+  (4.208 bytes) também estava dentro do relógio. Custa ~2,9 µs no aparelho
+  (0,005% de um frame de 57,8 ms), então os dois números de frame da Iteração 20
+  continuam de pé — e o documento passa a dizer isso, em vez de sugerir que
+  estavam contaminados.
+- **`profile_version 2`** grava, além do que a v1 gravava, `steps`, `fog`,
+  `lod_distance` e `section_skip` ao lado de `render_dist` e da pose. Um tempo de
+  frame sem a configuração em que foi medido não é comparável com nada, e o
+  benchmark compara os números concretos, não só o nome do preset.
+  `tests/automated_benchmark.c` avisa em voz alta quando recebe um arquivo v1.
+- **OPK reconstruído** (agora `src/` mudou): SHA-256
+  `74fb919a6bbc041801be6c8ea40d611b6c305818c170cf509301fa9d4ec151e6`, verificado
+  com `profile_version 2` e `lod_distance` presentes no ELF ARM e sem
+  instrumentação de teste.
+- **Meta numérica registrada.** 30 FPS = 33,3 ms; o aparelho faz 57,8 ms **com o
+  LOD desligado**, então faltam **24,5 ms (42% do frame)** antes de ligar o LOD1.
+  Ordem de ataque: renderer base → LOD1 → LOD2, e os dois primeiros passos não
+  podem ser decididos sem o perfil v2.
+
+## Iteration 20 — a primeira medição real do aparelho, e o que ela derrubou (2026-09-25)
+
+O `nano_profile.txt` do RG Nano chegou. Esta iteração registra o que ele mede,
+encontra dois defeitos de método ao usá-lo, e corrige as afirmações que ele
+derrubou. Relatório: `LOD1_FINAL_REPORT.md` §2, §11 a §13;
+`NANO_PERFORMANCE_PROFILE.md` §2 e §4.
+
+- **Primeiros números de hardware do projeto.** `FRAME LOD OFF` **57,82 ms
+  (17,3 FPS)** e `FRAME LOD ON` **89,30 ms (11,2 FPS)**, 240×240, `resident_kib`
+  **3.568 KiB**. Os dois são chamadas inteiras de `voxel_renderer_draw` no
+  aparelho: **medição, não modelo.** O LOD1 custa **+31,48 ms por frame, +54%**,
+  e o aparelho já está abaixo de 30 FPS **com o LOD desligado** — a taxa de
+  quadros não é um problema só do LOD1.
+- **O modelo calibrado não estava validado, e a documentação dizia que estava.**
+  Duas causas. Primeira: o aparelho mediu os frames em **um mundo específico**
+  (seed 3209048611) e o benchmark rodava em outro (0x51ed2701) — comparar os dois
+  não testa coisa nenhuma. `tests/automated_benchmark.c` ganhou **`--seed=N` e
+  `--seed=profile`**, e `run-performance-suite.sh`/`.ps1` agora leem `seed` do
+  perfil e prendem **a execução do host e a do modelo** nele sempre que um perfil
+  é aplicado; o benchmark avisa e chama a comparação de inválida quando os seeds
+  diferem. Segunda: a revisão anterior citava **duas linhas escolhidas entre
+  vinte** que caiam em 0,99 e 1,00. Avaliado na suíte inteira, no mundo do
+  aparelho, o modelo fica em **0,82–1,66 do frame medido (mediana 1,38)**; com o
+  termo por célula escalado pela fração que a trigonometria representava no PC
+  (0,515), a mesma suíte vai para **0,46–0,90 (mediana 0,73)** — a faixa do PC,
+  calculada com números do aparelho. Isso é **previsão, não resultado**, e é o que
+  a próxima medição testa.
+- **Defeito de instrumentação achado ao comparar os números do aparelho entre
+  si.** `dda_ns`, `cast_ns` e `section_skip_ns` do perfil real estão inflados
+  porque a trigonometria rodava *dentro* da região cronometrada. No PC, corrigir
+  isso levou DDA de 3,90 para 1,89 ns/célula, CAST de 154,2 para 87,2 ns/raio e
+  SECTION SKIP de 25,9 para 8,61 ns/salto. **Os dois estágios de frame não são
+  afetados** — medem o caminho real de desenho —, então 57,8/89,3 ms continuam de
+  pé; o que muda é o modelo, onde o termo por célula é 93% do total nos frames
+  com LOD ligado.
+- **Nenhuma mudança em `src/` nesta iteração.** O OPK em `dist/` é o build atual:
+  re-medição é rodar `START` → `CALIBRATE` no mesmo OPK, não reconstruir nada. O
+  `CALIBRATE` atual já grava `render_dist` e a pose, que o perfil antigo não tem.
+- **Documentos corrigidos, não apagados.** `LOD1_FINAL_REPORT.md` §11 ("nenhum
+  número de RG Nano existe neste repositório") e §12 (fórmula com o termo de
+  lookup, 0,51–0,84/0,68), `NANO_PERFORMANCE_PROFILE.md` §4.1–§4.2, `README.md` e
+  `ROADMAP.md` passam a trazer a medição e o estado honesto do modelo; a
+  `build/model-dev-far.csv` estável (29 colunas contra um cabeçalho de 30) foi
+  identificada como artefato de um build intermediário e substituída pela
+  `model-dev2-far.csv`.
+
+## Iteration 19 — instrumento de medição no aparelho, modelo calibrado e auditoria do LOD1 (2026-09-25)
+
+O pedido era parar de depender de “joguei dez minutos e pareceu 15 FPS”. Esta
+iteração constrói o instrumento, prova que ele mede o que diz medir, e separa
+explicitamente três níveis de evidência: **PC**, **modelo calibrado** e
+**aparelho**. Relatórios: `LOD1_FINAL_AUDIT.md`, `NANO_PERFORMANCE_PROFILE.md`,
+`NANO_MEMORY.md`, `LOD1_FINAL_REPORT.md`.
+
+- **`START` → `CALIBRATE` (tela PERFORMANCE CALIBRATION).** O aparelho não tem
+  shell, então a única forma de saber quanto custa uma primitiva no Cortex-A7 é
+  medi-la dentro do jogo. Quatorze estágios — **INT/FLOAT MATH, MEMCPY,
+  MEM SCAN, PIXEL FILL, SHADE PIXEL, TEXTURE, WORLD LOOKUP, LOD PROBE, DDA STEP,
+  CAST RAY, SECTION SKIP, FRAME LOD OFF, FRAME LOD ON** — cada um medido por um
+  **orçamento de tempo fixo (400 ms)**, não por contagem fixa de iterações: o
+  desempenho do aparelho é justamente a incógnita, então uma carga dimensionada
+  no PC seria instantânea lá ou demoraria um minuto. Servido em fatias de 12 ms
+  por frame (a tela continua redesenhando e `B` cancela) e gravado em
+  **`nano_profile.txt`** no diretório do save: **nanossegundos do aparelho por
+  unidade**, mais `resident_kib`. **Nenhum número do PC entra no arquivo**, e um
+  estágio que não pode rodar é escrito como **unavailable**, nunca como zero —
+  zero viraria uma primitiva gratuita no modelo.
+- **`tests/automated_benchmark.c` foi ligado ao build e ganhou um runner.**
+  Dez cenários determinísticos (idle, turn, forward, air, sky, horizon, terrain,
+  water, transition, stress) × cinco configurações (LOD off/on, cada um com o
+  salto de seção ligado e desligado), sem nenhum input do jogador, com mediana,
+  p95, p99, pior frame, FPS médio e mínimo, frames acima do orçamento e — por
+  linha — rays, células LOD0/LOD1, consultas de mundo, sondas distantes, saltos
+  de seção, acertos e falhas de cache, passos desperdiçados depois da névoa,
+  `lod_bytes`, chunks distantes residentes e colunas detalhadas. `./run-performance-suite.sh`
+  (e `.ps1`) constrói, roda, aplica `--target=nano` quando existe perfil, e
+  cross-compila ARMv7 `cortex-a7` para `qemu-arm` quando houver. **O `qemu-arm`
+  não está instalado nesta máquina**, e o script degrada imprimindo o comando
+  exato em vez de fingir que rodou.
+- **Modelo calibrado reescrito: sem parâmetro ajustado.** A versão anterior
+  aplicava proporções inventadas (0,55/0,15/0,25) ao frame do PC. Agora:
+  `pixels × (pixel_ns + shade_ns) + células × dda_ns + texels × texture_ns`, onde
+  os **custos** vêm do aparelho e as **contagens** vêm da execução no PC. (Um
+  termo de lookup chegou a existir e foi removido ainda nesta iteração: ele junta
+  leituras de array em cache com a resolução de coluna por chunk, que custa umas
+  trinta vezes mais, e superestimava os frames do aparelho em ~1,9×.) Chave
+  ausente no perfil = termo ausente e reportado, nunca zero silencioso.
+  **Validado no host com um perfil do host** (ou seja, contra o próprio objeto
+  que ele prevê): **0,51–0,79 do frame medido, mediana 0,63 em 50 linhas.** É um
+  **limite inferior**, e o documento diz isso em vez de apresentá-lo como
+  estimativa do aparelho; o perfil carrega também os dois frames medidos no
+  aparelho, então a correção de viés sai de uma divisão — no aparelho. A
+  Iteração 20 mostra que essa divisão não era o resultado que parecia.
+- **A etapa que faltava era o *shading*.** A primeira versão do modelo errava
+  ~40% para baixo porque `shade()` acontece por pixel e não aparece em contagem
+  de célula nenhuma. Medida em separado, o erro caiu para ~26% e o que sobra
+  está atribuído: pressão de cache e de registradores quando os laços se
+  intercalam, extras por acerto (UV de face, tinta de bioma, partículas, HUD) e
+  o caminho do céu.
+- **`docs/NANO_MEMORY.md`.** Orçamento de fonte: 361.472 B de estáticos no
+  binário, ≈1.645.500 B de colunas detalhadas (25), **810.088 B de cache LOD1**
+  (49 chunks) e 0 colunas detalhadas extras para o horizonte. Deixa explícito
+  que “tamanho dos arrays” não é RSS: libc, alocador, framebuffer mapeado, region
+  store e picos de save não estão contados, e o número real sai do
+  `PERF OVERLAY` / do `resident_kib` do perfil.
+- **Três documentos de auditoria novos**: `LOD1_FINAL_AUDIT.md` (o que existe,
+  o que os testes provam, o que é parcial, o que falta, riscos nomeados),
+  `LOD1_FINAL_REPORT.md` (as treze perguntas da fase, cada resposta com a
+  evidência, e o portão final com duas linhas abertas) e
+  `NANO_PERFORMANCE_PROFILE.md` (os três níveis de evidência e como cada um pode
+  e não pode ser usado).
+- **Paridade de build corrigida.** O `tests/run.sh` (Linux) não construía os
+  testes LOD mais novos que o `run.ps1` já construía; agora constrói os mesmos, e
+  `test_calib` entrou nos dois. `src/game/calib.c` entrou no build ARMv7 de
+  Windows e Linux.
+- **`calib.h` não arrasta mais o `include/` para dentro da suíte**: `Fbdev`
+  ganhou tag e o módulo usa declaração antecipada, então nenhuma linha de build
+  que só compila lógica de jogo precisa de `-I include`.
+- **Validação:** suíte completa verde — **18 binários de teste mais a checagem do
+  atlas** — sem avisos, build ARMv7 e `dist/minenano.opk` regerados e verificados
+  (ELF ARM estático, SquashFS gzip, SHA-256 conferido). **Nenhum FPS nem RSS de
+  RG Nano foi medido**; a janela 7×7 continua desabilitada; **LOD2 não começou**,
+  e o portão agora diz explicitamente por quê.
+
+## Iteration 18 — recuperação da regressão LOD1, a "barreira" do horizonte e `L` toque/segurar (2026-09-25)
+
+Relato do aparelho: queda grande de FPS depois do LOD1 e um limite retangular
+no horizonte. **A regressão era real; o limite não era um limite de cache, LOD
+ou névoa.** Relatórios completos: `LOD1_PERFORMANCE.md` e `LOD1_DEBUG.md`.
+
+- **Causa da regressão, medida e não deduzida.** Dois contadores novos em
+  `LodStats` (`lod1_fog_steps`, `lod1_hit_max_blocks`) e a matriz 2×2 (nível
+  distante × salto de seção vazia) mostraram que (a) **46% do percurso
+  distante acontecia depois de a névoa já ter saturado o pixel** — 783.149 de
+  1.690.475 passos em `relief` — e (b) **o percurso distante era quase todo
+  céu aberto, célula 2×2×2 por célula 2×2×2**: o salto de ocupação existia no
+  caminho detalhado desde a Iteração 16 e **nunca foi dado ao caminho
+  distante**.
+- **Correção: salto de ocupação no LOD1.** Cada `LodChunk` ganha quatro bytes
+  de ocupação, um por seção de 16³ células, limpos no instante em que
+  `generate_chunk` escreve uma célula não-ar. O DDA distante pula direto para
+  o plano de saída da seção, com a mesma guarda de progresso estrito do salto
+  detalhado. **Byte-idêntico: 0 de 57.600 pixels diferem** em três cenas no
+  benchmark e em sete vistas em `tests/test_renderer.c`.
+  `lod1_probe` devolve valor e flag numa única resolução de chunk — perguntar
+  separado custava uma segunda resolução por passo.
+- **Ganho medido com método robusto.** O A/B sequencial não resolve a diferença
+  nesta máquina (o mesmo modo mediu entre 11,0 e 21,2 ms entre execuções), então
+  o benchmark passou a rodar também um **A/B intercalado**: alterna os dois
+  estados bloco a bloco nove vezes e reporta a mediana das nove diferenças, com
+  todas impressas. Config que embarca (240/96/96), 240×240:
+  custo do nível distante **+5,41 ms** em `relief` (+35,1% de 15,42),
+  **+2,32 ms** em `flat`, **+1,86 ms** em `water`; economia do salto de
+  ocupação **−3,46 ms** em `relief` (−14,3%), **−2,66 ms** em `flat`, ~0 em
+  `water`. **Verificação cruzada:** custo antes = custo depois + economia →
+  `relief` 8,62 ≈ 5,41 + 3,46 = 8,87 ms (dentro de 3%). Passos LOD1:
+  1.690.475 → **862.880** em `relief` (−49%) e 935.887 → **324.513** em `flat`
+  (−65%). Colunas detalhadas residentes continuam **25** e `lod_bytes`
+  **805.984** em todas as linhas.
+- **Equivalência visual da faixa detalhada, provada e não afirmada.** O
+  renderizador agora reporta, por pixel, **qual caminho produziu aquele pixel**
+  (`voxel_renderer_set_source_map`). Com isso a comparação LOD ON/OFF deixa de
+  ser visual: os dois frames têm de concordar sobre *quais* pixels são
+  detalhados e todos eles têm de ser byte-idênticos. Resultado em três cenas:
+  **28.380 / 43.800 / 238 pixels de faixa detalhada, 0 alterados, 0
+  discordâncias**; em `tests/test_renderer.c`, sete vistas: **210.943 pixels,
+  0 alterados, 0 discordâncias**. Imagens por cena:
+  `build/lod-<cena>-lod0-band.png` (a faixa em verde) e
+  `build/lod-<cena>-lod0-diff.png` (preto onde a afirmação vale). A única
+  exceção é água translúcida — o pixel é uma mistura com o que está atrás, e o
+  nível distante deve mudar isso — e ela é **limitada pelo peso da mistura**
+  (96/256 = 95 de 255) e verificada, não assumida: máximos observados 67 / 0 /
+  90, com o harness imprimindo `OUT OF BOUNDS` se algum dia exceder.
+- **Medição no aparelho sem shell: overlay de desempenho.** `START` →
+  `PERF OVERLAY` desenha no painel **FPS**, **ms por frame**, **RAM residente**
+  (de `/proc/self/statm`) e um contador de **STALL** (frames em que o laço de
+  passo fixo teve de descartar trabalho). É o instrumento que faltava para os
+  pontos 2 e 3 do pedido. Só em tempo de execução, nunca gravado em
+  `minenano.cfg`. **Não foi executado em hardware** — não existe nenhum número
+  de RG Nano neste repositório.
+- **Procedimento de medição no aparelho reescrito.** `tests/benchmark-device.md`
+  §6 traz a matriz pedida (LOD ON/OFF × NORMAL/FAR × parado/andando/girando/
+  céu/chão/água), a folha de registro, e §7 o teste físico do `L` toque/segurar
+  em seis passos.
+- **Causa visual: `ao_probe` contava vizinho `UNLOADED` como sólido.** Correto
+  numa borda de streaming, errado para um horizonte inteiro, onde *todo*
+  vizinho está fora da janela: o campo distante saía **28% mais escuro** que o
+  campo à frente. `shade_hit` agora resolve a coluna do próprio acerto uma vez
+  — um acerto do caminho detalhado sempre resolve, um acerto do LOD1 nunca
+  resolve — e onde não há coluna não há sombreamento de contato nem consulta de
+  bioma. Medido: os pixels distantes ficavam 47 unidades de luminância abaixo
+  do campo à frente; a parte devida ao defeito é 3,2 unidades, o resto é o
+  terreno substituindo a névoa, que é o objetivo.
+- **`MAX_FOG` 0,90 → 1,00.** O terreno na distância de névoa passa a ser
+  exatamente a cor da névoa, que é também a cor do céu no horizonte e também
+  exatamente o que o caminho de névoa devolve para dado não carregado. **A
+  borda do cache distante fica invisível por construção**, não por
+  coincidência. A distância de textura sobe até a distância de névoa: um corte
+  de textura antes de a névoa engolir o detalhe é, ele mesmo, uma linha
+  horizontal reta em terreno plano.
+- **A "barreira" não era um bug de geometria.** A sonda do gerador ao longo da
+  direção da câmera `relief` devolve um platô de altura **74–81 ao longo de
+  mais de 200 blocos** — variação de ±3 blocos, que se silhueta como uma aresta
+  superior reta. É terreno, não renderizador. O que o fazia parecer um muro
+  eram os três defeitos de sombreamento acima, todos corrigidos.
+- **Experimento medido e descartado: teto de névoa no percurso distante.**
+  Removia 22% mais do percurso e puxava o horizonte de 166 para 86 blocos,
+  mudando 5,32% dos pixels na faixa do horizonte (delta máximo 20) — e, com o
+  salto de ocupação no lugar, **não comprou tempo mensurável** (21,425 vs
+  21,484 ms). Removido; o contador `lod1_fog_steps` fica para a medição seguir
+  reproduzível.
+- **Controles: `L` toque = colocar, `L` segurado = modificador.** Máquina de
+  estados explícita `L_IDLE → L_PENDING_TAP → L_HELD | L_CHORD`, limiar padrão
+  **160 ms** configurável em tempo de execução, parceiros de acorde
+  `A/B/X/Y/←/→` decidindo antes ou depois do limiar. **Uma pressão, uma
+  interpretação** — nunca toque e modificador na mesma pressão. Toque dentro de
+  um único frame ainda coloca; `Select + L` (acorde de firmware) suprime o
+  toque; `SYN_DROPPED`/resync/desconexão reiniciam a máquina. O HUD passou a
+  dizer `R MINE  L PLACE  START` e `[L]` só aparece com o modificador ativo.
+- **Um bug encontrado pelo próprio teste de integração:** o mapeador limpa
+  `select_chorded` ao soltar o acorde, então julgar o toque *depois* dele
+  deixava um `Select + L` vazar uma colocação. O estado agora é lido antes.
+- **Testes novos:** `tests/test_input_tap_hold.c` (toque, toque sub-frame,
+  hold, varredura 120/160/200 ms, acordes nas duas ordens, acorde após o hold,
+  dois toques, spam de 40 toques, acorde de sistema), invariante de ocupação
+  em `tests/test_lod.c`, byte-identidade do salto LOD1 **e equivalência da
+  faixa detalhada** em `tests/test_renderer.c`, e colocação ponta-a-ponta em
+  `tests/test_controls_integration.c`.
+- **Validação:** suíte completa verde (11 binários de teste), build ARMv7 e
+  `dist/minenano.opk` regerados e verificados. **FPS e RAM no RG Nano
+  continuam não medidos**; a janela 7×7 continua desabilitada.
+- **LOD2, LOD3 e LOD4 não começaram.** O portão continua de pé.
+
+## Iteration 17 — LOD1 hierárquico (2×2×2) e a correção do salto travado (2026-09-24)
+
+- **Handoff detalhe→LOD1.** Quando o DDA detalhado alcança uma coluna que não
+  está residente (fora da janela 5×5), o **mesmo raio** continua em espaço
+  LOD1 — em unidades LOD (posição ÷ 2, `t` de 1 unidade LOD = 2 blocos),
+  célula de chegada derivada do crossing exato. Com LOD OFF, ou sem dados
+  distantes, o horizonte vira **névoa** (`BLOCK_UNLOADED`), nunca céu; céu
+  acontece só ao sair do mundo finito.
+- **Cache LOD1 derivado direto da seed.** `lod1_derive_cell` gera a célula
+  2×2×2 sob demanda (abaixo de `hmin` → pedra; superfície/árvore; caves não
+  resolvidas nesse nível), puro e sem estado — nada além do registro lazy do
+  cache. **805.200 bytes** residentes, e o número de colunas detalhadas
+  continua **exatamente 25** (o horizonte distante não custa nenhuma coluna
+  adicional). `LOD1_MAX_STEPS = 384`: a caixa do cache tem 112 células por
+  eixo, logo ≤336 cruzamentos — abaixo disso o raio terminava em névoa sobre
+  célula conhecida.
+- **Bug corrigido: o salto de seção vazia travava quando a origem da câmera
+  está sobre um limite de seção.** 1.197 de 4.760 raios do teste de névoa
+  esgotavam o orçamento inteiro **sem avançar uma célula** e apareciam como
+  céu aberto. A causa raiz foi provada com rastro monótono por iteração
+  (`voxel_renderer_trace_cast`), não deduzida: o `exit_t` do salto é medido
+  **desde a origem da câmera**, e com a origem exatamente na face (x e z
+  múltiplos de 16, aqui 432 = 27·16) o empate `bx = bz = -0.0` produzia
+  `travelled = -0.0` — o salto pousava na célula forçada e o `floor` das
+  outras coordenadas devolvia a célula da própria câmera, num **ciclo de duas
+  células** `(432,126,431) ↔ (431,126,432)` para sempre. Correção: saltar só
+  quando `exit_t > travelled` (progresso estrito de `t`); caso contrário,
+  cair no passo de célula única, que sempre avança e não pula nada (a seção é
+  toda ar de qualquer modo). Célula e `t` nunca mais retrocedem.
+- **Teste permanente de regressão.** Câmera no canto de seção (x = z = 432),
+  alta no ar, 9.800 raios: com o salto ligado e desligado o resultado tem de
+  ser o mesmo (hit, bloco, distância e célula) e **nenhum raio pode morrer de
+  orçamento**. Também prova a regressão de 2,38%→0.
+- **Instrumentação só de teste.** `LodStats` com `miss_init/miss_world/
+  miss_budget/miss_lod1` e a célula final do orçamento, mais
+  `voxel_renderer_trace_cast(n)` que rastreia n iterações de um raio (t,
+  célula, seção, ramo, e os marcadores `!! STALLED` / `!! BACKWARDS`). Nada
+  disso chega ao binário do aparelho: verificado por busca de strings no
+  build ARMv7 (`debug_cast`, `trace_cast`, `get_lod_stats` → ausentes).
+- **Capturas A/B (mesma vista, só o LOD muda).** `build/lod-off.png`,
+  `build/lod-on.png` e `build/lod-ab-diff.png` (diferença ×8). Mudam 2,38%
+  dos pixels, **todos na faixa do horizonte** (linhas 73–85): a silhueta em
+  degraus do terreno além da janela e árvores distantes. As 218 linhas
+  restantes — primeiro plano, céu e HUD — são idênticas byte a byte.
+- **Benchmarks (DESKTOP BENCHMARK, não são números do RG Nano).** Relief:
+  52,9 → **166,5 blocos** de horizonte a 18,16 → 27,30 ms. Flat: 44,9 →
+  **98,8** a 14,29 → 18,95 ms. Water: 36,4 → **55,0** a 22,26 → 24,26 ms. O
+  frame cresce ~50% para 2–3× a distância — não proporcional. `lod_bytes`
+  constante em 805.200, `world_ready_columns = 25` em todas as cenas.
+- **Portão respeitado: LOD2, LOD3 e LOD4 não começaram.** O plano para no
+  Step 8 ("Report and wait"), como acordado.
+- **Validação**: suíte completa verde sem avisos, build ARMv7 e
+  `dist/minenano.opk` regerados e verificados (`verify-opk.ps1`).
+  **FPS, RAM e latência de microSD no RG Nano continuam não medidos.**
+
+## Iteration 16 — salto de seção vazia e preset FAR longo (2026-09-24)
+
+- **Otimização: salto de seção vazia.** O world layer agora deriva uma flag de
+  ocupação por seção 16³, marcada só quando a seção é **inteiramente** de ar e
+  limpa no instante em que qualquer bloco não-ar é escrito nela. O raycaster,
+  ao estar numa seção vazia, pula direto para o plano onde o raio **sai** da
+  seção — calculando a fronteira real, não contando passos fixos.
+- **Correção provada, não assumida.** Dois guardas no host:
+  - `tests/test_world.c` verifica o invariante em que a otimização se apoia:
+    toda seção marcada vazia é realmente toda de ar, e escrever um bloco numa
+    seção vazia limpa a flag na hora.
+  - `tests/test_renderer.c` renderiza cinco vistas bem diferentes (céu aberto,
+    muito para baixo, três ângulos oblíquos) com e sem o salto, num orçamento
+    de raio muito além de qualquer raio real, e exige **frames byte a byte
+    idênticos**. Passa exatamente.
+- **Ganho medido:** 1,28–1,29× a partir de ~75 passos; **é perda** abaixo disso
+  (0,88× a 30 passos — as divisões da fronteira custam mais do que economizam).
+  Por isso o salto é um flag de preset, ligado só no FAR.
+- **Preset FAR retunado** de 45/24/20 para **90/48/40**: 3,2× a distância de
+  visão por ~1,3× o tempo de frame a 240p — e a 192p o modo longo fica **mais
+  barato** que o NORMAL antigo a 240p (5,94 ms contra 6,97 ms).
+- **Bug registrado:** a primeira versão avançava só o eixo cruzado ao
+  aterrissar, mas o raio sobe até 16 blocos dentro da seção e deriva
+  horizontalmente — aterrissava na coluna errada (~1,5% dos pixels em vistas
+  para cima). A célula de chegada precisa ser calculada por eixo. Usar um
+  epsilon em `t` e re-floor **não** é robusto: em coordenadas de mundo o
+  epsilon cai abaixo da resolução do float e o raio nunca sai da seção.
+- **Harness**: `voxel_renderer_set_ray_budget(steps, fog, lod)` e
+  `voxel_renderer_set_section_skip(enabled)` para varredura e A/B sem rebuild;
+  o benchmark aceita os dois como argumentos opcionais.
+- **Validação**: suíte completa verde sem avisos, build ARMv7 e OPK regerados.
+  **FPS, RAM e latência de microSD no RG Nano continuam não medidos** — e é o
+  gate que decide se o FAR é utilizável no aparelho.
+
+## Iteration 15 — item na mão e limpeza das constantes legadas (2026-09-24)
+
+- **Item segurado na primeira pessoa.** O bloco selecionado agora aparece em
+  tamanho grande no canto inferior direito, com faces sombreadas para parecer
+  um cubo (topo iluminado, lateral direita escurecida) e recorte alpha
+  respeitado — o mundo atrás dos texels transparentes não é tocado.
+- **Bob ao andar e balanço ao minerar/colocar.** `walk_phase` avança só
+  enquanto o jogador anda no chão (parado, caindo ou nadando a mão fica
+  imóvel); `held_swing` é uma serra enquanto o botão de mineração está
+  pressionado sobre um alvo, um pulso a cada colocação, e volta suavemente ao
+  repouso. Estado puramente cosmético, nunca serializado.
+- **HUD reorganizado** para o canto inferior direito pertencer ao view model:
+  os rótulos de ferramenta e bloco passaram a ser alinhados à esquerda.
+- **Constantes legadas `WORLD_X/WORLD_Y/WORLD_Z/WORLD_VOLUME` deletadas.**
+  Nada mais as referenciava, e o `WORLD_Y = 48` já tinha causado o bug de
+  movimento congelado da Iteration 14. Um comentário no lugar explica o
+  histórico para que ninguém as reintroduza.
+- **Novo teste host**: o bob avança ao andar e não avança parado; a colocação
+  gera o pulso de balanço e ele volta a zero depois.
+- **Validação**: suíte completa verde sem avisos, build ARMv7 e OPK regerados.
+  Capturas do view model em `build/hand2.png`. **FPS, RAM e latência de
+  microSD no RG Nano continuam não medidos.**
+
+## Iteration 14 — correção de movimento, menu inicial, modos de jogo e legibilidade (2026-09-24)
+
+- **Corrigido: o jogador não andava nem pulava logo após o spawn.** O
+  `clear_player_at` ainda limitava o corpo pela **altura antiga de 48 blocos**
+  (`WORLD_Y`) em vez dos 128 atuais (`WORLD_HEIGHT`). Qualquer pose acima de
+  y≈46 era considerada fora dos limites, então toda checagem de colisão
+  falhava e o movimento e o pulo eram rejeitados em qualquer spawn normal. Um
+  teste de regressão reproduz a falha com o clamp antigo e passa com a
+  correção.
+- **Outras constantes legadas corrigidas** na mesma varredura: a validação de
+  drops no save usava 128×48×128 (drops fora dessa caixa eram descartados ao
+  salvar); a altitude das nuvens ficava em y=66, dentro das montanhas novas;
+  e a pose inicial/padrão de recuperação usava as dimensões antigas.
+- **Menu principal ao iniciar.** O jogo não cai mais direto no gameplay:
+  uma tela de título oferece **CONTINUE** (só habilita com um `world.dat`
+  válido; sem save mostra "NO SAVE"), **NEW WORLD**, **GAME MODE**,
+  **SETTINGS** e **QUIT**. O submenu de configurações reúne inverter eixos,
+  sensibilidade, tamanho de render, limite de FPS e distância de render.
+  Nada é gerado nem lido antes da escolha, então um `minenano-save.dat`
+  legado nunca é tocado só por abrir o jogo.
+- **Modos de jogo Survival e Criativo.** O modo é escolhido no menu inicial,
+  pode ser trocado no menu de pausa e fica salvo no `world.dat`. No
+  **Criativo** o jogador é invencível (queda e afogamento não causam dano),
+  quebra qualquer bloco em um único toque independente de ferramenta, coloca
+  blocos sem consumir o inventário e alcança todo o catálogo na seleção; no
+  **Survival** tudo segue como antes (dano, drops, desgaste de picareta e
+  estoque finito).
+- **Legibilidade e acessibilidade dos menus em 240×240.** Revisão de todas as
+  telas:
+  - Todo texto do HUD que fica sobre o mundo agora tem **fundo escuro**
+    (dicas de controle, avisos de status, nome do bloco e ferramenta
+    equipada). Antes o texto 5×7 sumia contra grama, areia ou neve.
+  - O **aviso de status** (SAVED, SAVE FAILED, INVENTORY FULL, LOADING…) e o
+    **nome do bloco/ferramenta** subiram para o dobro do tamanho.
+  - O **inventário** ganhou um separador e o nome do bloco selecionado em
+    corpo maior; o item em foco continua com moldura dourada.
+  - O menu inicial e o de pausa usam o painel escuro com linhas em 2× e
+    marcador `>` no item selecionado, que já era o padrão legível.
+- **Novos testes host**: andar e pular imediatamente após o spawn; modo
+  criativo (quebra instantânea, invencibilidade, blocos ilimitados) contra o
+  comportamento survival; persistência do modo no save; e navegação do menu
+  inicial (continuar sem save, troca de modo, novo mundo, página de
+  configurações e sair).
+- **Validação host**: suíte completa verde sem avisos, build ARMv7 e OPK
+  regerados com checksum conferido. Capturas determinísticas novas do menu
+  inicial, da página de configurações e do HUD ficam em `build/`.
+  **FPS, RAM e latência de microSD no RG Nano continuam não medidos.**
+
+## Iteration 13 — mundo finito MNR2, streaming por chunks e worldgen (2026-09-24)
+
+- **Mundo finito 864×864×128**: o mundo deixou de ser um array fixo
+  128×48×128. Agora são 54×54 colunas de chunk (16×16), oito seções 16³ por
+  coluna, agrupadas em arquivos de região de 16×16 colunas (4×4 regiões). O
+  mapa completo nunca é alocado.
+- **Cache limitado de 25 colunas (5×5)**: pool contíguo de slots criado no
+  startup (cerca de 1,56 MiB de dados de bloco/metadados). A configuração 7×7
+  continua desativada até haver benchmark físico no RG Nano; não há expansão
+  automática baseada em FPS de desktop.
+- **Streaming incremental**: `world_stream_step` executa no máximo uma seção
+  16³ (leitura, geração, escrita ou publicação de índice) por chamada. Não há
+  thread nem mesh cache nesta fase. Chunk não carregado nunca é tratado como
+  ar: leituras devolvem `BLOCK_BEDROCK`, escritas são rejeitadas e o raio para
+  na névoa.
+- **Deslocamento de janela não descarta edições**: `world_request_window`
+  adia a troca de janela enquanto houver colunas `DIRTY`, e o flush
+  incremental conclui antes de reciclar o slot. Sem isso, uma edição ainda só
+  em RAM podia ser perdida ao atravessar a borda da janela.
+- **Saves MNR2**: `world.dat` (magic/versão, dimensões, seed, versão do
+  gerador, jogador, inventário, ferramentas, drops e tempo) mais um arquivo
+  `r.<x>.<z>.mnr` por região, com índice de dois slots alternados e checksums
+  por seção. O save v12 antigo (`minenano-save.dat`) é preservado, nunca lido
+  nem importado; a primeira inicialização cria um mundo novo e avisa que o
+  save legado foi mantido.
+- **Recuperação de spawn**: `game_recover_player_pose` valida o corpo inteiro
+  (pés a cabeça, quatro cantos da pegada) e realoca uma pose presa ou sem
+  apoio para a superfície livre mais próxima, preservando seed, blocos,
+  inventário, drops e tempo. Vale para load e para respawn.
+- **Rachaduras e partículas**: os dez estágios de rachadura agora vêm de uma
+  topologia ramificada compartilhada, com cobertura monotônica; quebra
+  bem-sucedida emite um pool fixo de 16 fragmentos com cor amostrada do
+  tile do bloco, ocluídos pelo mundo e sem efeito em colisão/drops/saves.
+- **Gerador determinístico** (`src/game/worldgen.c`): relevo de 128 blocos,
+  praias, cavernas, veios de minério por profundidade, quatro biomas
+  (planície, floresta, deserto, taiga), árvores determinísticas com copa que
+  atravessa bordas de chunk, e estruturas raras (torre de madeira e vila de
+  até quatro casas) ancoradas em células de 128 blocos. `worldgen_block_at` é
+  o oráculo completo (terreno + árvores + estruturas) e bate byte a byte com
+  a geração por seção, garantindo bordas sem costura.
+- **Tinta de bioma no renderer**: cada coluna carregada deriva um mapa 16×16
+  de bioma; grama e folhas são tingidas por consulta O(1) a esse mapa, sem
+  ruído no laço por pixel. A leitura de AO passou a resolver a coluna uma vez
+  por face em vez de quatro `world_get_block` fora de linha.
+- **Limpeza**: removidos os helpers v12 mortos (`surface_height`, `ore_at`,
+  ruído de mundo fixo em `game.c`; RLE de chunk completo, varints e
+  `chunk_buffer` em `save.c`; leitores/escritores LE não usados em
+  `region_store.c`). Compilação sem avisos.
+- **Validação host**: suíte completa verde, incluindo o novo
+  `tests/test_worldgen.c` (determinismo, versão não suportada, bedrock,
+  relevo, cavernas, continuidade de borda contra o oráculo, biomas e
+  estruturas). Build ARMv7 e `dist/minenano.opk` gerados e o SHA-256
+  conferido. **FPS, RAM e latência de microSD no RG Nano continuam não
+  medidos.**
+
+## Iteration 12 — atlas RGBA, cutout e rachaduras de mineração (2026-09-24)
+
+- **Atlas PAM P7 RGBA 128×256**: o gerador agora emite `TUPLTYPE RGB_ALPHA`
+  com 16 linhas de tiles (128 células). Folhas, vidro, plantas, tocha, trilhos,
+  teias, fogo e redstone usam alpha 0 nos buracos.
+- **Cutout no raycaster**: ao entrar num bloco cutout, o cast amostra um único
+  alpha na UV da face; se < 128 o raio continua (sem segundo DDA completo).
+  Ícones da hotbar pulam pixels transparentes.
+- **Rachaduras de mineração**: tiles 112–121 (10 estágios) sobrepõem o alvo em
+  `mining_progress`, escurecendo a textura da face.
+- **Texturas Beta redesenhadas**: o agente de texturas refez dezenas de tiles
+  (minérios, TNT, fornalha, baú, cogumelos, etc.) mantendo o pipeline P7.
+- **Verificadores OPK** (`verify-opk.sh` / `verify-opk.ps1`) agora exigem o
+  header P7 e 131.141 bytes (69 de header + 128·256·4).
+- Suíte host completa verde (lógica, céu, renderer smoke, input/evdev/menu).
+
+## Iteration 11 — física Beta 1.7.3, câmera de 2 blocos e ciclo dia/noite vertical (2026-09-24)
+
+- **Ciclo Dia/Noite e Trajetória Celeste**: O sol agora viaja em um arco perfeitamente vertical no plano X-Y ($X = \cos(\theta)$, $Y = \sin(\theta)$), nascendo no horizonte leste (+X), atingindo o zênite a pino ao meio-dia (+Y) e se pondo no oeste (-X). A lua segue a trajetória oposta (180°). A base ortonormal foi fixada com `right = (0, 0, 1)` e `up = (-dir_y, dir_x, 0)`, eliminando qualquer descontinuidade no zênite e o movimento lateral indesejado.
+- **Altura do Personagem e Nível dos Olhos (Fidelidade Beta 1.7.3)**: Definidos `PLAYER_HEIGHT = 1.80f`, `PLAYER_EYE_HEIGHT = 1.62f` e `PLAYER_RADIUS = 0.22f`. Corrigida a altura da superfície dos blocos sólidos para `y + 1.0f` (anteriormente o personagem ficava com os pés no nível $y+0$ e câmera colada a 0.65 blocos do chão). O jogador agora tem 2 blocos reais de altura, cabe exatamente em passagens de 2 blocos de altura, não entra em fendas de 1 bloco e colide com tetos baixos ao pular.
+- **Mecânica de Borda de Bloco e Descida Suave**: Resolvido o problema de ficar travado na borda do bloco sem conseguir descer sem pular. O movimento horizontal agora verifica colisão na altura atual dos pés (`current_feet_y`) com suporte dos 4 cantos da caixa de colisão (`player_support_surface`). Degraus de 1 bloco para baixo são descidos suavemente, e quedas/penhascos liberam o jogador no ar (`grounded = 0`), deixando a gravidade atuar naturalmente sem travar na quina.
+- **Suíte de Testes e Empacotamento**: Adicionados testes para conferência de descida de bordas sem pulo, altura dos olhos e órbita vertical do sol. Suíte host completa passando 100%, binário ARMv7 compilado e pacote `dist/minenano.opk` gerado e verificado com integridade SquashFS gzip.
+
+## Iteration 10 — detalhes visuais e release reproduzível (2026-09-23)
+
+- Acrescentei tiles direcionais para arenito, estante, bancada, fornalha,
+  dispenser e abóboras. O atlas passou a 128×224; os IDs base 0–96 mantêm
+  seus slots e os tiles de detalhes usam a linha adicional.
+- Incluí um smoke test do renderer 240×240 na suíte host. Ele valida carga do
+  atlas, quadro não vazio e determinismo; não substitui inspeção no dispositivo.
+- O empacotador agora monta o OPK temporariamente, confere SquashFS gzip antes
+  de substituir o pacote anterior e atualiza o manifesto SHA-256. O verificador
+  confirma a compressão, conteúdo, permissões e ELF ARM.
+- `build-release.ps1` passou com a suíte inteira, build ARMv7 e extração/verificação
+  do OPK. O console RG Nano ainda não foi usado para validar framebuffer ou input.
+
+## Iteration 9 — menu/inventory integration and navigation (2026-09-23)
+
+- Added an end-to-end test of BTN → evdev → mapper → `game_update` for opening,
+  navigating, and confirming the pause menu, then opening/navigating/closing
+  the inventory.
+- The test reproduced the inventory selection getting stuck when moving down:
+  after wrapping, the search found the selected block before another stocked
+  item. The search now skips the current selection and reaches the next stocked
+  block.
+- The integration check now verifies the exact next stocked block and the
+  single-stock-item case. It also reproduced L+Y toggling aim inversion while
+  paused; Y now triggers inversion only without the L modifier.
+- The full host suite passed. Physical button codes and driver behavior still
+  need validation on the RG Nano. The ARM build and OPK were rebuilt and
+  verified.
+
+## Iteration 8 — host-testable evdev controls (2026-09-23)
+
+- Extracted evdev key aggregation, press/release edges, autorepeat, firmware
+  chords, disconnect handling and `SYN_DROPPED` recovery to
+  `src/platform/rg_nano/input_events.c`; `main.c` now only polls Linux and reads
+  the device key snapshot.
+- A failed `EVIOCGKEY` snapshot now leaves the device desynchronized so a later
+  `SYN_REPORT` can retry instead of silently resuming with stale input state.
+- Select aliases now wait for both sources to release before crafting; a
+  `SYN_DROPPED` event clears pending edges from the untrusted frame.
+- Added event-layer coverage for duplicate keys across devices, Select tap vs.
+  Select+K/shoulders, autorepeat, disconnect, and loss/retry/resync. Host suite,
+  ARM build, and OPK content/ELF verification passed; RG Nano hardware remains
+  untested.
+
+## Iteration 7 — mining drops and save v11 (2026-09-23)
+
+- Added Beta-era drops for grass, glass, gravel and leaves: grass drops dirt,
+  glass drops nothing, gravel has a 10% flint chance, and leaves have a 1/16
+  sapling chance. Random outcomes are deterministic from world state.
+- Added flint as a separately saved and displayed material; save v11 migrates
+  older v5–v10 worlds with an empty flint counter. Added tests for v9/v10
+  payloads and the new mining/drop rules.
+- Save loading now validates blocks in a temporary buffer and commits only
+  after all checks pass; rejected saves leave the active world unchanged.
+- Extracted the pure RG Nano key-to-game-action mapper and added host coverage
+  for fkgpiod letter aliases, BTN aliases, L+face actions, Select release and
+  firmware-chord suppression.
+- See `MINING_DROPS.md` for the current rules, missing tools/mining times and
+  historical source caveats.
+
+## Iteration 6 — contextual crafting recipe browser (2026-09-23)
+
+- Added a contextual recipe browser for a targeted crafting table. The panel
+  shows a 3x3 recipe preview and output; D-pad moves through recipes, A crafts
+  once and B closes it.
+- Added recipe entries for furnaces, chests, torches, wood/cobblestone stairs,
+  fences, ladders, trapdoors, wooden doors, and wooden/stone/iron/diamond
+  pickaxes.
+- Limited quick crafting outside the table to 2x2 recipes for planks, sticks,
+  the crafting table and sandstone. Tools and furnaces now require the 3x3
+  table browser. The browser is recipe-first and does not let players
+  manually move items into a 2x2 or 3x3 grid; full Beta crafting remains open.
+- Added delayed D-pad repeat to the pause menu, inventory, furnace and recipe
+  browser, so longer lists can be navigated while holding a direction.
+- Historical recipe comparison used a 2011 forum guide for Beta 1.7.2 as a
+  nearby reference, not definitive proof for 1.7.3. The trapdoor output count
+  still needs confirmation against the exact Beta 1.7.3 client; see
+  `CRAFTING_RECIPES.md`.
+
+## Iteration 5 — contextual furnace and higher pickaxe tiers (2026-09-23)
+
+- Added a compact furnace interface opened with Select while aiming at a furnace;
+  the same tap keeps quick-craft behavior elsewhere. D-pad selects input, fuel
+  and output; A transfers contents and B closes the interface.
+- Added iron/gold ore smelting into ingots, one item per 200 game ticks (10 s at
+  20 ticks/s). Coal burns for 1600 ticks, planks/logs for 300 and sticks for 100.
+- Added iron and diamond pickaxe upgrades, extending the tier progression and
+  enabling higher-tier mining. Durability is wood 60, stone 132, iron 251 and
+  diamond 1562 uses.
+- Save format v10 stores up to 16 sparse furnace records. Formats v5–v9 migrate
+  with empty furnace state; older material/tool migration remains supported.
+- Autosave dirty tracking now includes crafting and furnace timers/slots. Mining
+  a furnace returns its remaining contents atomically and refuses if inventory
+  capacity is insufficient; under-tier ores remain in the world.
+- Automated local game/world/collision and sky suites passed, including current
+  furnace and v10 persistence checks. No physical RG Nano test was performed.
+
+## Iteration 4 — expanded catalog and input recovery (2026-09-23)
+
+- Track held keys independently per evdev device, merge duplicate physical and
+  keyboard aliases, resynchronize after `SYN_DROPPED`, and clear a disconnected
+  device so lost key-up events do not leave movement or mining stuck.
+- Map the documented desktop `P` placement and `E` inventory shortcuts.
+- Keep a mined block in the world if its resulting drop cannot fit in inventory.
+- Continue cycling the default quickbar coherently after selecting a catalog
+  entry that is displayed in its temporary ninth slot.
+- Generate deterministic depth-based patches for coal, iron, gold, lapis,
+  redstone and diamond ores, with sandstone layers below beach sand.
+- Separate material IDs/counts from placeable block IDs, add sticks and
+  wooden/stone pickaxes with durability, and gate mining drops by tier. Save v9
+  persists seven material counts plus pickaxe state; v5-v8 worlds migrate with
+  newly introduced item/tool fields empty.
+- Keep Beta block ID 95 documented as the legacy locked chest, outside the
+  normal placeable inventory.
+- Craft sticks and auto-equip wooden/stone pickaxes with Beta durability; gate
+  stone, coal, lapis and iron drops by tier, and persist pickaxe state in save v9
+  while retaining v5-v8 migration.
+- Keep R/Z mining from cancelling the pause menu, let B cancel a destructive
+  confirmation in place, and constrain inventory selection to stocked blocks.
+- Rebuilt the ARMv7 executable with Zig 0.13 and the SquashFS OPK; verified
+  package contents, atlas, ELF32 EABI5 hard-float and no dynamic interpreter.
+  The checksum was refreshed. Game/world/collision and sky suites passed; no
+  RG Nano device run was possible.
+
+## Iteration 3 — sky, day/night and texture orientation (2026-09-23)
+
+- Added a 20-minute world clock. New worlds and migrated version 5 saves start
+  at sunrise; version 6 saves preserve the time of day.
+- Added a phase-driven sky palette and fog, moving original pixel clouds, a
+  square sun, a crescent moon, night stars, and directional light for all six
+  block-face orientations. The clock advances in the inventory and stops in the
+  pause menu; sky objects remain behind terrain.
+- Reworked the cloud field with eight asymmetric silhouettes, per-patch
+  rotations/reflections and a distance cutoff that reduces horizon aliasing.
+- Corrected face-axis selection for grass top/bottom and wood end-grain, so log
+  rings appear on the Y faces and bark remains vertical on the sides.
+- Added tests for clock pause/inventory behavior, version 5 migration, celestial
+  directions, clouds, stars, and phase lighting. Host preview captures cover all
+  four phases.
+
+## Iteration 2 — world, persistence, menus and renderer (2026-09-23)
+
+Everything below was driven by a full pass over the code, the docs and the
+benchmarks. All items were verified with the host test suite, the ARM build and
+the host benchmarks.
+
+### World
+
+- World size grew from 64x16x64 to **128x48x128** (768 KB), which is what makes
+  hills, caves, mining depth and trees possible; the previous 16-block height
+  already clipped tree canopies.
+- The block array moved from a fixed member to the **heap** (`game_alloc`), so a
+  larger world cannot overflow the stack.
+- Terrain is now generated from a **32-bit seed** with fbm value noise, a shaped
+  continental ramp (sea floor and hills share one slope, so shorelines are
+  walkable instead of cliff-edged), sandy beaches, **3D noise caves**, **coal ore
+  veins** and jittered tree scatter.
+- Spawn search walks outwards from the map centre until it finds a dry, open,
+  supported column, so the player never starts inside water or a tree.
+- `target_x/y/z` widened from `int8_t` to `int16_t`: a 128-wide world would have
+  wrapped the block highlight onto the wrong cell.
+
+### Blocks and play
+
+- Added `BLOCK_COBBLESTONE` and `BLOCK_COAL_ORE`. Both tiles already existed in
+  the generated atlas and were dead bytes in the binary; bedrock was also
+  borrowing the cobblestone tile.
+- Mining now yields **cobblestone from stone**.
+- Fixed the hotbar: the cycle loop stopped at planks, so **sand was displayed but
+  unreachable**. The hotbar is now a single shared table (`MINENANO_HOTBAR`)
+  used by the simulation, the inventory overlay and the strip, with 9 slots.
+- **Hold to mine and hold to place** with auto-repeat, instead of one block per
+  button tap.
+- Water now tracks the eye level as well as feet and waist, driving an
+  **underwater screen tint**.
+- Pitch range widened from +-51 to +-75 degrees, and the sky/ground fallback is
+  chosen from the ray direction instead of a fixed screen row.
+
+### Menus and persistence
+
+- The pause menu became a **navigable list**: resume, save game, load game, new
+  world (with confirmation), invert Y, invert X, camera sensitivity, internal
+  render size, FPS limit and quit (with confirmation). Load and new world were
+  previously impossible on the handheld at all.
+- The inventory overlay now selects the active block with the D-pad.
+- Settings are stored in their own `minenano.cfg`, so **new world no longer resets
+  preferences**, and every change is written immediately.
+- Saves moved to **version 5**: chunked RLE blocks (about 7x smaller than the raw
+  768 KB array), world seed, plus the same atomic temp-file replacement and
+  FNV-1a integrity check. Loading no longer allocates a second full world copy.
+- The save location is resolved by probing a ladder of candidates
+  (`MINENANO_SAVE_DIR`, the executable directory, `$HOME`, `$USERPROFILE`,
+  `$XDG_DATA_HOME/minenano`, the working directory, `/tmp`) for writability. The
+  OPK itself is a read-only SquashFS mount, so the executable directory is only
+  used when the game was unpacked to writable storage. Failures are reported on
+  screen instead of only on stderr.
+- **Autosave** every 90 seconds of play, plus saves on the menu quit, on
+  `SIGTERM`/`SIGINT`, and when the launcher closes the process.
+- The game **resumes from the last save on boot** instead of regenerating.
+
+### Frame loop
+
+- Physics runs on a **fixed 1/60 s step** with an accumulator, so a slow frame
+  loses frames instead of dropping into slow motion (the old `dt` clamp).
+- A **frame limiter** (30 / 60 / uncapped, default 30) reduces battery drain.
+- Optional **adaptive internal resolution** (`RENDER SIZE: AUTO`) measures the
+  render time and steps the resolution along 240 / 200 / 176 / 160.
+- A missing input device now shows a message on the panel for four seconds
+  instead of exiting into a black screen.
+
+### Renderer
+
+- Internal resolution is a **runtime setting** (`voxel_renderer_set_size`); the
+  release build defaults to **native 240x240**, and the scaling lookup tables
+  are allocated for the actual framebuffer geometry. The old fixed 240-entry
+  tables read out of bounds on any wider display.
+- At native resolution the frame is rendered **straight into the framebuffer
+  back buffer**, removing a full-screen copy per frame.
+- DDA rays advance a precomputed **incremental cell index** (-15% frame time on
+  its own) and the traversal budget dropped from 40 to 30 steps.
+- `floorf()` was compiling to an **out-of-line libm call three times per ray** on
+  ARMv7 (172,800 calls per frame at 240x240). Replaced with an inline integer
+  conversion (`minenano_floorf`), which is bit-exact for these coordinate ranges.
+- Sky and ground haze colours are computed **once per row** instead of per pixel,
+  with a shift-based blend instead of per-channel integer division.
+- Face lighting is a **table lookup** and distant blocks skip the texture fetch
+  (distance LOD).
+- The haze colour is shared by the distance fog, the sky and the ground fallback,
+  so cutting the traversal budget does not open a seam at the horizon; the
+  measured adjacent-row jump at the horizon is now *lower* than before.
+- ARM build flags gained `-fno-math-errno -ffp-contract=fast`.
+
+### Tests
+
+- Rewrote the suite around a **deterministic flat arena** and an explicit seed.
+- Added: spawn sanity (dry, supported, not inside a tree), world ingredient
+  counts (water, sand, grass, stone, wood, leaves, coal, bedrock floor), **seed
+  determinism**, hotbar reachability (the sand regression), held-input repeat,
+  stone-to-cobblestone drops, menu navigation and menu actions, new-world
+  confirmation, the version 5 save round trip including a scattered RLE worst
+  case, and settings persistence surviving a new world.

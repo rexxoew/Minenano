@@ -6,13 +6,93 @@ Minecraft code, official assets, or sounds.
 
 ## Current state
 
-The repository currently has a small playable slice: a generated bounded
-voxel world, first-person software ray casting, movement, mining, placement,
-inventory and save/load. The renderer now loads an original 16x16-tile texture
-atlas at startup and samples different tiles for top, side and end faces.
-Package verification is local; framebuffer launch and controls are not yet
-tested on the handheld. The initial build target is ARMv7-A hard-float and the
-Windows host uses Zig for cross-compilation.
+The repository has an audited, playable software voxel slice running at native
+240x240:
+
+- **World:** a finite **864 x 864 x 128** map (54 x 54 chunk columns of 16x16,
+  grouped into 4 x 4 region files) generated from a **32-bit world seed**. Only a
+  bounded **5 x 5 column cache** (about 1.6 MiB) is resident; the rest lives in
+  MNR2 region files on the microSD, so the full map is never allocated. Terrain
+  has continents and seas, sandy beaches, rolling hills, carved caves,
+  depth-distributed coal, iron, gold, lapis, redstone and diamond ore,
+  sandstone, four biomes (plains, forest, desert, taiga), deterministic trees
+  whose crowns cross chunk borders, and rare original lookout towers and small
+  villages. Streaming advances one 16^3 section per loop step; a chunk that is
+  not loaded never acts as air.
+- **Rendering:** a true 3D camera (pitch and yaw) software raycaster that renders
+  at the display's native resolution with no upscale, plus a distance LOD that
+  skips texture fetches once the haze takes over. An original 128x256 RGBA atlas
+  (PAM P7) of 16x16 tiles covers the expanded block catalog with binary cutout
+  for leaves/glass/plants and ten mining-crack stages; the sky
+  has pixel clouds, square sun/moon, stars, and a 20-minute day/night cycle with
+  changing face light and fog.
+- **Play:** collision-aware movement with authentic Beta 1.7.3 dimensions
+  (2-block player height, 1.62 eye level, 0.22 collision radius), smooth step-up
+  and edge descent, falling off ledges without getting stuck, ceiling clearance,
+  and overhang support; non-solid water with swimming and an underwater screen
+  tint; raycast mining and placement with a wireframe target highlight; **hold to
+  mine and hold to place** with auto-repeat.
+- **Blocks and inventory:** 97 stable internal block IDs map to Beta block IDs
+  0–96; a paginated inventory browses placeable entries. Catalog coverage is
+  nominal: textures, metadata/states, geometry, drops and behavior are not yet
+  faithful across the registry. Basic progression includes sticks, four
+  pickaxe tiers, durability and tier-gated ore drops. Grass, glass, gravel and
+  leaves have Beta-era drop rules, including flint and saplings. A furnace supports iron and
+  gold smelting through up to 16 sparse saved furnace records. A contextual
+  crafting-table recipe browser previews furnace, chest, torch, building-block
+  and pickaxe recipes on a 3x3 grid; the D-pad
+  browses, A crafts, and B closes. It is recipe-first, not a manual grid for
+  moving items. Full Beta crafting, item stacks, other drop rules and remaining block
+  behaviors are unfinished.
+- **Game modes:** **Survival** (damage, drops, tool wear, finite stock) and
+  **Creative** (invincible, one-hit breaking of any block, unlimited placement
+  and the whole catalog selectable). The mode is picked on the title screen,
+  switchable from the pause menu and stored in the save.
+- **Menus:** a **startup title screen** (continue an existing world, create a
+  new one, pick the game mode, open settings or quit — nothing is generated or
+  loaded before the choice), a navigable pause menu (resume, save, load, new
+  world, invert axes, camera sensitivity, internal render size, FPS limit,
+  render distance, game mode, quit) and an inventory list that also selects the
+  active block. Every HUD label sits on a dark contrast bar and the status
+  feedback uses a larger font, so the 240x240 screen stays readable over any
+  terrain.
+- **Persistence:** **MNR2** saves — a small `world.dat` manifest (dimensions,
+  seed, generator version, player pose, inventories, tools, drops, time) plus
+  one `r.<x>.<z>.mnr` region file per 16 x 16 chunk columns, with a two-slot
+  alternating index and per-section checksums so an interrupted write keeps the
+  previous record readable. Dirty columns flush incrementally and a failed write
+  keeps the chunk resident and dirty. The legacy `minenano-save.dat` is kept on
+  disk but never imported; preferences stay in `minenano.cfg`, and autosave runs
+  every 90 seconds.
+- **Frame loop:** fixed 60 Hz physics stepping so a heavy frame never becomes
+  slow motion, a 30 / 60 / uncapped frame limiter for battery life, and an
+  optional adaptive internal resolution that holds the frame budget.
+
+Package verification is automated locally: ARMv7-A hard-float static executable
+via Zig, SquashFS gzip compression, and desktop launcher metadata in
+`dist/minenano.opk`. Framebuffer launch, physical controls, save path and
+performance are **not yet tested on the handheld** (`DEVICE NOT TESTED`). Local
+game/world/region-store/worldgen/collision, sky, LOD correctness and
+completeness, RG Nano event-mapping, L tap/hold and calibration suites pass
+(18 binaries plus the atlas check). The catalog is not gameplay parity: faithful metadata, geometry,
+textures and behavior, full crafting, remaining drop rules, survival and mobs
+remain on the roadmap.
+
+![Minenano full demonstration scene with all blocks](docs/images/minenano-demo-all-blocks.png)
+
+![Minenano 240x240 renderer preview](docs/images/minenano-preview-240.png)
+
+![Minenano original 16x16-tile atlas enlarged 8x](docs/images/minenano-atlas-8x.png)
+
+### Day/night sky previews
+
+| Sunrise | Noon |
+|---|---|
+| ![Sunrise with warm horizon and pixel clouds](docs/images/minenano-sky-dawn-240.png) | ![Noon with square sun and clouds](docs/images/minenano-sky-noon-240.png) |
+
+| Sunset | Midnight |
+|---|---|
+| ![Sunset with evening palette](docs/images/minenano-sky-dusk-240.png) | ![Midnight with stars and crescent moon](docs/images/minenano-sky-midnight-240.png) |
 
 ## Build
 
@@ -23,41 +103,131 @@ SquashFS packer with `pacman -S --needed squashfs-tools`. Then run:
 ./build-release.ps1
 ```
 
-The release script cross-compiles a static ARM Linux executable, packages it
-with the atlas, a 32x32 PNG icon and FunKey desktop metadata, verifies the
-SquashFS OPK, and writes `dist/minenano.opk` plus a SHA-256 checksum.
+The release script runs the game logic, world and collision test suite,
+cross-compiles a static ARM Linux executable, packages it with the 128x256 atlas,
+a 32x32 PNG icon and FunKey desktop metadata, verifies the SquashFS OPK, and
+writes `dist/minenano.opk` plus a SHA-256 checksum in `dist/SHA256SUMS.txt`.
 `./build.ps1` builds only the ARM executable. Linux shell wrappers are also
-provided under `scripts/` for hosts with Zig and `mksquashfs` installed.
+provided under `scripts/`.
+
+The internal render resolution is a **runtime** setting, so there is no
+`RENDER_WIDTH` define to pass: the build defaults to native 240x240 and the
+pause menu (or `RENDER SIZE: AUTO`) adjusts it on the device.
 
 ## Texture preview and benchmark
 
-`assets/minenano-atlas.ppm` is a generated 64x32 atlas with eight original
-16x16 tiles: grass top/side, dirt, stone, trunk side/end, leaves and planks.
-Regenerate it with `python scripts/generate_texture_atlas.py`. Capture a 240x240
-showcase view with `./tests/render-preview.ps1 -Yaw 0.9 -Pitch 0.12`. Run
-`./tests/benchmark-renderer.ps1` to compare 240, 200, 180 and 160 internal
-pixels on the Windows host. Those desktop timings do not predict RG Nano FPS.
+`assets/minenano-atlas.ppm` is a generated 128x256 RGBA atlas (PAM P7, kept
+under the `.ppm` filename for existing scripts). The original twelve
+tiles retain their base textures, each remaining block ID has a procedural
+tile, and extra slots carry face details. Two grid cells are reserved.
+Regenerate it with
+`python scripts/generate_texture_atlas.py`.
 
-![Minenano textured renderer preview at 240x240](docs/images/minenano-preview-240.png)
+- Capture showcase view: `./tests/render-preview.ps1 -Yaw 0.9 -Pitch 0.12`
+- Capture 9-block demonstration scene: `./tests/render-demo.ps1`
+- Run stage profiler: `./tests/profile-stages.ps1`
+- Run resolution benchmark: `./tests/benchmark-renderer.ps1`
 
-![Original 16x16-tile atlas enlarged with nearest-neighbor scaling](docs/images/minenano-atlas-8x.png)
+### Automated performance suite
 
-The packaged bootstrap uses Linux framebuffer and evdev interfaces directly,
-so it does not need extra SDL or audio libraries. That path still needs a
-physical-device check before calling it RG Nano compatible.
+`./run-performance-suite.sh` (Windows: `./run-performance-suite.ps1`) builds and
+runs `tests/automated_benchmark.c`: ten deterministic scenarios x five
+configurations, with **no player input**, writing `build/perf-host.csv` and a
+human summary. `--model` applies a device profile to produce a **calibrated
+model**; `--device` cross-compiles the same suite for ARMv7 and runs it under
+`qemu-arm` when one is installed.
 
-## Install
+On the handheld the measurement instrument is the panel itself:
+`START` → **PERF OVERLAY** for live FPS / ms / RSS / stalls, and
+`START` → **CALIBRATE** to run 14 timed stages and write `nano_profile.txt`
+(device nanoseconds per unit of work, plus resident memory and the render
+configuration the frames ran under) into the save directory. Every stage's setup
+runs **outside** the timed region and the renderer refuses to measure a stage that
+was not prepared, so a `ns/unit` is the operation and not the preparation of its
+inputs. That property is what `profile_version 2` marks; a v1 file's `dda_ns`,
+`cast_ns` and `section_skip_ns` are inflated by setup and must not be used for
+decisions. See [docs/NANO_PERFORMANCE_PROFILE.md](docs/NANO_PERFORMANCE_PROFILE.md)
+for which numbers are device measurements, which are a model, and what each may
+be used for.
 
-Copy `dist/minenano.opk` into a first-level folder on the device SD card, such
-as `Applications`, then safely eject the card and launch it from GMenu2X.
-Launcher and OS variants can differ; see `docs/PORTING.md`.
+### Host benchmark (Windows desktop — not RG Nano)
 
-## Controls and limitations
+The renderer was timed for 1,000 frames at each resolution and sky phase on
+**2026-09-24** (AMD Ryzen 5 4600G, Windows 11, Zig 0.13 `-O2`). Median ranges
+across midnight, sunrise, noon and sunset:
 
-Controls: D-pad moves and turns, X/Y aim up/down, A breaks a block, B places a
-block, Select changes the block, Mode or F5 saves, Thumb-R or F9 loads, and
-Thumb-L or E crafts one wood block into four planks. A six-slot hotbar shows
-your available blocks. Saves use `$HOME/.minenano-save` (or the working
-directory when `HOME` is unset). The current slice has no entities or audio,
-and its frame rate has not been measured on the handheld. See `ROADMAP.md` and
-`docs/`.
+| Internal resolution | Median ms | Host mean FPS |
+|---|---:|---:|
+| 240x240 (Native) | 6.76–6.93 | 140–146 |
+| 200x200 | 4.84–5.00 | 190–205 |
+| 176x176 | 3.83–3.98 | 233–260 |
+| 160x160 | 3.21–3.28 | 289–308 |
+
+**Host numbers only.** The RG Nano has since been measured directly, and it is not
+a scale factor on these: a whole frame at 240x240 on the handheld is **57.8 ms
+with the distant level off and 89.3 ms with it on**. See
+[docs/NANO_PERFORMANCE_PROFILE.md](docs/NANO_PERFORMANCE_PROFILE.md) §2. These
+figures are also **not comparable** to the
+earlier 3.26–3.39 ms 240p figure: the benchmark now renders the new
+864x864x128 world's spawn (an open grass plain with a cliff) instead of the old
+world's tree-canopy view, so far more pixels take a full texture fetch and
+shading instead of cheap sky sampling. The workstation also hit memory pressure
+during this session, so run-to-run variance was high. See
+[docs/PERFORMANCE.md](docs/PERFORMANCE.md) for stage breakdowns, memory
+confirmation and the device checklist, and
+[tests/benchmark-device.md](tests/benchmark-device.md) for cross-compiling the
+benchmarks to the handheld.
+
+## Controls
+
+The RG Nano controls follow the Nintendo button diamond (confirmed in
+`src/platform/rg_nano/input_map.c`: X top, B bottom, Y left, A right):
+- **D-pad:** Move forward/back, strafe left/right (hold-to-repeat in menus).
+- **A / B / X / Y:** Camera rotation (Twin-Stick virtual: X up, B down, Y left, A right).
+- **R (hold):** Mine the targeted block — hold builds hardness-based progress;
+  instant blocks auto-repeat every 0.18 s.
+- **Select (tap, fires on release):** Opens the targeted crafting table's
+  recipe browser or furnace; elsewhere quick crafts 2x2 essentials (planks,
+  sticks, a table or sandstone). Tools and furnaces require the table's 3x3
+  recipe browser.
+- **Start:** Pause menu (D-pad moves the cursor, A activates or changes the
+  value, B resumes, Y inverts the Y axis). Options cover invert X/Y,
+  sensitivity, internal render size, FPS limit, render distance, game mode, a
+  `PERF OVERLAY` (live FPS, ms/frame, resident memory and stall counter) and
+  `CALIBRATE` (the device measurement screen, which writes `nano_profile.txt`).
+  Preferences persist in `minenano.cfg`; the overlay and the calibration are
+  runtime instruments and are never persisted.
+- **Hold L (Action Modifier, shown as `[L]` in the HUD):**
+  - `L + A`: Jump
+  - `L + B`: Sprint
+  - `L + X`: Place the selected block, repeating while held
+  - `L + Y`: Open inventory (D-pad selects the active block, B closes)
+  - `L + D-pad Left/Right`: Cycle hotbar (strafe is suppressed while L is held)
+
+`Select + L/R` is preserved for firmware volume/brightness shortcuts (the
+chord suppresses all game input until released).
+See [docs/CONTROLS.md](docs/CONTROLS.md) for the full button-by-button
+reference, screen-by-screen bindings, desktop keyboard map and accessibility
+options.
+
+## Documentation
+
+- [docs/CHANGELOG.md](docs/CHANGELOG.md) — What changed in the current iteration.
+- [docs/LOD1_FINAL_REPORT.md](docs/LOD1_FINAL_REPORT.md) — The LOD1 phase's thirteen questions, answered with the evidence for each.
+- [docs/LOD1_FINAL_AUDIT.md](docs/LOD1_FINAL_AUDIT.md) — What exists for LOD1, what the tests prove, what is partial, and the named risks.
+- [docs/NANO_PERFORMANCE_PROFILE.md](docs/NANO_PERFORMANCE_PROFILE.md) — Host vs calibrated model vs device: the three levels of evidence and the rules for each.
+- [docs/NANO_MEMORY.md](docs/NANO_MEMORY.md) — Static, pool and RSS: the memory budget and how to measure the real one on the device.
+- [docs/FULL_PROJECT_AUDIT.md](docs/FULL_PROJECT_AUDIT.md) — Comprehensive 23-axis audit report.
+- [docs/IMPROVEMENT_PLAN.md](docs/IMPROVEMENT_PLAN.md) — Prioritized improvement matrix (P0 to P4).
+- [docs/CONTROLS.md](docs/CONTROLS.md) — Complete RG Nano control reference.
+- [docs/CRAFTING_RECIPES.md](docs/CRAFTING_RECIPES.md) — Recipe browser scope and
+  historical recipe references.
+- [docs/MINING_DROPS.md](docs/MINING_DROPS.md) — Beta-era mining/drop rules and
+  historical source caveats.
+- [docs/BETA_1_7_3_BLOCKS.md](docs/BETA_1_7_3_BLOCKS.md) — Full historical block registry and Minenano implementation priorities.
+- [docs/BETA_1_7_3_ROADMAP.md](docs/BETA_1_7_3_ROADMAP.md) — Phased plan toward a Beta 1.7.3-style survival sandbox.
+- [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) — Engine architecture and data flow.
+- [docs/PERFORMANCE.md](docs/PERFORMANCE.md) — Profiling and benchmark breakdown.
+- [docs/MEMORY.md](docs/MEMORY.md) — Source-level memory budget.
+- [docs/TESTING.md](docs/TESTING.md) — What the automated checks cover.
+- [ROADMAP.md](ROADMAP.md) — Project milestones and next steps.

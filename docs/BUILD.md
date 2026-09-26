@@ -26,9 +26,11 @@ camera angle, for example:
 ./tests/benchmark-renderer.ps1
 ```
 
-The benchmark compares internal resolutions 240, 200, 180 and 160 while
+The benchmark compares internal resolutions 240, 200, 176 and 160 while
 rendering to a simulated 240x240 back-buffer. Its numbers are host measurements
-only, not RG Nano performance.
+only, not RG Nano performance — see `docs/PERFORMANCE.md`. To cross-compile the
+benchmark/profiler for the handheld and run them on it, follow
+`tests/benchmark-device.md`.
 
 ## Linux host
 
