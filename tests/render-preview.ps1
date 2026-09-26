@@ -1,7 +1,46 @@
 param(
     [double]$Yaw = 0.0,
     [double]$Pitch = -0.18,
-    [string]$OutputName = 'renderer-preview'
+    [double]$DayPhase = 0.35,
+    [string]$OutputName = 'renderer-preview',
+    [ValidateSet('none', 'mining', 'crafting', 'furnace', 'inventory', 'worldgen', 'seam', 'region', 'flat', 'low', 'high', 'far', 'sky', 'climbing', 'descending', 'water', 'border', 'mainmenu', 'settings', 'status', 'modifier', 'perf')]
+    [string]$Overlay = 'none',
+    [ValidateRange(0, 2)]
+    [int]$RenderDist = 0,
+    # -1 keeps the renderer default; 0/1 force LOD1 off/on for an A/B capture.
+    [ValidateRange(-1, 1)]
+    [int]$Lod = -1,
+    # Diagnostic overrides. Fog <= 0 and Steps <= 0 leave the preset alone.
+    # A large Fog (e.g. 1000) turns the haze off so a hard edge at the horizon
+    # shows up instead of being masked by the fog colour. Passing either pins
+    # the ray budget, which is also what makes -Skip stick.
+    [double]$Fog = -1,
+    [int]$Steps = -1,
+    [ValidateRange(-1, 1)]
+    [int]$Skip = -1,
+    # Camera eye height in blocks; 0 keeps the scene's own position.
+    [double]$Height = 0,
+    [ValidateRange(96, 240)]
+    [int]$Size = 240,
+    # Distance past which faces stop being textured (the flat-colour cutoff).
+    # <= 0 keeps the preset value. Raising it toward -Fog is what removes the
+    # flat band at the horizon.
+    [double]$LodDist = -1,
+    # Experimental LOD1 post-fog cap: -1 leaves the renderer default (off),
+    # 0/1 force the shipping walk / the capped walk. Capture A and B must
+    # differ in this flag only.
+    [ValidateRange(-1, 1)]
+    [int]$PostFogCap = -1,
+    # Frame camera-column cache: -1 leaves the shipping default (on), 0/1
+    # force it off/on. Capture A and B must differ in this flag only, and the
+    # two frames must be byte-identical.
+    [ValidateRange(-1, 1)]
+    [int]$FrameCache = -1,
+    # Water re-cast continuation: -1 leaves the shipping default (on), 0/1 force
+    # it off/on. Capture A and B must differ in this flag only, and the two
+    # frames must be byte-identical.
+    [ValidateRange(-1, 1)]
+    [int]$WaterResume = -1
 )
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
@@ -12,16 +51,48 @@ New-Item -ItemType Directory -Force -Path $testDir | Out-Null
 $exe = Join-Path $testDir 'render_preview.exe'
 $ppm = Join-Path $root "build\$OutputName.ppm"
 $png = Join-Path $root "build\$OutputName.png"
+# MINENANO_TESTING compiles in the diagnostic switches (frame-column cache,
+# HUD, water passthrough) the A/B captures toggle; all default to the shipping
+# behaviour, so a plain capture is unaffected.
 & $zig.Source cc -target x86_64-windows-gnu -O2 -Wall -Wextra `
+    -DMINENANO_TESTING `
     -I (Join-Path $root 'include') -I (Join-Path $root 'src\game') `
     -I (Join-Path $root 'src\renderer') `
     (Join-Path $root 'tests\render_preview.c') `
+    (Join-Path $root 'tests\preview_scenes.c') `
     (Join-Path $root 'src\game\game.c') `
+    (Join-Path $root 'src\game\save.c') `
+    (Join-Path $root 'src\game\world.c') `
+    (Join-Path $root 'src\game\region_store.c') `
+    (Join-Path $root 'src\game\worldgen.c') `
+    (Join-Path $root 'src\game\lod.c') `
+    (Join-Path $root 'src\renderer\sky.c') `
     (Join-Path $root 'src\renderer\voxel_renderer.c') -lm -o $exe
 if ($LASTEXITCODE -ne 0) { throw 'Renderer preview build failed.' }
 $yawArg = $Yaw.ToString([System.Globalization.CultureInfo]::InvariantCulture)
 $pitchArg = $Pitch.ToString([System.Globalization.CultureInfo]::InvariantCulture)
-& $exe $ppm (Join-Path $root 'assets\minenano-atlas.ppm') $yawArg $pitchArg
+$phaseArg = $DayPhase.ToString([System.Globalization.CultureInfo]::InvariantCulture)
+$fogArg = $Fog.ToString([System.Globalization.CultureInfo]::InvariantCulture)
+$heightArg = $Height.ToString([System.Globalization.CultureInfo]::InvariantCulture)
+$lodDistArg = $LodDist.ToString([System.Globalization.CultureInfo]::InvariantCulture)
+$exeArgs = @($ppm, (Join-Path $root 'assets\minenano-atlas.ppm'), $yawArg,
+             $pitchArg, $phaseArg, $Overlay, $RenderDist, $Lod, $fogArg,
+             $Steps, $Skip, $heightArg, $Size, $lodDistArg)
+if ($PostFogCap -ge 0) { $exeArgs += $PostFogCap.ToString() }
+if ($FrameCache -ge 0) {
+    # Keep the positional slots contiguous: frame_cache is argv[16], so
+    # post_fog_cap (argv[15]) must be emitted even when left at its default.
+    if ($PostFogCap -lt 0) { $exeArgs += '1' }
+    $exeArgs += $FrameCache.ToString()
+}
+if ($WaterResume -ge 0) {
+    # water_resume is argv[17]: fill the two earlier optional slots when they
+    # were left at their defaults so the flag lands in its own position.
+    if ($PostFogCap -lt 0) { $exeArgs += '1' }
+    if ($FrameCache -lt 0) { $exeArgs += '1' }
+    $exeArgs += $WaterResume.ToString()
+}
+& $exe @exeArgs
 if ($LASTEXITCODE -ne 0) { throw 'Renderer preview failed.' }
 python (Join-Path $root 'scripts\ppm_to_png.py') $ppm $png
 if ($LASTEXITCODE -ne 0) { throw 'Renderer preview PNG conversion failed.' }

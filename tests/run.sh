@@ -2,9 +2,216 @@
 set -euo pipefail
 root="$(cd "$(dirname "$0")/.." && pwd)"
 mkdir -p "$root/build/tests"
+python3 "$root/tests/test_texture_atlas.py"
 zig cc -target x86_64-linux-gnu -O2 -Wall -Wextra \
   -I"$root/src/game" "$root/tests/test_game.c" "$root/src/game/game.c" \
-  "$root/src/game/save.c" \
+  "$root/src/game/save.c" "$root/src/game/world.c" \
+  "$root/src/game/region_store.c" "$root/src/game/worldgen.c" \
+  "$root/src/game/lod.c" \
   -lm -o "$root/build/tests/test_game"
 HOME="$root/build/tests" \
 "$root/build/tests/test_game"
+zig cc -target x86_64-linux-gnu -O2 -Wall -Wextra \
+  -I"$root/src/game" \
+  "$root/tests/test_world.c" "$root/src/game/world.c" \
+  -lm -o "$root/build/tests/test_world"
+"$root/build/tests/test_world"
+# Functional lighting: sky occlusion, torch propagation, edit relight and the
+# on/off switch, against a synthetic flat world with a carved tunnel. Links the
+# world cache only, so it stays independent of the game registry.
+zig cc -target x86_64-linux-gnu -O2 -Wall -Wextra \
+  -I"$root/src/game" \
+  "$root/tests/test_light.c" "$root/src/game/world.c" \
+  -lm -o "$root/build/tests/test_light"
+"$root/build/tests/test_light"
+# Cave darkness on real generated terrain: an enclosed cave goes dark with
+# lighting on, the surface above stays at full sky, a placed torch relights
+# the cave locally, and the settings toggle round-trips. Links the real game
+# layer so the shipping attenuation/emission tables are under test.
+zig cc -target x86_64-linux-gnu -O2 -Wall -Wextra \
+  -I"$root/src/game" \
+  "$root/tests/test_cave_light.c" "$root/src/game/game.c" \
+  "$root/src/game/save.c" "$root/src/game/world.c" \
+  "$root/src/game/region_store.c" "$root/src/game/worldgen.c" \
+  "$root/src/game/lod.c" \
+  -lm -o "$root/build/tests/test_cave_light"
+mkdir -p "$root/build/tests/minenano-cave-test"
+HOME="$root/build/tests" \
+MINENANO_SAVE_DIR="$root/build/tests/minenano-cave-test" \
+  "$root/build/tests/test_cave_light"
+rm -rf "$root/build/tests/minenano-cave-test"
+zig cc -target x86_64-linux-gnu -O2 -Wall -Wextra \
+  -I"$root/src/game" \
+  "$root/tests/test_region_store.c" "$root/src/game/region_store.c" \
+  -lm -o "$root/build/tests/test_region_store"
+"$root/build/tests/test_region_store"
+# The persistence test exercises the real game save path end to end: edits ->
+# game_save -> region files on disk -> close storage -> fresh game_alloc ->
+# game_load -> byte-identical columns, three sessions deep.
+zig cc -target x86_64-linux-gnu -O2 -Wall -Wextra \
+  -I"$root/src/game" \
+  "$root/tests/test_persistence.c" "$root/src/game/game.c" \
+  "$root/src/game/save.c" "$root/src/game/world.c" \
+  "$root/src/game/region_store.c" "$root/src/game/worldgen.c" \
+  "$root/src/game/lod.c" \
+  -lm -o "$root/build/tests/test_persistence"
+# TMPDIR and MINENANO_SAVE_DIR must resolve to the same directory: the test
+# cleans exactly that directory before and after, so nothing leaks into $HOME.
+mkdir -p "$root/build/tests"
+TMPDIR="$root/build/tests" \
+MINENANO_SAVE_DIR="$root/build/tests/minenano-persistence-test" \
+  "$root/build/tests/test_persistence"
+zig cc -target x86_64-linux-gnu -O2 -Wall -Wextra \
+  -I"$root/src/game" \
+  "$root/tests/test_worldgen.c" "$root/src/game/worldgen.c" \
+  -lm -o "$root/build/tests/test_worldgen"
+"$root/build/tests/test_worldgen"
+zig cc -target x86_64-linux-gnu -O2 -Wall -Wextra \
+  -I"$root/src/game" \
+  "$root/tests/test_lod.c" "$root/src/game/lod.c" \
+  "$root/src/game/world.c" "$root/src/game/worldgen.c" \
+  -lm -o "$root/build/tests/test_lod"
+"$root/build/tests/test_lod"
+# test_worldgen_integrity shares this build line: it needs the generator, the
+# world cache and the LOD1 derivation, and nothing else.
+for name in test_lod_invalidation test_lod_worldgen test_lod_streaming \
+            test_worldgen_integrity test_floating_structures; do
+  zig cc -target x86_64-linux-gnu -O2 -Wall -Wextra \
+    -I"$root/src/game" \
+    "$root/tests/$name.c" "$root/src/game/lod.c" \
+    "$root/src/game/world.c" "$root/src/game/worldgen.c" \
+    -lm -o "$root/build/tests/$name"
+  "$root/build/tests/$name"
+done
+# The calibration self-test links calib.c, which the renderer deliberately does
+# not depend on: the panel reads the struct only. It measures the same twelve
+# primitives the device screen measures, and checks that a stage which cannot
+# run is reported rather than zeroed.
+zig cc -target x86_64-linux-gnu -O2 -Wall -Wextra \
+  -I"$root/include" -I"$root/src/game" -I"$root/src/renderer" \
+  "$root/tests/test_calib.c" "$root/src/game/game.c" \
+  "$root/src/game/save.c" "$root/src/game/world.c" \
+  "$root/src/game/region_store.c" "$root/src/game/worldgen.c" \
+  "$root/src/game/lod.c" "$root/src/game/calib.c" \
+  "$root/src/renderer/sky.c" "$root/src/renderer/voxel_renderer.c" -lm \
+  -o "$root/build/tests/test_calib"
+# Held in the test directory like the game-logic suite: the calibration writes
+# nano_profile.txt into the save directory, and a test must not put one in the
+# real home directory.
+HOME="$root/build/tests" MINENANO_SAVE_DIR="$root/build/tests" \
+  "$root/build/tests/test_calib" "$root/assets/minenano-atlas.ppm"
+zig cc -target x86_64-linux-gnu -O2 -Wall -Wextra \
+  -I"$root/src/game" -I"$root/src/renderer" \
+  "$root/tests/test_sky.c" "$root/src/renderer/sky.c" \
+  -lm -o "$root/build/tests/test_sky"
+"$root/build/tests/test_sky"
+zig cc -target x86_64-linux-gnu -O2 -Wall -Wextra -DMINENANO_TESTING \
+  -I"$root/include" -I"$root/src/game" -I"$root/src/renderer" \
+  "$root/tests/test_renderer.c" "$root/src/game/game.c" \
+  "$root/src/game/save.c" "$root/src/game/world.c" \
+  "$root/src/game/region_store.c" "$root/src/game/worldgen.c" \
+  "$root/src/game/lod.c" \
+  "$root/src/renderer/sky.c" \
+  "$root/src/renderer/voxel_renderer.c" -lm \
+  -o "$root/build/tests/test_renderer"
+"$root/build/tests/test_renderer" "$root/assets/minenano-atlas.ppm"
+# LOD1 post-fog cap: the cap must remove work without removing picture, and
+# the climbing pool (ry > 0) must stay untouched. Twelve shared scenes, two
+# draws each (cap off/on) compared pixel for pixel. Same build line and atlas
+# argument as the renderer smoke test, plus the shared scene module.
+zig cc -target x86_64-linux-gnu -O2 -Wall -Wextra -DMINENANO_TESTING \
+  -I"$root/include" -I"$root/src/game" -I"$root/src/renderer" -I"$root/tests" \
+  "$root/tests/lod_post_fog_cap.c" "$root/tests/preview_scenes.c" \
+  "$root/src/game/game.c" "$root/src/game/save.c" "$root/src/game/world.c" \
+  "$root/src/game/region_store.c" "$root/src/game/worldgen.c" \
+  "$root/src/game/lod.c" \
+  "$root/src/renderer/sky.c" \
+  "$root/src/renderer/voxel_renderer.c" -lm \
+  -o "$root/build/tests/test_lod_post_fog_cap"
+"$root/build/tests/test_lod_post_fog_cap" "$root/assets/minenano-atlas.ppm"
+# Streaming-order independence: six load paths reach one window/pose; hashes
+# and rendered frames must agree byte for byte. Renderer build line, atlas
+# argument, save dir pinned to the test tree.
+zig cc -target x86_64-linux-gnu -O2 -Wall -Wextra -DMINENANO_TESTING \
+  -I"$root/include" -I"$root/src/game" -I"$root/src/renderer" \
+  "$root/tests/test_streaming_order.c" "$root/src/game/game.c" \
+  "$root/src/game/save.c" "$root/src/game/world.c" \
+  "$root/src/game/region_store.c" "$root/src/game/worldgen.c" \
+  "$root/src/game/lod.c" \
+  "$root/src/renderer/sky.c" "$root/src/renderer/voxel_renderer.c" -lm \
+  -o "$root/build/tests/test_streaming_order"
+MINENANO_SAVE_DIR="$root/build/tests" \
+  "$root/build/tests/test_streaming_order" "$root/build/tests" \
+  "$root/assets/minenano-atlas.ppm"
+# Temporal LOD transition: fixed camera, moving boundary; switch magnitude,
+# transient determinism and the horizon refill pace.
+zig cc -target x86_64-linux-gnu -O2 -Wall -Wextra -DMINENANO_TESTING \
+  -I"$root/include" -I"$root/src/game" -I"$root/src/renderer" \
+  "$root/tests/test_lod_temporal.c" "$root/src/game/game.c" \
+  "$root/src/game/save.c" "$root/src/game/world.c" \
+  "$root/src/game/region_store.c" "$root/src/game/worldgen.c" \
+  "$root/src/game/lod.c" \
+  "$root/src/renderer/sky.c" "$root/src/renderer/voxel_renderer.c" -lm \
+  -o "$root/build/tests/test_lod_temporal"
+MINENANO_SAVE_DIR="$root/build/tests" \
+  "$root/build/tests/test_lod_temporal" "$root/build/tests" \
+  "$root/assets/minenano-atlas.ppm"
+# The completeness and transition probes run the real raycaster and the atlas
+# path, like the renderer smoke test, so they share its build line.
+# sky_probe renders the pose/preset/LOD/camera matrix and measures the
+# framebuffer against the renderer's own per-pixel provenance, so "no pixel is
+# left undefined and nothing above the horizon is filled flat" is a measured
+# claim rather than an eyeballed one. Same build line, same atlas argument.
+for name in test_lod_complete test_lod_transition sky_probe; do
+  zig cc -target x86_64-linux-gnu -O2 -Wall -Wextra -DMINENANO_TESTING \
+    -I"$root/include" -I"$root/src/game" -I"$root/src/renderer" \
+    "$root/tests/$name.c" "$root/src/game/game.c" \
+    "$root/src/game/save.c" "$root/src/game/world.c" \
+    "$root/src/game/region_store.c" "$root/src/game/worldgen.c" \
+    "$root/src/game/lod.c" \
+    "$root/src/renderer/sky.c" \
+    "$root/src/renderer/voxel_renderer.c" -lm \
+    -o "$root/build/tests/$name"
+  "$root/build/tests/$name" "$root/assets/minenano-atlas.ppm"
+done
+zig cc -target x86_64-linux-gnu -O2 -Wall -Wextra \
+  -I"$root/src/game" -I"$root/src/platform/rg_nano" \
+  "$root/tests/test_input_map.c" "$root/src/platform/rg_nano/input_map.c" \
+  -o "$root/build/tests/test_input_map"
+"$root/build/tests/test_input_map"
+
+zig cc -target x86_64-linux-gnu -O2 -Wall -Wextra \
+  -I"$root/src/game" -I"$root/src/platform/rg_nano" \
+  "$root/tests/test_input_events.c" \
+  "$root/src/platform/rg_nano/input_events.c" \
+  "$root/src/platform/rg_nano/input_map.c" \
+  -o "$root/build/tests/test_input_events"
+"$root/build/tests/test_input_events"
+
+zig cc -target x86_64-linux-gnu -O2 -Wall -Wextra \
+  -I"$root/src/game" -I"$root/src/platform/rg_nano" \
+  "$root/tests/test_input_tap_hold.c" \
+  "$root/src/platform/rg_nano/input_events.c" \
+  "$root/src/platform/rg_nano/input_map.c" \
+  -o "$root/build/tests/test_input_tap_hold"
+
+zig cc -target x86_64-linux-gnu -O2 -Wall -Wextra \
+  -I"$root/src/game" -I"$root/src/platform/rg_nano" \
+  "$root/tests/test_lod_input.c" \
+  "$root/src/platform/rg_nano/input_events.c" \
+  "$root/src/platform/rg_nano/input_map.c" \
+  -o "$root/build/tests/test_lod_input"
+"$root/build/tests/test_lod_input"
+
+"$root/build/tests/test_input_tap_hold"
+
+zig cc -target x86_64-linux-gnu -O2 -Wall -Wextra \
+  -I"$root/src/game" -I"$root/src/platform/rg_nano" \
+  "$root/tests/test_controls_integration.c" \
+  "$root/src/game/game.c" "$root/src/game/save.c" \
+  "$root/src/game/world.c" "$root/src/game/region_store.c" \
+  "$root/src/game/worldgen.c" "$root/src/game/lod.c" \
+  "$root/src/platform/rg_nano/input_events.c" \
+  "$root/src/platform/rg_nano/input_map.c" \
+  -lm -o "$root/build/tests/test_controls_integration"
+HOME="$root/build/tests" "$root/build/tests/test_controls_integration"

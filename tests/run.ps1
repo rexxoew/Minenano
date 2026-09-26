@@ -2,6 +2,8 @@ $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 $zig = Get-Command zig -ErrorAction SilentlyContinue
 if (-not $zig) { throw 'Zig is required to build the host game-logic checks.' }
+& python (Join-Path $root 'tests\test_texture_atlas.py')
+if ($LASTEXITCODE -ne 0) { throw 'Atlas crack-mask checks failed.' }
 $testDir = Join-Path $root 'build\tests'
 New-Item -ItemType Directory -Force -Path $testDir | Out-Null
 $exe = Join-Path $testDir 'test_game.exe'
@@ -10,7 +12,314 @@ $env:HOME = $testDir
     -I (Join-Path $root 'src\game') `
     (Join-Path $root 'tests\test_game.c') `
     (Join-Path $root 'src\game\game.c') `
-    (Join-Path $root 'src\game\save.c') -lm -o $exe
+    (Join-Path $root 'src\game\save.c') `
+    (Join-Path $root 'src\game\world.c') `
+    (Join-Path $root 'src\game\region_store.c') `
+    (Join-Path $root 'src\game\worldgen.c') `
+    (Join-Path $root 'src\game\lod.c') -lm -o $exe
 if ($LASTEXITCODE -ne 0) { throw 'Game-logic test build failed.' }
 & $exe
 if ($LASTEXITCODE -ne 0) { throw "Game-logic checks failed (exit $LASTEXITCODE)." }
+$worldExe = Join-Path $testDir 'test_world.exe'
+& $zig.Source cc -target x86_64-windows-gnu -O2 -Wall -Wextra `
+    -I (Join-Path $root 'src\game') `
+    (Join-Path $root 'tests\test_world.c') `
+    (Join-Path $root 'src\game\world.c') -lm -o $worldExe
+if ($LASTEXITCODE -ne 0) { throw 'World test build failed.' }
+& $worldExe
+if ($LASTEXITCODE -ne 0) { throw "World checks failed (exit $LASTEXITCODE)." }
+# Functional lighting: sky occlusion, torch propagation, edit relight and the
+# on/off switch, against a synthetic flat world with a carved tunnel. Links the
+# world cache only, so it stays independent of the game registry.
+$lightExe = Join-Path $testDir 'test_light.exe'
+& $zig.Source cc -target x86_64-windows-gnu -O2 -Wall -Wextra `
+    -I (Join-Path $root 'src\game') `
+    (Join-Path $root 'tests\test_light.c') `
+    (Join-Path $root 'src\game\world.c') -lm -o $lightExe
+if ($LASTEXITCODE -ne 0) { throw 'Lighting test build failed.' }
+& $lightExe
+if ($LASTEXITCODE -ne 0) { throw "Lighting checks failed (exit $LASTEXITCODE)." }
+# Cave darkness on real generated terrain: an enclosed cave goes dark with
+# lighting on, the surface above stays at full sky, a placed torch relights
+# the cave locally, and the settings toggle round-trips. Links the real game
+# layer so the shipping attenuation/emission tables are under test.
+$caveExe = Join-Path $testDir 'test_cave_light.exe'
+& $zig.Source cc -target x86_64-windows-gnu -O2 -Wall -Wextra `
+    -I (Join-Path $root 'src\game') `
+    (Join-Path $root 'tests\test_cave_light.c') `
+    (Join-Path $root 'src\game\game.c') `
+    (Join-Path $root 'src\game\save.c') `
+    (Join-Path $root 'src\game\world.c') `
+    (Join-Path $root 'src\game\region_store.c') `
+    (Join-Path $root 'src\game\worldgen.c') `
+    (Join-Path $root 'src\game\lod.c') -lm -o $caveExe
+if ($LASTEXITCODE -ne 0) { throw 'Cave-lighting test build failed.' }
+$env:MINENANO_SAVE_DIR = Join-Path $testDir 'minenano-cave-test'
+New-Item -ItemType Directory -Force -Path $env:MINENANO_SAVE_DIR | Out-Null
+& $caveExe
+if ($LASTEXITCODE -ne 0) { throw "Cave-lighting checks failed (exit $LASTEXITCODE)." }
+Remove-Item -Recurse -Force $env:MINENANO_SAVE_DIR -ErrorAction SilentlyContinue
+Remove-Item Env:MINENANO_SAVE_DIR -ErrorAction SilentlyContinue
+$regionExe = Join-Path $testDir 'test_region_store.exe'
+& $zig.Source cc -target x86_64-windows-gnu -O2 -Wall -Wextra `
+    -I (Join-Path $root 'src\game') `
+    (Join-Path $root 'tests\test_region_store.c') `
+    (Join-Path $root 'src\game\region_store.c') -lm -o $regionExe
+if ($LASTEXITCODE -ne 0) { throw 'Region-store test build failed.' }
+& $regionExe
+if ($LASTEXITCODE -ne 0) { throw "Region-store checks failed (exit $LASTEXITCODE)." }
+# The persistence test exercises the real game save path end to end: edits ->
+# game_save -> region files on disk -> close storage -> fresh game_alloc ->
+# game_load -> byte-identical columns, three sessions deep. It is the proof the
+# in-memory region-store test above cannot give.
+$persistenceExe = Join-Path $testDir 'test_persistence.exe'
+& $zig.Source cc -target x86_64-windows-gnu -O2 -Wall -Wextra `
+    -I (Join-Path $root 'src\game') `
+    (Join-Path $root 'tests\test_persistence.c') `
+    (Join-Path $root 'src\game\game.c') `
+    (Join-Path $root 'src\game\save.c') `
+    (Join-Path $root 'src\game\world.c') `
+    (Join-Path $root 'src\game\region_store.c') `
+    (Join-Path $root 'src\game\worldgen.c') `
+    (Join-Path $root 'src\game\lod.c') -lm -o $persistenceExe
+if ($LASTEXITCODE -ne 0) { throw 'Persistence test build failed.' }
+& $persistenceExe
+if ($LASTEXITCODE -ne 0) { throw "Persistence checks failed (exit $LASTEXITCODE)." }
+$worldgenExe = Join-Path $testDir 'test_worldgen.exe'
+& $zig.Source cc -target x86_64-windows-gnu -O2 -Wall -Wextra `
+    -I (Join-Path $root 'src\game') `
+    (Join-Path $root 'tests\test_worldgen.c') `
+    (Join-Path $root 'src\game\worldgen.c') -lm -o $worldgenExe
+if ($LASTEXITCODE -ne 0) { throw 'Worldgen test build failed.' }
+& $worldgenExe
+if ($LASTEXITCODE -ne 0) { throw "Worldgen checks failed (exit $LASTEXITCODE)." }
+$lodExe = Join-Path $testDir 'test_lod.exe'
+& $zig.Source cc -target x86_64-windows-gnu -O2 -Wall -Wextra `
+    -I (Join-Path $root 'src\game') `
+    (Join-Path $root 'tests\test_lod.c') `
+    (Join-Path $root 'src\game\lod.c') `
+    (Join-Path $root 'src\game\world.c') `
+    (Join-Path $root 'src\game\worldgen.c') -lm -o $lodExe
+if ($LASTEXITCODE -ne 0) { throw 'LOD test build failed.' }
+& $lodExe
+if ($LASTEXITCODE -ne 0) { throw "LOD checks failed (exit $LASTEXITCODE)." }
+
+# test_worldgen_integrity shares the LOD-worldgen build line: it needs the
+# generator, the world cache and the LOD1 derivation, and nothing else. It
+# proves what the phase asks for and the existing pair do not: coordinate math
+# including negatives, the oracle against every block of every section, five
+# generation orders producing one hash, unload/reload byte equality, seam steps
+# against interior steps, the floating detector, and 54 stress seeds.
+foreach ($name in @('test_lod_invalidation', 'test_lod_worldgen',
+                    'test_lod_streaming', 'test_worldgen_integrity',
+                    'test_floating_structures')) {
+    $exe = Join-Path $testDir "$name.exe"
+    & $zig.Source cc -target x86_64-windows-gnu -O2 -Wall -Wextra `
+        -I (Join-Path $root 'src\game') `
+        (Join-Path $root "tests\$name.c") `
+        (Join-Path $root 'src\game\lod.c') `
+        (Join-Path $root 'src\game\world.c') `
+        (Join-Path $root 'src\game\worldgen.c') -lm -o $exe
+    if ($LASTEXITCODE -ne 0) { throw "$name build failed." }
+    & $exe
+    if ($LASTEXITCODE -ne 0) { throw "$name failed (exit $LASTEXITCODE)." }
+}
+
+# Streaming-order independence: six load paths reach one window/pose; hashes
+# and rendered frames must agree byte for byte. Needs the renderer and takes
+# the atlas like the visual probes; the save dir is pinned to the test tree.
+$streamingExe = Join-Path $testDir 'test_streaming_order.exe'
+& $zig.Source cc -target x86_64-windows-gnu -O2 -Wall -Wextra -DMINENANO_TESTING `
+    -I (Join-Path $root 'include') -I (Join-Path $root 'src\game') `
+    -I (Join-Path $root 'src\renderer') `
+    (Join-Path $root 'tests\test_streaming_order.c') `
+    (Join-Path $root 'src\game\game.c') `
+    (Join-Path $root 'src\game\save.c') `
+    (Join-Path $root 'src\game\world.c') `
+    (Join-Path $root 'src\game\region_store.c') `
+    (Join-Path $root 'src\game\worldgen.c') `
+    (Join-Path $root 'src\game\lod.c') `
+    (Join-Path $root 'src\renderer\sky.c') `
+    (Join-Path $root 'src\renderer\voxel_renderer.c') -lm -o $streamingExe
+if ($LASTEXITCODE -ne 0) { throw 'Streaming-order test build failed.' }
+$env:MINENANO_SAVE_DIR = Join-Path $testDir 'streaming-save'
+& $streamingExe $testDir (Join-Path $root 'assets\minenano-atlas.ppm')
+Remove-Item Env:MINENANO_SAVE_DIR
+if ($LASTEXITCODE -ne 0) { throw "Streaming-order checks failed (exit $LASTEXITCODE)." }
+
+# Temporal LOD transition: fixed camera, moving boundary. Measures the switch
+# magnitude, requires every transient frame to equal one of the settled states
+# exactly, and times the horizon refill at the real one-chunk-per-frame pace.
+$temporalExe = Join-Path $testDir 'test_lod_temporal.exe'
+& $zig.Source cc -target x86_64-windows-gnu -O2 -Wall -Wextra -DMINENANO_TESTING `
+    -I (Join-Path $root 'include') -I (Join-Path $root 'src\game') `
+    -I (Join-Path $root 'src\renderer') `
+    (Join-Path $root 'tests\test_lod_temporal.c') `
+    (Join-Path $root 'src\game\game.c') `
+    (Join-Path $root 'src\game\save.c') `
+    (Join-Path $root 'src\game\world.c') `
+    (Join-Path $root 'src\game\region_store.c') `
+    (Join-Path $root 'src\game\worldgen.c') `
+    (Join-Path $root 'src\game\lod.c') `
+    (Join-Path $root 'src\renderer\sky.c') `
+    (Join-Path $root 'src\renderer\voxel_renderer.c') -lm -o $temporalExe
+if ($LASTEXITCODE -ne 0) { throw 'Temporal LOD test build failed.' }
+$env:MINENANO_SAVE_DIR = $testDir
+& $temporalExe $testDir (Join-Path $root 'assets\minenano-atlas.ppm')
+if ($LASTEXITCODE -ne 0) { throw "Temporal LOD checks failed (exit $LASTEXITCODE)." }
+
+# The completeness and transition probes run the real raycaster, so they need
+# the renderer and the atlas path like the renderer smoke test does.
+# sky_probe renders the yaw/pitch/preset/LOD/camera matrix and measures the
+# framebuffer against the renderer's own per-pixel provenance: every pixel must
+# be terrain, water or sky, and a pixel that is none of those must carry the sky
+# its ray would have shown. It shares this build line, and takes the atlas the
+# same way.
+foreach ($name in @('test_lod_complete', 'test_lod_transition', 'sky_probe')) {
+    $exe = Join-Path $testDir "$name.exe"
+    & $zig.Source cc -target x86_64-windows-gnu -O2 -Wall -Wextra `
+        -DMINENANO_TESTING `
+        -I (Join-Path $root 'include') -I (Join-Path $root 'src\game') `
+        -I (Join-Path $root 'src\renderer') `
+        (Join-Path $root "tests\$name.c") `
+        (Join-Path $root 'src\game\game.c') `
+        (Join-Path $root 'src\game\save.c') `
+        (Join-Path $root 'src\game\world.c') `
+        (Join-Path $root 'src\game\region_store.c') `
+        (Join-Path $root 'src\game\worldgen.c') `
+        (Join-Path $root 'src\game\lod.c') `
+        (Join-Path $root 'src\renderer\sky.c') `
+        (Join-Path $root 'src\renderer\voxel_renderer.c') -lm -o $exe
+    if ($LASTEXITCODE -ne 0) { throw "$name build failed." }
+    & $exe (Join-Path $root 'assets\minenano-atlas.ppm')
+    if ($LASTEXITCODE -ne 0) { throw "$name failed (exit $LASTEXITCODE)." }
+}
+# The calibration self-test links calib.c, which the renderer deliberately does
+# not depend on: the panel reads the struct only. It measures the same twelve
+# primitives the device screen measures, and checks that a stage which cannot
+# run is reported rather than zeroed.
+$calibExe = Join-Path $testDir 'test_calib.exe'
+& $zig.Source cc -target x86_64-windows-gnu -O2 -Wall -Wextra `
+    -I (Join-Path $root 'include') -I (Join-Path $root 'src\game') `
+    -I (Join-Path $root 'src\renderer') `
+    (Join-Path $root 'tests\test_calib.c') `
+    (Join-Path $root 'src\game\game.c') `
+    (Join-Path $root 'src\game\save.c') `
+    (Join-Path $root 'src\game\world.c') `
+    (Join-Path $root 'src\game\region_store.c') `
+    (Join-Path $root 'src\game\worldgen.c') `
+    (Join-Path $root 'src\game\lod.c') `
+    (Join-Path $root 'src\game\calib.c') `
+    (Join-Path $root 'src\renderer\sky.c') `
+    (Join-Path $root 'src\renderer\voxel_renderer.c') `
+    -lm -o $calibExe
+if ($LASTEXITCODE -ne 0) { throw 'Could not compile the calibration self-test.' }
+& $calibExe (Join-Path $root 'assets\minenano-atlas.ppm')
+if ($LASTEXITCODE -ne 0) { throw 'PERFORMANCE CALIBRATION checks failed.' }
+
+$skyExe = Join-Path $testDir 'test_sky.exe'
+& $zig.Source cc -target x86_64-windows-gnu -O2 -Wall -Wextra `
+    -I (Join-Path $root 'src\renderer') -I (Join-Path $root 'src\game') `
+    (Join-Path $root 'tests\test_sky.c') `
+    (Join-Path $root 'src\renderer\sky.c') -lm -o $skyExe
+if ($LASTEXITCODE -ne 0) { throw 'Sky test build failed.' }
+& $skyExe
+if ($LASTEXITCODE -ne 0) { throw "Sky checks failed (exit $LASTEXITCODE)." }
+$rendererExe = Join-Path $testDir 'test_renderer.exe'
+& $zig.Source cc -target x86_64-windows-gnu -O2 -Wall -Wextra `
+    -DMINENANO_TESTING `
+    -I (Join-Path $root 'include') -I (Join-Path $root 'src\game') `
+    -I (Join-Path $root 'src\renderer') `
+    (Join-Path $root 'tests\test_renderer.c') `
+    (Join-Path $root 'src\game\game.c') `
+    (Join-Path $root 'src\game\save.c') `
+    (Join-Path $root 'src\game\world.c') `
+    (Join-Path $root 'src\game\region_store.c') `
+    (Join-Path $root 'src\game\worldgen.c') `
+    (Join-Path $root 'src\game\lod.c') `
+    (Join-Path $root 'src\renderer\sky.c') `
+    (Join-Path $root 'src\renderer\voxel_renderer.c') `
+    -lm -o $rendererExe
+if ($LASTEXITCODE -ne 0) { throw 'Renderer smoke-test build failed.' }
+& $rendererExe (Join-Path $root 'assets\minenano-atlas.ppm')
+if ($LASTEXITCODE -ne 0) { throw 'Voxel renderer smoke checks failed.' }
+$postFogCapExe = Join-Path $testDir 'test_lod_post_fog_cap.exe'
+& $zig.Source cc -target x86_64-windows-gnu -O2 -Wall -Wextra `
+    -DMINENANO_TESTING `
+    -I (Join-Path $root 'include') -I (Join-Path $root 'src\game') `
+    -I (Join-Path $root 'src\renderer') `
+    -I (Join-Path $root 'tests') `
+    (Join-Path $root 'tests\lod_post_fog_cap.c') `
+    (Join-Path $root 'tests\preview_scenes.c') `
+    (Join-Path $root 'src\game\game.c') `
+    (Join-Path $root 'src\game\save.c') `
+    (Join-Path $root 'src\game\world.c') `
+    (Join-Path $root 'src\game\region_store.c') `
+    (Join-Path $root 'src\game\worldgen.c') `
+    (Join-Path $root 'src\game\lod.c') `
+    (Join-Path $root 'src\renderer\sky.c') `
+    (Join-Path $root 'src\renderer\voxel_renderer.c') `
+    -lm -o $postFogCapExe
+if ($LASTEXITCODE -ne 0) { throw 'LOD1 post-fog cap test build failed.' }
+& $postFogCapExe (Join-Path $root 'assets\minenano-atlas.ppm')
+if ($LASTEXITCODE -ne 0) { throw 'LOD1 post-fog cap checks failed.' }
+$inputExe = Join-Path $testDir 'test_input_map.exe'
+& $zig.Source cc -target x86_64-windows-gnu -O2 -Wall -Wextra `
+    -I (Join-Path $root 'src\game') `
+    -I (Join-Path $root 'src\platform\rg_nano') `
+    (Join-Path $root 'tests\test_input_map.c') `
+    (Join-Path $root 'src\platform\rg_nano\input_map.c') -o $inputExe
+if ($LASTEXITCODE -ne 0) { throw 'RG Nano input-mapper test build failed.' }
+& $inputExe
+if ($LASTEXITCODE -ne 0) { throw 'RG Nano input-mapper checks failed.' }
+
+$inputEventsExe = Join-Path $testDir 'test_input_events.exe'
+& $zig.Source cc -target x86_64-windows-gnu -O2 -Wall -Wextra `
+    -I (Join-Path $root 'src\game') `
+    -I (Join-Path $root 'src\platform\rg_nano') `
+    (Join-Path $root 'tests\test_input_events.c') `
+    (Join-Path $root 'src\platform\rg_nano\input_events.c') `
+    (Join-Path $root 'src\platform\rg_nano\input_map.c') -o $inputEventsExe
+if ($LASTEXITCODE -ne 0) { throw 'Could not compile input-event tests.' }
+& $inputEventsExe
+if ($LASTEXITCODE -ne 0) { throw 'Input-event tests failed.' }
+
+$tapHoldExe = Join-Path $testDir 'test_input_tap_hold.exe'
+& $zig.Source cc -target x86_64-windows-gnu -O2 -Wall -Wextra `
+    -I (Join-Path $root 'src\game') `
+    -I (Join-Path $root 'src\platform\rg_nano') `
+    (Join-Path $root 'tests\test_input_tap_hold.c') `
+    (Join-Path $root 'src\platform\rg_nano\input_events.c') `
+    (Join-Path $root 'src\platform\rg_nano\input_map.c') -o $tapHoldExe
+if ($LASTEXITCODE -ne 0) { throw 'Could not compile L tap/hold tests.' }
+& $tapHoldExe
+if ($LASTEXITCODE -ne 0) { throw 'L tap/hold tests failed.' }
+
+$lodInputExe = Join-Path $testDir 'test_lod_input.exe'
+& $zig.Source cc -target x86_64-windows-gnu -O2 -Wall -Wextra `
+    -I (Join-Path $root 'src\game') `
+    -I (Join-Path $root 'src\platform\rg_nano') `
+    (Join-Path $root 'tests\test_lod_input.c') `
+    (Join-Path $root 'src\platform\rg_nano\input_events.c') `
+    (Join-Path $root 'src\platform\rg_nano\input_map.c') -o $lodInputExe
+if ($LASTEXITCODE -ne 0) { throw 'Could not compile the LOD input scenario.' }
+& $lodInputExe
+if ($LASTEXITCODE -ne 0) { throw 'LOD input scenario failed.' }
+
+$controlsExe = Join-Path $testDir 'test_controls_integration.exe'
+& $zig.Source cc -target x86_64-windows-gnu -O2 -Wall -Wextra `
+    -I (Join-Path $root 'src\game') `
+    -I (Join-Path $root 'src\platform\rg_nano') `
+    (Join-Path $root 'tests\test_controls_integration.c') `
+    (Join-Path $root 'src\game\game.c') `
+    (Join-Path $root 'src\game\save.c') `
+    (Join-Path $root 'src\game\world.c') `
+    (Join-Path $root 'src\game\region_store.c') `
+    (Join-Path $root 'src\game\worldgen.c') `
+    (Join-Path $root 'src\game\lod.c') `
+    (Join-Path $root 'src\platform\rg_nano\input_events.c') `
+    (Join-Path $root 'src\platform\rg_nano\input_map.c') `
+    -lm -o $controlsExe
+if ($LASTEXITCODE -ne 0) { throw 'Could not compile menu/inventory integration tests.' }
+& $controlsExe
+if ($LASTEXITCODE -ne 0) { throw 'Menu/inventory integration tests failed.' }

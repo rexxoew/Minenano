@@ -1,13 +1,64 @@
 #include "fbdev.h"
 #include "game.h"
+#include "preview_scenes.h"
 #include "voxel_renderer.h"
 
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 
 int main(int argc, char **argv) {
-    if (argc < 3 || argc > 5) return 2;
+    /* atlas out.ppm [yaw] [pitch] [day_phase] [overlay] [render_dist] [lod]
+       [fog] [steps] [skip] [height] [size] [lod_dist] [post_fog_cap]
+       fog  <= 0 leaves the preset fog alone; a large value (e.g. 1000) turns
+            the haze off entirely so a hard edge at the horizon becomes
+            visible instead of being masked by the fog colour.
+       steps<= 0 leaves the preset ray budget alone.
+       skip  -1 follows the preset, 0/1 forces the empty-section skip.
+       height> 0 overrides the camera Y (feet-relative eye height is added),
+            for the "high camera" diagnostic views.
+       size  > 0 sets the internal render resolution; the framebuffer stays
+            240x240 so the scaling path is exercised, as on the device.
+       lod_dist > 0 overrides the distance past which faces stop being textured
+            (the flat-colour cutoff), independently of the fog.
+       post_fog_cap 0/1: the LOD1 post-fog cap (default 1 = shipping walk,
+            adopted after the 12-scene identity check; 0 = the old full walk).
+            Captures A and B differ in this one flag only.
+       frame_cache 0/1: the frame camera-column cache (default on). 0 restores
+            one world_resolve_column per ray, so an A/B capture pair differs
+            in this flag only; the two frames must be byte-identical. Test
+            build only.
+        water_resume 0/1: the water re-cast continuation (default on). 0 makes
+             the re-cast walk from the camera origin as it did before the
+             continuation existed, so an A/B capture pair differs in this flag
+             only; the two frames must be byte-identical. Test build only.
+        entry_vertical 0/1 (argv[18]): conditional section-entry vertical
+             occupancy (default FAR preset). 0/1 forces it off/on so an A/B
+             pair differs in this flag only; must be byte-identical.
+       Camera scenes (overlay slot): seam, region, worldgen, flat, low, high,
+            far, sky, climbing, descending, water, border - see
+            tests/preview_scenes.c. UI overlays stay in this file. */
+    if (argc < 3 || argc > 19) return 2;
     if (!voxel_renderer_load_atlas(argv[2])) return 3;
+    if (argc > 13) {
+        const int pixels = atoi(argv[13]);
+        if (pixels > 0) voxel_renderer_set_size(pixels, pixels);
+    }
+    if (argc > 15) voxel_renderer_set_lod1_post_fog_cap(atoi(argv[15]) != 0);
+    /* Frame-column cache for the initial resolve of every ray. Absent leaves
+       the shipping default (on); 0 forces the pre-cache path so an A/B pair
+       differs in this one flag only. Test build only. */
+    if (argc > 16) voxel_renderer_set_frame_column_cache(atoi(argv[16]) != 0);
+    /* Water re-cast continuation. Absent leaves the shipping default (on); 0
+       restores the walk from the camera origin so an A/B pair differs in this
+       one flag only. Test build only. */
+    if (argc > 17) voxel_renderer_set_water_resume(atoi(argv[17]) != 0);
+    /* Conditional section-entry vertical occupancy (Iteration 33, adopted
+       FAR-only). Absent leaves the preset default (FAR on); 0/1 forces it
+       off/on so an A/B capture pair differs in this one flag only. With the
+       FAR pin below (steps/fog) both captures run the same budget. */
+    if (argc > 18) voxel_renderer_set_section_entry_vertical(atoi(argv[18]) != 0);
     Fbdev fb = {0};
     fb.width = 240;
     fb.height = 240;
@@ -15,9 +66,148 @@ int main(int argc, char **argv) {
                                    sizeof(uint32_t));
     if (!fb.pixels) return 4;
     Game game;
-    game_init(&game);
+    memset(&game, 0, sizeof(game));
+    if (!game_init(&game, 0x51ed2701u)) { free(fb.pixels); return 7; }
+    for (int i = 0; i < 300000; ++i) {
+        const WorldStepResult r = game_world_stream_step(&game);
+        if (r == WORLD_STEP_READY || r == WORLD_STEP_ERROR) break;
+    }
+    /* Fill the distant LOD cache as well, so captures show the horizon and
+       not a haze ring where the detailed window ends. */
+    if (game.lod)
+        for (int i = 0; i < 10000; ++i)
+            if (!lod_stream_step(game.lod)) break;
+
     if (argc > 3) game.yaw = strtof(argv[3], NULL);
     if (argc > 4) game.pitch = strtof(argv[4], NULL);
+    if (argc > 5) game.day_phase = strtof(argv[5], NULL);
+    /* 0 = short, 1 = normal, 2 = far. Lets a capture compare view distance. */
+    if (argc > 7) {
+        const int mode = atoi(argv[7]);
+        if (mode >= 0 && mode < RENDER_DIST_COUNT)
+            game.settings.render_dist = (uint8_t)mode;
+    }
+    /* 0 = LOD1 off (haze where the detailed window ends), 1 = LOD1 on (the
+       same viewpoint with terrain beyond it). Captures the A/B alone: yaw,
+       pitch, budget and preset stay identical between the two runs.
+       Negative = leave the renderer's default alone. */
+    if (argc > 8 && atoi(argv[8]) >= 0)
+        voxel_renderer_set_lod_enabled(atoi(argv[8]) != 0);
+    /* Diagnostic overrides. Pinning the ray budget is what makes the
+       section-skip switch stick: apply_render_dist() rewrites the flag from
+       the preset on every frame unless the budget is pinned first. */
+    {
+        const float fog = argc > 9 ? strtof(argv[9], NULL) : -1.0f;
+        const int steps = argc > 10 ? atoi(argv[10]) : -1;
+        const int skip = argc > 11 ? atoi(argv[11]) : -1;
+        const float lod_dist = argc > 14 ? strtof(argv[14], NULL) : -1.0f;
+        if (fog > 0.0f || steps > 0 || lod_dist > 0.0f) {
+            const float pin_fog = fog > 0.0f ? fog : 96.0f;
+            voxel_renderer_set_ray_budget(
+                steps > 0 ? steps : 240, pin_fog,
+                lod_dist > 0.0f ? lod_dist : pin_fog * 0.75f);
+        }
+        if (skip >= 0) voxel_renderer_set_section_skip(skip != 0);
+    }
+    if (argc > 6 && strcmp(argv[6], "mining") == 0) {
+        /* Deterministic mining scene: a flat stone platform, a mid-progress
+           target and live debris so capture shows cracks plus particles. */
+        const int cx = 432, cz = 432;
+        for (int z = cz - 4; z <= cz + 12; ++z)
+            for (int x = cx - 8; x <= cx + 8; ++x)
+                for (int y = 1; y < 40; ++y)
+                    (void)game_set_block(&game, x, y, z, BLOCK_AIR);
+        for (int z = cz - 4; z <= cz + 12; ++z)
+            for (int x = cx - 8; x <= cx + 8; ++x)
+                (void)game_set_block(&game, x, 4, z, BLOCK_STONE);
+        game.x = (float)cx + 0.5f;
+        game.z = (float)cz + 0.5f;
+        game.y = 5.0f + PLAYER_EYE_HEIGHT;
+        game.yaw = 0.0f;
+        game.pitch = -0.85f;
+        game.grounded = 1;
+        game.mining_x = cx;
+        game.mining_y = 4;
+        game.mining_z = cz + 2;
+        game.mining_block = BLOCK_STONE;
+        game.mining_progress = 0.8f;
+        game.target_x = cx;
+        game.target_y = 4;
+        game.target_z = cz + 2;
+        game.inventory[BLOCK_DIRT] = 10;
+        game.selected_block = BLOCK_DIRT;
+        for (int i = 0; i < 6; ++i) {
+            game.break_particles[i].alive = 1;
+            game.break_particles[i].age = 0.1f * (float)i;
+            game.break_particles[i].lifetime = 0.9f;
+            game.break_particles[i].block_id = BLOCK_STONE;
+            game.break_particles[i].x = (float)cx + 0.5f - 0.8f + 0.3f * (float)i;
+            game.break_particles[i].y = 5.6f - 0.25f * (float)i;
+            game.break_particles[i].z = (float)cz + 1.4f;
+            game.break_particles[i].vx = -0.6f + 0.3f * (float)i;
+            game.break_particles[i].vy = 1.2f - 0.3f * (float)i;
+            game.break_particles[i].vz = 0.4f;
+        }
+    } else if (argc > 6 && strcmp(argv[6], "crafting") == 0) {
+        game.crafting_open = 1;
+        game.crafting_selection = CRAFT_RECIPE_WOOD_STAIRS;
+        game.inventory[BLOCK_PLANKS] = 6;
+    } else if (argc > 6 && strcmp(argv[6], "furnace") == 0) {
+        const int fx = (int)game.x, fz = (int)game.z;
+        (void)game_set_block(&game, fx, (int)game.y, fz + 3, BLOCK_FURNACE);
+        game.target_x = (int16_t)fx;
+        game.target_y = (int16_t)game.y;
+        game.target_z = (int16_t)(fz + 3);
+        game.furnace_count = 1;
+        memset(&game.furnaces[0], 0, sizeof(FurnaceEntity));
+        game.furnaces[0].x = (int16_t)fx;
+        game.furnaces[0].y = (int16_t)game.y;
+        game.furnaces[0].z = (int16_t)(fz + 3);
+        game.furnaces[0].input_id = BLOCK_IRON_ORE;
+        game.furnaces[0].input_count = 3;
+        game.furnaces[0].fuel_id = ITEM_COAL;
+        game.furnaces[0].fuel_count = 2;
+        game.furnace_open = 1;
+    } else if (argc > 6 && strcmp(argv[6], "inventory") == 0) {
+        game.inventory_open = 1;
+    } else if (argc > 6 && strcmp(argv[6], "status") == 0) {
+        /* HUD with a status toast, to check feedback legibility. */
+        game.status_message = STATUS_SAVED;
+        game.status_timer = 30.0f;
+    } else if (argc > 6 && strcmp(argv[6], "modifier") == 0) {
+        /* HUD with the L modifier held, so the [L] marker and the chord list
+           can be checked against the plain hint at 240x240. */
+        game.modifier_held = 1;
+    } else if (argc > 6 && strcmp(argv[6], "perf") == 0) {
+        /* The performance overlay as it reads on the device panel: FPS, frame
+           time, resident memory. Values are illustrative; on hardware the
+           sampler fills them from the real frame loop. */
+        game.perf_overlay = 1;
+        game.perf_fps = 58.0f;
+        game.perf_frame_ms = 17.2f;
+        game.perf_rss_kib = 2840;
+    } else if (argc > 6 && strcmp(argv[6], "mainmenu") == 0) {
+        /* Startup title screen with a save available and creative selected. */
+        game.main_menu = 1;
+        game.main_menu_has_save = 1;
+        game.main_menu_index = MAIN_CONTINUE;
+        game.game_mode = GAME_MODE_CREATIVE;
+    } else if (argc > 6 && strcmp(argv[6], "settings") == 0) {
+        /* Startup menu's settings page. */
+        game.main_menu = 1;
+        game.main_menu_has_save = 1;
+        game.main_menu_settings = 1;
+        game.main_menu_index = 2;
+    } else if (argc > 6) {
+        const int scene_result = preview_setup_scene(&game, argv[6]);
+        if (scene_result < 0) {
+            free(fb.pixels);
+            game_free(&game);
+            return scene_result == -1 ? 8 : 9;
+        }
+    }
+    if (argc > 12 && strtof(argv[12], NULL) > 0.0f)
+        game.y = strtof(argv[12], NULL) + PLAYER_EYE_HEIGHT;
     voxel_renderer_draw(&fb, &game);
     FILE *output = fopen(argv[1], "wb");
     if (!output) { free(fb.pixels); return 5; }
@@ -33,6 +223,7 @@ int main(int argc, char **argv) {
         }
     }
     fclose(output);
+    game_free(&game);
     free(fb.pixels);
     return 0;
 }

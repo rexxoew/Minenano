@@ -5,13 +5,7 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
-
-#ifndef RENDER_WIDTH
-#define RENDER_WIDTH 160
-#endif
-#ifndef RENDER_HEIGHT
-#define RENDER_HEIGHT 160
-#endif
+#include <string.h>
 
 #ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
@@ -45,6 +39,24 @@ int main(int argc, char **argv) {
     if (argc < 2) return 2;
     int frames = argc > 2 ? atoi(argv[2]) : 40;
     if (frames < 5 || frames > 10000) return 2;
+    if (argc > 3) {
+        const int pixels = atoi(argv[3]);
+        voxel_renderer_set_size(pixels, pixels);
+    }
+    const float day_phase = argc > 4 ? strtof(argv[4], NULL) : 0.5f;
+    if (day_phase < 0.0f || day_phase >= 1.0f) return 2;
+    /* Optional ray-budget sweep: atlas frames resolution phase [steps] [fog]
+       [lod]. Used to measure how frame time scales with render distance. */
+    if (argc > 5) {
+        const int steps = atoi(argv[5]);
+        const float fog = argc > 6 ? strtof(argv[6], NULL) : 0.0f;
+        const float lod = argc > 7 ? strtof(argv[7], NULL) : 0.0f;
+        voxel_renderer_set_ray_budget(steps, fog, lod);
+        (void)fprintf(stderr, "ray budget: steps=%d fog=%.1f lod=%.1f\n", steps,
+                      (double)fog, (double)lod);
+    }
+    /* Optional empty-section-skip toggle (arg 8), for A/B measurement. */
+    if (argc > 8) voxel_renderer_set_section_skip(atoi(argv[8]) != 0);
     if (!voxel_renderer_load_atlas(argv[1])) {
         fputs("could not load the texture atlas\n", stderr);
         return 3;
@@ -57,7 +69,9 @@ int main(int argc, char **argv) {
                                    sizeof(uint32_t));
     if (!fb.pixels) return 4;
     Game game;
-    game_init(&game);
+    memset(&game, 0, sizeof(game));
+    if (!game_init(&game, 0x51ed2701u)) { free(fb.pixels); return 7; }
+    game.day_phase = day_phase;
     for (int i = 0; i < 5; ++i) voxel_renderer_draw(&fb, &game);
 
     uint64_t *samples = (uint64_t *)malloc((size_t)frames * sizeof(uint64_t));
@@ -80,8 +94,10 @@ int main(int argc, char **argv) {
     const int p95_index = (frames * 95 + 99) / 100 - 1;
     const double p95_ms = (double)samples[p95_index] / 1000000.0;
     const double fps = average_ms > 0.0 ? 1000.0 / average_ms : 0.0;
-    printf("%d,%d,%d,%.3f,%.3f,%.3f,%.1f\n", RENDER_WIDTH,
-           RENDER_HEIGHT, frames, average_ms, median_ms, p95_ms, fps);
+    printf("%.2f,%d,%d,%d,%.3f,%.3f,%.3f,%.1f\n", day_phase,
+           voxel_renderer_width(), voxel_renderer_height(), frames,
+           average_ms, median_ms, p95_ms, fps);
+    game_free(&game);
     free(samples);
     free(fb.pixels);
     return 0;
