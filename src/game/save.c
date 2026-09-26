@@ -1,9 +1,155 @@
 #include "game.h"
+#include "region_store.h"
+#include "world.h"
+#include "worldgen.h"
 
 #include <math.h>
+#include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+
+#ifdef _WIN32
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#include <direct.h>
+#include <io.h>
+#define MINENANO_MKDIR(path) _mkdir(path)
+#define MINENANO_SEPARATOR '/'
+#else
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <sys/types.h>
+#include <unistd.h>
+#define MINENANO_MKDIR(path) mkdir(path, 0755)
+#define MINENANO_SEPARATOR '/'
+#endif
+
+#define PATH_LIMIT 512
+#define CHUNK 16
+
+/* Legacy v12 full-map save name. MNR2 never reads, writes or deletes it; it is
+   only referenced so the first-run message can name the untouched file. */
+#define WORLD_NAME "minenano-save.dat"
+#define SETTINGS_NAME "minenano.cfg"
+
+static char save_dir[PATH_LIMIT];
+static char program_dir[PATH_LIMIT];
+static int save_dir_ready = 0;
+static int save_dir_writable = 0;
+
+void game_set_program_path(const char *program_path) {
+    program_dir[0] = '\0';
+    if (!program_path) return;
+    const char *slash = strrchr(program_path, '/');
+    const char *backslash = strrchr(program_path, '\\');
+    if (backslash && (!slash || backslash > slash)) slash = backslash;
+    if (!slash) return;
+    const size_t length = (size_t)(slash - program_path);
+    if (length == 0 || length >= sizeof(program_dir)) return;
+    memcpy(program_dir, program_path, length);
+    program_dir[length] = '\0';
+}
+
+static int ends_with_separator(const char *dir) {
+    const size_t length = strlen(dir);
+    if (!length) return 1;
+    return dir[length - 1] == '/' || dir[length - 1] == '\\';
+}
+
+static int join_path(char *out, size_t out_size, const char *dir,
+                     const char *name) {
+    if (!dir || !dir[0]) return 0;
+    const int written = snprintf(out, out_size, "%s%s%s", dir,
+                                 ends_with_separator(dir) ? "" : "/", name);
+    return written >= 0 && (size_t)written < out_size;
+}
+
+/* A save location the RG Nano can actually write to. The OPK itself is a
+   read-only SquashFS mount, so the executable directory is only usable when
+   the game was unpacked to writable storage. */
+static int directory_is_writable(const char *dir) {
+    char probe[PATH_LIMIT];
+    if (!join_path(probe, sizeof(probe), dir, ".minenano-probe")) return 0;
+    FILE *file = fopen(probe, "wb");
+    if (!file) return 0;
+    const int ok = fputc('x', file) != EOF && fflush(file) == 0;
+    fclose(file);
+    remove(probe);
+    return ok;
+}
+
+static void adopt_dir(const char *dir) {
+    snprintf(save_dir, sizeof(save_dir), "%s", dir);
+}
+
+static int resolve_save_dir(void) {
+    if (save_dir_ready) return save_dir_writable;
+    char candidate[PATH_LIMIT];
+    save_dir_ready = 1;
+    save_dir_writable = 0;
+
+    const char *env = getenv("MINENANO_SAVE_DIR");
+    if (env && env[0] && directory_is_writable(env)) {
+        adopt_dir(env);
+        save_dir_writable = 1;
+        return 1;
+    }
+    if (program_dir[0] && directory_is_writable(program_dir)) {
+        adopt_dir(program_dir);
+        save_dir_writable = 1;
+        return 1;
+    }
+    const char *home = getenv("HOME");
+    if (home && home[0] && directory_is_writable(home)) {
+        adopt_dir(home);
+        save_dir_writable = 1;
+        return 1;
+    }
+    const char *profile = getenv("USERPROFILE");
+    if (profile && profile[0] && directory_is_writable(profile)) {
+        adopt_dir(profile);
+        save_dir_writable = 1;
+        return 1;
+    }
+    const char *xdg = getenv("XDG_DATA_HOME");
+    if (xdg && xdg[0] && join_path(candidate, sizeof(candidate), xdg, "minenano")) {
+        (void)MINENANO_MKDIR(candidate);
+        if (directory_is_writable(candidate)) {
+            adopt_dir(candidate);
+            save_dir_writable = 1;
+            return 1;
+        }
+    }
+    if (directory_is_writable(".")) {
+        adopt_dir(".");
+        save_dir_writable = 1;
+        return 1;
+    }
+    if (directory_is_writable("/tmp")) {
+        adopt_dir("/tmp");
+        save_dir_writable = 1;
+        return 1;
+    }
+
+    /* Nothing is writable: still pick a readable location so an existing save
+       can be played, and let the caller report the failure on screen. */
+    if (home && home[0]) adopt_dir(home);
+    else if (program_dir[0]) adopt_dir(program_dir);
+    else adopt_dir(".");
+    return 0;
+}
+
+static int resolve_paths(char *world, size_t world_size, char *settings,
+                         size_t settings_size) {
+    (void)resolve_save_dir();
+    return join_path(world, world_size, save_dir, WORLD_NAME) &&
+           join_path(settings, settings_size, save_dir, SETTINGS_NAME);
+}
+
+/* ------------------------------------------------------------------------- */
+/* Small serialisation helpers                                               */
+/* ------------------------------------------------------------------------- */
 
 static uint32_t checksum(const uint8_t *data, size_t length) {
     uint32_t hash = 2166136261u;
@@ -11,110 +157,624 @@ static uint32_t checksum(const uint8_t *data, size_t length) {
     return hash;
 }
 
-static int save_paths(char *path, size_t path_size, char *temp, size_t temp_size) {
-    const char *home = getenv("HOME");
-#ifdef _WIN32
-    const char *separator = "\\";
-    if (!home || !home[0]) home = getenv("USERPROFILE");
-#else
-    const char *separator = "/";
-#endif
-    if (!home || !home[0]) home = ".";
-    const int written = snprintf(path, path_size, "%s%s.minenano-save", home,
-                                 home[strlen(home) - 1] == '/' ||
-                                 home[strlen(home) - 1] == '\\' ? "" : separator);
-    if (written < 0 || (size_t)written >= path_size) return 0;
-    const int temp_written = snprintf(temp, temp_size, "%s.tmp", path);
-    return temp_written >= 0 && (size_t)temp_written < temp_size;
-}
-
-static int write_value(FILE *file, const void *value, size_t size) {
+static int write_bytes(FILE *file, const void *value, size_t size) {
     return fwrite(value, 1, size, file) == size;
 }
 
-int game_save(const Game *game) {
-    char path[512], temp[520];
-    if (!save_paths(path, sizeof(path), temp, sizeof(temp))) return 0;
+static int read_bytes(FILE *file, void *value, size_t size) {
+    return fread(value, 1, size, file) == size;
+}
+
+/* Push buffered bytes to the OS, then ask the OS to commit the file contents
+   before the temporary file is made visible under its final name. */
+static int sync_file(FILE *file) {
+    if (fflush(file) != 0) return 0;
+#ifdef _WIN32
+    return _commit(_fileno(file)) == 0;
+#else
+    return fsync(fileno(file)) == 0;
+#endif
+}
+
+static int parent_directory(const char *path, char *out, size_t out_size) {
+    const char *last = NULL;
+    for (const char *p = path; *p; ++p) {
+        if (*p == '/' ||
+#ifdef _WIN32
+            *p == '\\' ||
+#endif
+            0) last = p;
+    }
+    if (!last) {
+        if (out_size < 2) return 0;
+        out[0] = '.';
+        out[1] = '\0';
+        return 1;
+    }
+    size_t length = (size_t)(last - path);
+    /* Keep a root separator as the directory name. */
+    if (length == 0) length = 1;
+#ifdef _WIN32
+    /* C:\file has C:\ as its parent. */
+    if (length == 2 && path[1] == ':') length = 3;
+#endif
+    if (length >= out_size) return 0;
+    memcpy(out, path, length);
+    out[length] = '\0';
+    return 1;
+}
+
+static int sync_parent_directory(const char *path) {
+    char parent[PATH_LIMIT];
+    if (!parent_directory(path, parent, sizeof(parent))) return 0;
+#ifdef _WIN32
+    /* Windows has no portable directory-fsync equivalent. The replacement
+       below uses MOVEFILE_WRITE_THROUGH, which waits for the move to reach
+       disk; the file itself has already been committed with _commit(). */
+    (void)parent;
+    return 1;
+#else
+    int flags = O_RDONLY;
+#ifdef O_DIRECTORY
+    flags |= O_DIRECTORY;
+#endif
+    const int directory = open(parent, flags);
+    if (directory < 0) return 0;
+    const int ok = fsync(directory) == 0;
+    const int close_ok = close(directory) == 0;
+    return ok && close_ok;
+#endif
+}
+
+/* The old save remains intact unless the complete temporary file is ready.
+   rename() replaces atomically on POSIX; MoveFileEx provides the equivalent
+   replacement behavior on Windows without deleting the old file first. */
+static int durable_replace(const char *temp, const char *destination) {
+#ifdef _WIN32
+    if (!MoveFileExA(temp, destination,
+                     MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH))
+        return 0;
+#else
+    if (rename(temp, destination) != 0) return 0;
+#endif
+    return sync_parent_directory(destination);
+}
+
+static int write_u32(FILE *file, uint32_t value) {
+    const unsigned char bytes[4] = {(unsigned char)(value & 0xffu),
+                                    (unsigned char)((value >> 8) & 0xffu),
+                                    (unsigned char)((value >> 16) & 0xffu),
+                                    (unsigned char)((value >> 24) & 0xffu)};
+    return write_bytes(file, bytes, sizeof(bytes));
+}
+
+static int read_u32(FILE *file, uint32_t *value) {
+    unsigned char bytes[4];
+    if (!read_bytes(file, bytes, sizeof(bytes))) return 0;
+    *value = (uint32_t)bytes[0] | ((uint32_t)bytes[1] << 8) |
+             ((uint32_t)bytes[2] << 16) | ((uint32_t)bytes[3] << 24);
+    return 1;
+}
+
+/* The v12 chunked RLE helpers (varints, chunk bounds and the full-map chunk
+   reader/writer) were removed: MNR2 stores one 16x16 chunk column per region
+   record through region_store.c. */
+
+static int item_entity_record_is_valid(const ItemEntity *item) {
+    if (!item->alive) return 0;
+    if (item->count == 0 || item->count > 99) return 0;
+    if (!isfinite(item->x) || !isfinite(item->y) || !isfinite(item->z) ||
+        !isfinite(item->vx) || !isfinite(item->vy) || !isfinite(item->vz) ||
+        !isfinite(item->age) || !isfinite(item->pickup_delay)) return 0;
+    if (item->x < 0.0f || item->x > (float)WORLD_WIDTH || item->y < 0.0f ||
+        item->y > (float)WORLD_HEIGHT || item->z < 0.0f ||
+        item->z > (float)WORLD_DEPTH) return 0;
+    if (item->age < 0.0f || item->age > ITEM_ENTITY_LIFETIME ||
+        item->kind > RECIPE_MATERIAL) return 0;
+    if (item->kind == RECIPE_MATERIAL) {
+        if (item->id >= ITEM_COUNT) return 0;
+        if (item->id == ITEM_COAL || item->id == ITEM_STICK ||
+            item->id == ITEM_DIAMOND || item->id == ITEM_REDSTONE_DUST ||
+            item->id == ITEM_LAPIS_LAZULI || item->id == ITEM_IRON_INGOT ||
+            item->id == ITEM_GOLD_INGOT || item->id == ITEM_FLINT) return 1;
+        return 0;
+    }
+    if (item->kind != RECIPE_BLOCK || item->id >= BLOCK_COUNT ||
+        !game_block_is_placeable(item->id)) return 0;
+    return 1;
+}
+
+
+/* ------------------------------------------------------------------------- */
+/* MNR2 persistence                                                          */
+/*                                                                           */
+/* world.dat holds the global manifest (dimensions, seed, generator version,  */
+/* player, inventory, tools, drops). Chunk columns live in r.<rx>.<rz>.mnr    */
+/* region files via the region store. The legacy minenano-save.dat is never  */
+/* read, written, or deleted by MNR2 code paths.                             */
+/* ------------------------------------------------------------------------- */
+
+#define WORLD_NAME_MNR2 "world.dat"
+/* Version 2 grows the block catalog from 97 to 101 entries (birch and spruce
+   timber/foliage), which shifts every field after the inventory block. A v1
+   manifest is therefore refused outright rather than misparsed: the world it
+   describes was generated by a build whose terrain this one cannot reproduce
+   anyway (see MINENANO_WORLDGEN_VERSION). */
+#define MNR2_FORMAT_VERSION 2u
+
+static int world_manifest_path(char *out, size_t out_size) {
+    (void)resolve_save_dir();
+    return join_path(out, out_size, save_dir, WORLD_NAME_MNR2);
+}
+
+/* True when a legacy v12 file is present. MNR2 never opens it; this only
+   drives the "old save kept" notice on the title screen. */
+int game_legacy_save_exists(void) {
+    char path[PATH_LIMIT];
+    (void)resolve_save_dir();
+    if (!join_path(path, sizeof(path), save_dir, WORLD_NAME)) return 0;
+    FILE *file = fopen(path, "rb");
+    if (!file) return 0;
+    fclose(file);
+    return 1;
+}
+
+GameSaveProbe game_probe_save(void) {
+    char path[PATH_LIMIT];
+    if (!world_manifest_path(path, sizeof(path))) return SAVE_PROBE_IO_ERROR;
+    FILE *file = fopen(path, "rb");
+    if (!file) return SAVE_PROBE_MISSING;
+    char magic[8];
+    uint32_t version = 0, dims[3] = {0, 0, 0}, seed = 0, hash = 0;
+    const int ok = read_bytes(file, magic, sizeof(magic)) &&
+                   read_u32(file, &version) && read_u32(file, &dims[0]) &&
+                   read_u32(file, &dims[1]) && read_u32(file, &dims[2]) &&
+                   read_u32(file, &seed) && read_u32(file, &hash);
+    fclose(file);
+    if (!ok) return SAVE_PROBE_CORRUPT;
+    static const char expected[8] = {'M','N','R','2','W','O','R','L'};
+    if (memcmp(magic, expected, sizeof(magic)) != 0 ||
+        version != MNR2_FORMAT_VERSION)
+        return SAVE_PROBE_CORRUPT;
+    return SAVE_PROBE_VALID;
+}
+
+/* Flushes every resident dirty column through the incremental queue before
+   the manifest is replaced. A failed column keeps its dirty flag and makes
+   the save fail without discarding anything. */
+static int flush_dirty_columns(Game *game) {
+    int guard = 0;
+    while (world_dirty_count(game->world) > 0 && guard < 100000) {
+        if (world_stream_step(game->world) == WORLD_STEP_ERROR) return 0;
+        ++guard;
+    }
+    return world_dirty_count(game->world) == 0;
+}
+
+int game_save(Game *game) {
+    if (!game || !game->world) return 0;
+    if (game->furnace_count > FURNACE_ENTITY_LIMIT) return 0;
+    if (game->health > MAX_PLAYER_HEALTH || game->food > MAX_PLAYER_FOOD)
+        return 0;
+    for (int i = 0; i < ITEM_ENTITY_LIMIT; ++i) {
+        if (game->items[i].alive &&
+            !item_entity_record_is_valid(&game->items[i]))
+            return 0;
+    }
+    if (!flush_dirty_columns(game)) return 0;
+
+    char path[PATH_LIMIT];
+    if (!world_manifest_path(path, sizeof(path))) return 0;
+    char temp[PATH_LIMIT + 8];
+    if (snprintf(temp, sizeof(temp), "%s.tmp", path) >= (int)sizeof(temp))
+        return 0;
     FILE *file = fopen(temp, "wb");
     if (!file) return 0;
-    const char magic[8] = {'M','I','N','E','N','A','N','O'};
-    const uint32_t version = 2, width = WORLD_X, height = WORLD_Y, depth = WORLD_Z;
-    const uint32_t hash = checksum(game->blocks, sizeof(game->blocks));
-    const int ok = write_value(file, magic, sizeof(magic)) &&
-        write_value(file, &version, sizeof(version)) &&
-        write_value(file, &width, sizeof(width)) &&
-        write_value(file, &height, sizeof(height)) &&
-        write_value(file, &depth, sizeof(depth)) &&
-        write_value(file, &hash, sizeof(hash)) &&
-        write_value(file, &game->x, sizeof(game->x)) &&
-        write_value(file, &game->y, sizeof(game->y)) &&
-        write_value(file, &game->z, sizeof(game->z)) &&
-        write_value(file, &game->yaw, sizeof(game->yaw)) &&
-        write_value(file, &game->pitch, sizeof(game->pitch)) &&
-        write_value(file, &game->selected_block, sizeof(game->selected_block)) &&
-        write_value(file, game->inventory, sizeof(game->inventory)) &&
-        write_value(file, game->blocks, sizeof(game->blocks)) &&
-        write_value(file, &game->changed_blocks, sizeof(game->changed_blocks)) &&
-        fflush(file) == 0;
-    if (fclose(file) != 0) return 0;
-    if (!ok) { (void)remove(temp); return 0; }
-    if (rename(temp, path) != 0) {
-        (void)remove(path);
-        if (rename(temp, path) != 0) { (void)remove(temp); return 0; }
+    static const char mnr2_magic[8] = {'M', 'N', 'R', '2', 'W', 'O', 'R', 'L'};
+    const int write_ok =
+        write_bytes(file, mnr2_magic, sizeof(mnr2_magic)) &&
+        write_u32(file, MNR2_FORMAT_VERSION) &&
+        write_u32(file, (uint32_t)WORLD_WIDTH) &&
+        write_u32(file, (uint32_t)WORLD_HEIGHT) &&
+        write_u32(file, (uint32_t)WORLD_DEPTH) &&
+        write_u32(file, game->seed) &&
+        write_u32(file, game->state_revision) &&
+        write_bytes(file, &game->x, sizeof(game->x)) &&
+        write_bytes(file, &game->y, sizeof(game->y)) &&
+        write_bytes(file, &game->z, sizeof(game->z)) &&
+        write_bytes(file, &game->yaw, sizeof(game->yaw)) &&
+        write_bytes(file, &game->pitch, sizeof(game->pitch)) &&
+        write_bytes(file, &game->vertical_velocity,
+                    sizeof(game->vertical_velocity)) &&
+        write_bytes(file, &game->grounded, sizeof(game->grounded)) &&
+        write_bytes(file, &game->selected_block,
+                    sizeof(game->selected_block)) &&
+        write_bytes(file, game->inventory, sizeof(game->inventory)) &&
+        write_bytes(file, game->material_inventory,
+                    sizeof(game->material_inventory)) &&
+        write_bytes(file, &game->pickaxe_tier, sizeof(game->pickaxe_tier)) &&
+        write_bytes(file, &game->pickaxe_durability,
+                    sizeof(game->pickaxe_durability)) &&
+        write_u32(file, game->changed_blocks) &&
+        write_bytes(file, &game->day_phase, sizeof(game->day_phase)) &&
+        write_bytes(file, &game->health, sizeof(game->health)) &&
+        write_bytes(file, &game->food, sizeof(game->food)) &&
+        write_bytes(file, &game->item_count, sizeof(game->item_count)) &&
+        /* Fixed-size pools keep the manifest layout stable. */
+        write_bytes(file, game->items, sizeof(game->items)) &&
+        write_bytes(file, &game->furnace_count, sizeof(game->furnace_count)) &&
+        write_bytes(file, game->furnaces, sizeof(game->furnaces)) &&
+        /* Appended after the furnace block; an older MNR2 manifest simply
+           ends here and is read back as survival mode. */
+        write_bytes(file, &game->game_mode, sizeof(game->game_mode)) &&
+        /* Generator version closes the manifest. A loader that cannot
+           reproduce this terrain must refuse the world (see game_load)
+           instead of rendering shifted columns from stale records. */
+        write_u32(file, (uint32_t)MINENANO_WORLDGEN_VERSION);
+    if (write_ok) {
+        (void)sync_file(file);
+        fclose(file);
+    } else {
+        fclose(file);
+        (void)remove(temp);
+        return 0;
+    }
+    if (!durable_replace(temp, path)) {
+        (void)remove(temp);
+        return 0;
+    }
+    game->saved_changed_blocks = game->changed_blocks;
+    game->saved_state_revision = game->state_revision;
+    return 1;
+}
+
+SaveProgress game_save_progress(const Game *game) {
+    if (!game || !game->world) return SAVE_ERROR;
+    if (world_dirty_count(game->world) > 0) return SAVE_PENDING;
+    return SAVE_COMPLETE;
+}
+
+int game_load(Game *game) {
+    if (!game || !game->world) return 0;
+    char path[PATH_LIMIT];
+    if (!world_manifest_path(path, sizeof(path))) return 0;
+    FILE *file = fopen(path, "rb");
+    if (!file) return 0;
+    char magic[8];
+    uint32_t version = 0, width = 0, height = 0, depth = 0, seed = 0, hash = 0;
+    float x = 0, y = 0, z = 0, yaw = 0, pitch = 0;
+    float vertical_velocity = 0, day_phase = 0.25f;
+    uint8_t grounded = 1, selected = BLOCK_DIRT;
+    uint8_t inventory[BLOCK_COUNT];
+    uint8_t materials[ITEM_COUNT];
+    uint8_t pickaxe_tier = PICKAXE_NONE;
+    uint16_t pickaxe_durability = 0;
+    uint8_t furnace_count = 0;
+    FurnaceEntity furnaces[FURNACE_ENTITY_LIMIT];
+    uint32_t changed_blocks = 0;
+    uint8_t health = MAX_PLAYER_HEALTH, food = MAX_PLAYER_FOOD;
+    ItemEntity items[ITEM_ENTITY_LIMIT];
+    uint8_t item_count = 0;
+    memset(inventory, 0, sizeof(inventory));
+    memset(materials, 0, sizeof(materials));
+    memset(items, 0, sizeof(items));
+    /* A manifest from the 97-block catalog puts four fewer bytes in the
+       inventory block, so parsing it as a v2 record would read the wrong
+       fields. Refuse it at the header, before anything after it is read. */
+    if (!read_bytes(file, magic, sizeof(magic)) || !read_u32(file, &version) ||
+        version != MNR2_FORMAT_VERSION) {
+        fclose(file);
+        return 0;
+    }
+    const int ok =
+        read_u32(file, &width) &&
+        read_u32(file, &height) && read_u32(file, &depth) &&
+        read_u32(file, &seed) && read_u32(file, &hash) &&
+        read_bytes(file, &x, sizeof(x)) && read_bytes(file, &y, sizeof(y)) &&
+        read_bytes(file, &z, sizeof(z)) && read_bytes(file, &yaw, sizeof(yaw)) &&
+        read_bytes(file, &pitch, sizeof(pitch)) &&
+        read_bytes(file, &vertical_velocity, sizeof(vertical_velocity)) &&
+        read_bytes(file, &grounded, sizeof(grounded)) &&
+        read_bytes(file, &selected, sizeof(selected)) &&
+        read_bytes(file, inventory, sizeof(inventory)) &&
+        read_bytes(file, materials, sizeof(materials)) &&
+        read_bytes(file, &pickaxe_tier, sizeof(pickaxe_tier)) &&
+        read_bytes(file, &pickaxe_durability, sizeof(pickaxe_durability)) &&
+        read_u32(file, &changed_blocks) &&
+        read_bytes(file, &day_phase, sizeof(day_phase)) &&
+        read_bytes(file, &health, sizeof(health)) &&
+        read_bytes(file, &food, sizeof(food)) &&
+        read_bytes(file, &item_count, sizeof(item_count)) &&
+        read_bytes(file, items, sizeof(items)) &&
+        read_bytes(file, &furnace_count, sizeof(furnace_count)) &&
+        furnace_count <= FURNACE_ENTITY_LIMIT &&
+        read_bytes(file, furnaces, sizeof(furnaces)) &&
+        width == (uint32_t)WORLD_WIDTH && height == (uint32_t)WORLD_HEIGHT &&
+        depth == (uint32_t)WORLD_DEPTH &&
+        version == MNR2_FORMAT_VERSION &&
+        memcmp(magic, (const char[]){'M', 'N', 'R', '2', 'W', 'O', 'R', 'L'},
+               8) == 0 &&
+        isfinite(x) && isfinite(y) && isfinite(z) && isfinite(yaw) &&
+        isfinite(pitch) && isfinite(vertical_velocity) &&
+        isfinite(day_phase) && day_phase >= 0.0f && day_phase < 1.0f &&
+        grounded <= 1 && x >= 1.0f && x < (float)WORLD_WIDTH - 1.0f &&
+        z >= 1.0f && z < (float)WORLD_DEPTH - 1.0f && y >= 1.0f &&
+        y < (float)WORLD_HEIGHT &&
+        pickaxe_tier <= PICKAXE_DIAMOND && health <= MAX_PLAYER_HEALTH &&
+        food <= MAX_PLAYER_FOOD &&
+        furnace_count <= FURNACE_ENTITY_LIMIT;
+    /* Game mode was appended after the furnace block: an older MNR2 manifest
+       ends at the furnaces and is read back as survival mode. */
+    uint8_t game_mode = GAME_MODE_SURVIVAL;
+    if (ok) {
+        if (read_bytes(file, &game_mode, sizeof(game_mode))) {
+            if (game_mode >= GAME_MODE_COUNT) game_mode = GAME_MODE_SURVIVAL;
+        } else {
+            game_mode = GAME_MODE_SURVIVAL;
+        }
+        /* A manifest that names a generator this build cannot reproduce is
+           refused outright: its region records belong to foreign terrain.
+           Older manifests end at game_mode and stay loadable. */
+        uint32_t gen_version = MINENANO_WORLDGEN_VERSION;
+        if (read_u32(file, &gen_version) &&
+            gen_version != MINENANO_WORLDGEN_VERSION) {
+            fclose(file);
+            return 0;
+        }
+        for (uint8_t i = 0; i < furnace_count; ++i) {
+            const FurnaceEntity *f = &furnaces[i];
+            if (f->x < 0 || f->x >= WORLD_WIDTH || f->y < 0 ||
+                f->y >= WORLD_HEIGHT || f->z < 0 || f->z >= WORLD_DEPTH) {
+                fclose(file);
+                return 0;
+            }
+        }
+        for (uint8_t i = 0; i < item_count; ++i) {
+            if (!items[i].alive || !item_entity_record_is_valid(&items[i])) {
+                fclose(file);
+                return 0;
+            }
+        }
+    }
+    fclose(file);
+    if (!ok) return 0;
+
+    /* Region records are keyed by this seed from here on: columns stamped
+       by a previous world read back as missing and regenerate. */
+    game_note_region_key(seed, MINENANO_WORLDGEN_VERSION);
+    game->seed = seed;
+    game->x = x; game->y = y; game->z = z;
+    game->yaw = yaw; game->pitch = pitch;
+    game->vertical_velocity = vertical_velocity;
+    game->day_phase = day_phase;
+    game->grounded = grounded;
+    game->selected_block = selected;
+    memcpy(game->inventory, inventory, sizeof(game->inventory));
+    memcpy(game->material_inventory, materials,
+           sizeof(game->material_inventory));
+    game->pickaxe_tier = pickaxe_tier;
+    game->pickaxe_durability = pickaxe_durability;
+    game->changed_blocks = changed_blocks;
+    game->saved_changed_blocks = changed_blocks;
+    game->health = health;
+    game->food = food;
+    memcpy(game->furnaces, furnaces, sizeof(furnaces));
+    game->furnace_count = furnace_count;
+    memset(game->items, 0, sizeof(game->items));
+    memcpy(game->items, items, sizeof(items));
+    game->item_count = 0;
+    for (int i = 0; i < ITEM_ENTITY_LIMIT; ++i)
+        if (game->items[i].alive) game->item_count = (uint8_t)(i + 1);
+
+    /* Re-key the streaming window to the loaded seed and request the spawn
+       neighborhood; the caller pumps game_world_stream_step until the
+       window is ready before gameplay resumes. */
+    world_set_seed(game->world, seed);
+    world_request_window(game->world, (int)x >> 4, (int)z >> 4);
+    game->mining_progress = 0.0f;
+    game->mining_x = game->mining_y = game->mining_z = -1;
+    game->mining_block = BLOCK_AIR;
+    game->paused = 0;
+    game->inventory_open = 0;
+    game->furnace_open = 0;
+    game->crafting_open = 0;
+    game->exit_requested = 0;
+    game->menu_confirm = 0;
+    game->autosave_timer = 90.0f; /* AUTOSAVE_SECONDS lives in game.c. */
+    game->game_mode = game_mode;
+    /* Freeze physics until the requested window is resident; game_load_progress
+       clears this once the stream finishes. */
+    game->world_ready = 0;
+    /* Pose recovery needs the window resident: defer ALL of it to
+       game_load_progress. world_set_seed above discarded every resident
+       column, so recovering here would read bedrock everywhere, declare the
+       embedded pose unsafe, and teleport the player to the world-centre
+       fallback — losing the saved position on every load. With physics frozen
+       there is also no fall to prevent in the meantime. */
+    game->needs_pose_recovery = 1;
+    /* Re-key the distant LOD to the loaded seed. The world cache was re-keyed
+       above; leaving the LOD cache on the previous seed would keep rendering
+       the old world's horizon around the newly loaded terrain. */
+    if (game->lod) lod_set_seed(game->lod, seed);
+    return 1;
+}
+const char *game_save_dir(void) {
+    (void)resolve_save_dir();
+    return save_dir;
+}
+
+/* ------------------------------------------------------------------------- */
+/* Region storage hooks for the world layer                                  */
+/* ------------------------------------------------------------------------- */
+
+/* One open region store at a time; world.c only ever touches a 5x5 window,
+   so reopen-on-region-change during a stream step stays cheap. */
+static RegionStore *g_store = NULL;
+static int g_store_rx = -1, g_store_rz = -1;
+/* World key the resident world belongs to. Records stamped with another key
+   are another world's terrain and must regenerate, never render. */
+static uint32_t g_region_seed = 0;
+static uint32_t g_region_version = MINENANO_WORLDGEN_VERSION;
+
+void game_note_region_key(uint32_t seed, uint32_t version) {
+    g_region_seed = seed;
+    g_region_version = version;
+}
+
+static RegionStatus store_for(int rx, int rz, RegionStore **out) {
+    if (g_store && g_store_rx == rx && g_store_rz == rz) {
+        *out = g_store;
+        region_store_set_identity(g_store, g_region_seed, g_region_version);
+        return REGION_OK;
+    }
+    if (g_store) region_store_close(g_store);
+    g_store = NULL;
+    g_store_rx = -1;
+    g_store_rz = -1;
+    const RegionStatus status = region_store_open(game_save_dir(), rx, rz, out);
+    if (status == REGION_OK) {
+        g_store = *out;
+        g_store_rx = rx;
+        g_store_rz = rz;
+        region_store_set_identity(g_store, g_region_seed, g_region_version);
+    }
+    return status;
+}
+
+static void close_store(void) {
+    if (g_store) {
+        region_store_close(g_store);
+        g_store = NULL;
+        g_store_rx = -1;
+        g_store_rz = -1;
+    }
+}
+
+/* 0 ok / 2 missing (generate) / 1 error, per the world.h contract. */
+static int storage_read(void *ctx, int rx, int rz, int lx, int lz, int sy,
+                        uint8_t *blocks, uint8_t *meta) {
+    (void)ctx;
+    RegionStore *store = NULL;
+    const RegionStatus open_status = store_for(rx, rz, &store);
+    if (open_status == REGION_IO_ERROR || open_status == REGION_CORRUPT)
+        return 1;
+    if (open_status != REGION_OK) return 1;
+    const RegionStatus status =
+        region_store_read_section(store, lx, lz, sy, blocks, meta);
+    if (status == REGION_OK) return 0;
+    if (status == REGION_MISSING) return 2;
+    return 1;
+}
+
+static int storage_write(void *ctx, int rx, int rz, int lx, int lz, int sy,
+                         const uint8_t *blocks, const uint8_t *meta) {
+    (void)ctx;
+    RegionStore *store = NULL;
+    if (store_for(rx, rz, &store) != REGION_OK) return 1;
+    RegionStatus status = REGION_OK;
+    if (sy == 0) status = region_store_begin_write_column(store, lx, lz);
+    if (status == REGION_OK)
+        status = region_store_write_section(store, sy, blocks, meta);
+    if (status == REGION_OK && sy == REGION_SECTIONS_PER_COLUMN - 1) {
+        if (region_store_write_furnaces(store, NULL, 0) != REGION_OK)
+            status = REGION_IO_ERROR;
+        else if (region_store_commit_write_column(store) != REGION_OK)
+            status = REGION_IO_ERROR;
+    }
+    return status == REGION_OK ? 0 : 1;
+}
+
+int game_attach_storage(Game *game) {
+    if (!game || !game->world) return 0;
+    world_attach_storage(game->world, storage_read, storage_write, NULL);
+    return 1;
+}
+
+void game_close_storage(void) { close_store(); }
+
+int game_save_settings(const Game *game) {
+    char world_path[PATH_LIMIT], settings_path[PATH_LIMIT];
+    if (!resolve_paths(world_path, sizeof(world_path), settings_path,
+                       sizeof(settings_path))) return 0;
+    char temp[PATH_LIMIT + 8];
+    const int temp_length = snprintf(temp, sizeof(temp), "%s.tmp", settings_path);
+    if (temp_length < 0 || (size_t)temp_length >= sizeof(temp)) return 0;
+    const uint8_t payload[7] = {
+        game->settings.invert_pitch, game->settings.invert_x,
+        game->settings.sensitivity, game->settings.render_size,
+        game->settings.fps_limit, game->settings.render_dist,
+        game->settings.lighting ? 1 : 0};
+    FILE *file = fopen(temp, "wb");
+    if (!file) return 0;
+    const char magic[8] = {'M','N','C','F','G','S','E','T'};
+    const uint32_t hash = checksum(payload, sizeof(payload));
+    const int ok = write_bytes(file, magic, sizeof(magic)) &&
+        write_u32(file, 3) && write_bytes(file, payload, sizeof(payload)) &&
+        write_u32(file, hash) && sync_file(file);
+    if (fclose(file) != 0 || !ok) {
+        (void)remove(temp);
+        return 0;
+    }
+    if (!durable_replace(temp, settings_path)) {
+        (void)remove(temp);
+        return 0;
     }
     return 1;
 }
 
-int game_load(Game *game) {
-    char path[512], temp[520];
-    if (!save_paths(path, sizeof(path), temp, sizeof(temp))) return 0;
-    FILE *file = fopen(path, "rb");
-    if (!file) return 0;
-    char magic[8];
-    uint32_t version, width, height, depth, hash;
-    float x, y, z, yaw, pitch;
-    uint8_t selected;
-    uint8_t inventory[BLOCK_COUNT];
-    uint32_t changed_blocks;
-    uint8_t *blocks = (uint8_t *)malloc(sizeof(game->blocks));
-    if (!blocks) { fclose(file); return 0; }
-    const int ok = fread(magic, 1, sizeof(magic), file) == sizeof(magic) &&
-        fread(&version, sizeof(version), 1, file) == 1 &&
-        fread(&width, sizeof(width), 1, file) == 1 &&
-        fread(&height, sizeof(height), 1, file) == 1 &&
-        fread(&depth, sizeof(depth), 1, file) == 1 &&
-        fread(&hash, sizeof(hash), 1, file) == 1 &&
-        fread(&x, sizeof(x), 1, file) == 1 && fread(&y, sizeof(y), 1, file) == 1 &&
-        fread(&z, sizeof(z), 1, file) == 1 && fread(&yaw, sizeof(yaw), 1, file) == 1 &&
-        fread(&pitch, sizeof(pitch), 1, file) == 1 &&
-        fread(&selected, sizeof(selected), 1, file) == 1 &&
-        fread(inventory, 1, sizeof(inventory), file) == sizeof(inventory) &&
-        fread(blocks, 1, sizeof(game->blocks), file) == sizeof(game->blocks) &&
-        fread(&changed_blocks, sizeof(changed_blocks), 1, file) == 1;
-    fclose(file);
-    const char expected[8] = {'M','I','N','E','N','A','N','O'};
-    if (!ok || memcmp(magic, expected, sizeof(magic)) != 0 || version != 2 ||
-        width != WORLD_X || height != WORLD_Y || depth != WORLD_Z ||
-        checksum(blocks, sizeof(game->blocks)) != hash ||
-        !isfinite(x) || !isfinite(y) || !isfinite(z) || !isfinite(yaw) ||
-        !isfinite(pitch) || x < 1.0f || x >= WORLD_X - 1.0f ||
-        z < 1.0f || z >= WORLD_Z - 1.0f || y < 1.0f || y >= WORLD_Y ||
-        selected == BLOCK_AIR || selected >= BLOCK_BEDROCK) {
-        free(blocks);
+int game_load_settings(Game *game) {
+    if (!game) return 0;
+    /* Defaults first: lighting ships on, the device can turn it off from
+       either settings menu. A missing or unreadable settings file therefore
+       leaves the game fully lit rather than dark by accident. */
+    game->settings.lighting = 1;
+    game->settings.render_dist = RENDER_DIST_NORMAL;
+    char world_path[PATH_LIMIT], settings_path[PATH_LIMIT];
+    if (!resolve_paths(world_path, sizeof(world_path), settings_path,
+                       sizeof(settings_path))) {
+        game_apply_lighting(game);
         return 0;
     }
-    for (size_t i = 0; i < sizeof(game->blocks); ++i) {
-        if (blocks[i] >= BLOCK_COUNT) { free(blocks); return 0; }
+    FILE *file = fopen(settings_path, "rb");
+    if (!file) {
+        game_apply_lighting(game);
+        return 0;
     }
-    for (size_t i = 0; i < sizeof(inventory); ++i) {
-        if (inventory[i] > 99) { free(blocks); return 0; }
+    char magic[8];
+    uint32_t version = 0, hash = 0;
+    uint8_t payload[7];
+    memset(payload, 0, sizeof(payload));
+    if (!read_bytes(file, magic, sizeof(magic)) ||
+        !read_u32(file, &version)) {
+        fclose(file);
+        game_apply_lighting(game);
+        return 0;
     }
-    memcpy(game->blocks, blocks, sizeof(game->blocks));
-    memcpy(game->inventory, inventory, sizeof(game->inventory));
-    free(blocks);
-    game->x = x; game->y = y; game->z = z;
-    game->yaw = yaw; game->pitch = pitch;
-    game->selected_block = selected;
-    game->changed_blocks = changed_blocks;
+    /* v1 = 5-byte payload (no render distance), v2 adds render_dist, v3 adds
+       the lighting toggle. Missing tail fields keep their defaults. */
+    const size_t payload_size = version == 1 ? 5u
+                                : version == 2 ? 6u
+                                : version == 3 ? sizeof(payload) : 0u;
+    const int ok = payload_size != 0 &&
+        read_bytes(file, payload, payload_size) &&
+        read_u32(file, &hash);
+    fclose(file);
+    const char expected[8] = {'M','N','C','F','G','S','E','T'};
+    if (!ok || memcmp(magic, expected, sizeof(magic)) != 0 ||
+        checksum(payload, payload_size) != hash) {
+        game_apply_lighting(game);
+        return 0;
+    }
+    game->settings.invert_pitch = payload[0] ? 1 : 0;
+    game->settings.invert_x = payload[1] ? 1 : 0;
+    game->settings.sensitivity = payload[2] < SENS_COUNT ? payload[2] : SENS_NORMAL;
+    game->settings.render_size =
+        payload[3] < RENDER_SIZE_COUNT ? payload[3] : RENDER_AUTO;
+    game->settings.fps_limit = payload[4] < FPS_LIMIT_COUNT ? payload[4] : FPS_30;
+    if (payload_size >= 6)
+        game->settings.render_dist =
+            payload[5] < RENDER_DIST_COUNT ? payload[5] : RENDER_DIST_NORMAL;
+    if (payload_size >= 7) game->settings.lighting = payload[6] ? 1 : 0;
+    game_apply_lighting(game);
     return 1;
 }

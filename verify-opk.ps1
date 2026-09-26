@@ -10,8 +10,11 @@ else { throw 'unsquashfs not found; install the MSYS2 squashfs-tools package.' }
 $verifyDir = Join-Path $root 'build\verify-opk'
 if (Test-Path $verifyDir) { Remove-Item -LiteralPath $verifyDir -Recurse -Force }
 New-Item -ItemType Directory -Force -Path $verifyDir | Out-Null
-& $unsquashfsPath -s $opk
+$superblock = (& $unsquashfsPath -s $opk | Out-String)
 if ($LASTEXITCODE -ne 0) { throw 'SquashFS superblock validation failed.' }
+if ($superblock -notmatch '(?m)^Compression gzip\s*$') {
+    throw 'OPK must use gzip-compressed SquashFS.'
+}
 $listing = & $unsquashfsPath -ll $opk
 if ($LASTEXITCODE -ne 0) { throw 'SquashFS file-list validation failed.' }
 $binaryMode = $listing | Where-Object { $_ -match 'minenano$' }
@@ -25,9 +28,10 @@ foreach ($name in @('minenano', 'minenano.png', 'minenano.funkey-s.desktop',
     if (-not (Test-Path (Join-Path $verifyDir $name))) { throw "OPK is missing $name" }
 }
 $atlasBytes = [System.IO.File]::ReadAllBytes((Join-Path $verifyDir 'minenano-atlas.ppm'))
-$atlasHeader = [System.Text.Encoding]::ASCII.GetString($atlasBytes, 0, [Math]::Min(13, $atlasBytes.Length))
-if ($atlasBytes.Length -ne 6157 -or $atlasHeader -ne "P6`n64 32`n255`n") {
-    throw 'OPK atlas must be a 64x32 binary PPM with 16x16 tiles.'
+$atlasHeader = [System.Text.Encoding]::ASCII.GetString($atlasBytes, 0, [Math]::Min(69, $atlasBytes.Length))
+if ($atlasBytes.Length -ne (69 + 128 * 256 * 4) -or
+    $atlasHeader -ne "P7`nWIDTH 128`nHEIGHT 256`nDEPTH 4`nMAXVAL 255`nTUPLTYPE RGB_ALPHA`nENDHDR`n") {
+    throw 'OPK atlas must be a 128x256 PAM P7 RGBA image with 16x16 tiles.'
 }
 $elf = [System.IO.File]::ReadAllBytes((Join-Path $verifyDir 'minenano'))
 if ($elf.Length -lt 20 -or $elf[0] -ne 0x7f -or $elf[1] -ne 0x45 -or

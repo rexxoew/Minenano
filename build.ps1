@@ -9,12 +9,26 @@ $sources = @(
     (Join-Path $root 'src\main.c'),
     (Join-Path $root 'src\game\game.c'),
     (Join-Path $root 'src\game\save.c'),
+    (Join-Path $root 'src\game\world.c'),
+    (Join-Path $root 'src\game\region_store.c'),
+    (Join-Path $root 'src\game\worldgen.c'),
+    (Join-Path $root 'src\game\lod.c'),
+    (Join-Path $root 'src\game\calib.c'),
+    (Join-Path $root 'src\platform\rg_nano\input_map.c'),
+    (Join-Path $root 'src\platform\rg_nano\input_events.c'),
     (Join-Path $root 'src\platform\rg_nano\fbdev.c'),
+    (Join-Path $root 'src\renderer\sky.c'),
     (Join-Path $root 'src\renderer\voxel_renderer.c')
 )
-& $zig.Source cc -target arm-linux-musleabihf -mcpu=cortex_a7 -O2 -DNDEBUG -Wall -Wextra `
+# -fno-math-errno keeps libm calls out of the raycaster hot path and lets the
+# compiler contract multiplies/adds into VFPv4 instructions. The renderer is
+# built at its native 240x240 default; RENDER_SIZE in the pause menu (or
+# RENDER SIZE: AUTO) adapts at runtime instead of at compile time.
+& $zig.Source cc -target arm-linux-musleabihf -mcpu=cortex_a7 -O2 -DNDEBUG `
+    -fno-math-errno -ffp-contract=fast -Wall -Wextra `
     -static '-Wl,--strip-all' -I (Join-Path $root 'include') `
     -I (Join-Path $root 'src\renderer') -I (Join-Path $root 'src\game') `
+    -I (Join-Path $root 'src\platform\rg_nano') `
     @sources -lm -o $output
 if ($LASTEXITCODE -ne 0) { throw "ARM build failed (exit $LASTEXITCODE)." }
 Write-Host "Built ARMv7 static executable: $output"

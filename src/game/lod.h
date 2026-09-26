@@ -1,0 +1,149 @@
+#ifndef MINENANO_LOD_H
+#define MINENANO_LOD_H
+
+#include <stddef.h>
+#include <stdint.h>
+
+/* LOD1 — the coarsest representation that still keeps 3D shape. One cell
+   covers 2x2x2 blocks.
+ *
+ * The defining rule: cells are generated from the world seed and global
+ * coordinates ALONE, never by downsampling a resident detailed chunk. The
+ * detailed 5x5 window is exactly the thing that cannot grow (about 1.6 MiB for
+ * 80x80 blocks), so an LOD derived from it would add nothing and could never
+ * extend the horizon. Keeping the generator independent is what lets the
+ * distant view reach past the window at a fraction of the memory. */
+
+#define LOD1_CELL 2                     /* blocks per cell, per axis */
+#define LOD1_CHUNK_CELLS_X 16           /* 32 blocks horizontally */
+#define LOD1_CHUNK_CELLS_Z 16
+#define LOD1_CHUNK_CELLS_Y 64           /* the full 128-block column */
+#define LOD1_CHUNK_BLOCKS (LOD1_CHUNK_CELLS_X * LOD1_CELL)  /* 32 */
+#define LOD1_CHUNK_CELLS (LOD1_CHUNK_CELLS_X * LOD1_CHUNK_CELLS_Y * \
+                          LOD1_CHUNK_CELLS_Z)                /* 16384 */
+#define LOD1_CHUNK_BYTES LOD1_CHUNK_CELLS                    /* 1 byte/cell */
+
+/* Occupancy granularity, in cells. A LOD1 chunk is 16x64x16 cells, so it holds
+   exactly 4 stacked 16^3-cell sections. A section whose every cell is air can
+   never stop a ray, so the distant DDA may jump straight to its exit — the
+   same rule the detailed walk already applies to 16^3 block sections, one
+   level up. Chunks are generated once and never edited in place (a LOD1 cell
+   is a pure function of the seed), so the flag can never go stale the way a
+   resident block section can; it is still derived conservatively, only ever
+   set when the whole section is air. */
+#define LOD1_SECTION_CELLS 16
+#define LOD1_SECTIONS_Y (LOD1_CHUNK_CELLS_Y / LOD1_SECTION_CELLS)   /* 4 */
+
+/* "Not generated yet". Must render as haze — never as air, or the horizon
+   would open a hole wherever the cache has not caught up. */
+#define LOD1_UNKNOWN 255u
+
+/* Cache side in LOD chunks. 7x7 covers 224x224 blocks, comfortably past the
+   FAR preset's 96-block fog while staying well inside the RAM budget. */
+#define LOD1_CACHE_SIDE 7
+#define LOD1_CACHE_CHUNKS (LOD1_CACHE_SIDE * LOD1_CACHE_SIDE)
+
+/* Bounded work per distant ray, in 2-block cells. A DDA step crosses one cell
+   face, so a ray that cuts straight through the 112-cell cache box can need up
+   to 3*112 = 336 steps; 384 therefore lets every ray that stays inside the
+   cache finish naturally (hit or UNKNOWN cell) while still capping the walk
+   for rays that, for whatever reason, find neither. They end in haze rather
+   than in an unbounded traversal. */
+#define LOD1_MAX_STEPS 384
+
+typedef struct Lod Lod;
+
+typedef struct {
+    uint32_t seed;
+    uint32_t generator_version;
+} LodConfig;
+
+int lod_create(const LodConfig *config, Lod **out);
+void lod_destroy(Lod *lod);
+/* Re-keys generation and drops every resident cell (a new seed means new
+   terrain). The caller re-requests the window afterwards. */
+void lod_set_seed(Lod *lod, uint32_t seed);
+
+/* Centres the LOD cache window on a world position and queues the missing
+   chunks nearest-first. */
+void lod_request_window(Lod *lod, int center_block_x, int center_block_z);
+
+/* One bounded unit of work: generates at most one LOD1 chunk. Never sleeps,
+   never blocks on I/O. Returns 1 when it did work, 0 when idle. */
+int lod_stream_step(Lod *lod);
+
+/* Aggregated block id of a 2x2x2 cell, or LOD1_UNKNOWN when the containing
+   chunk is not resident yet. */
+uint8_t lod1_cell(const Lod *lod, int cell_x, int cell_y, int cell_z);
+
+/* Cell value plus the occupancy of its 16^3-cell section, resolved with a
+   single chunk lookup. `*section_empty` is 1 only when the section is resident
+   and entirely air, and in that case the returned value is BLOCK_AIR by
+   construction — so the DDA can treat the cell as air and jump to the section
+   exit without a second lookup. Asking the two questions separately cost a
+   second full chunk resolution on every distant step, which is most of the
+   cost of the skip. Returns LOD1_UNKNOWN when the chunk is not resident. */
+uint8_t lod1_probe(const Lod *lod, int cell_x, int cell_y, int cell_z,
+                   int *section_empty);
+
+/* Resolves the LOD1 chunk containing cell coordinates (chunk indices, in
+ * LOD1_CHUNK_CELLS units) once, so a caller walking many cells in the same
+ * chunk can load cell values DIRECTLY from the returned array instead of
+ * paying a function call per cell. Returns NULL when the chunk is outside
+ * the cache window or not resident yet; *sections_out then receives NULL
+ * and the caller must treat the cell as LOD1_UNKNOWN (haze, never air).
+ *
+ * The pointers stay valid until the next lod_set_seed / lod_request_window /
+ * lod_stream_step - in the renderer that is exactly "until the frame ends",
+ * so a ray can hold them for its whole walk. Cell values are read through
+ * the pointer fresh on every load, so edits and regeneration are always
+ * seen; only the chunk RESOLUTION is amortised.
+ *
+ * Status: NOT enabled in shipping. The interleaved A/B in
+ * tests/lod_probe_ab.c measured no frame-time gain (median +0.03 ms), so the
+ * renderer keeps the plain lod1_probe path by default; the switch
+ * (voxel_renderer_set_lod1_probe_cache) exists to re-run the experiment. */
+const uint8_t *lod1_chunk_view(const Lod *lod, int chunk_x, int chunk_z,
+                               const uint8_t **sections_out);
+
+/* Pure, deterministic derivation for one cell, keyed by the block coordinate
+   of the cell's low corner. No cache, no disk, no chunk lookup — this is the
+   function that makes the distant view independent of the detailed window. */
+uint8_t lod1_derive_cell(uint32_t seed, uint32_t version, int block_x,
+                         int block_y, int block_z);
+
+/* Accounting for the memory budget. */
+size_t lod_bytes(const Lod *lod);
+int lod_ready_chunks(const Lod *lod);
+int lod_pending_chunks(const Lod *lod);
+
+/* ------------------------------------------------------------------------- */
+/* Player edits                                                              */
+/* ------------------------------------------------------------------------- */
+
+/* LOD1 cells are derived from the seed, so an edit inside the detailed window
+   would otherwise leave the distant representation stale — most visibly for
+   the cell that straddles the window edge, which the raycast enters the moment
+   it hands off. The edit overlay recomputes those cells from the *actual*
+   blocks and re-applies them after a chunk is regenerated or the window
+   shifts, so a correction cannot be silently reverted.
+
+   The table is a fixed ring: the limit is generous against any plausible
+   session, and when it wraps the oldest correction is dropped rather than the
+   newest being refused. */
+#define LOD1_EDIT_LIMIT 256
+
+/* One world block, for recomputing a cell from live data. The caller answers
+   from the resident world where it can and from the generator oracle where it
+   cannot — an edit is only possible within reach, which is inside the window,
+   so a cell outside it was never edited. */
+typedef uint8_t (*Lod1BlockFn)(void *context, int x, int y, int z);
+
+/* Recomputes the cell containing (block_x, block_y, block_z) and records it.
+   Returns 1 when the cell was updated. */
+int lod1_apply_edit(Lod *lod, Lod1BlockFn read, void *context, int block_x,
+                    int block_y, int block_z);
+/* How many cells the overlay currently corrects; for tests and the report. */
+int lod1_edit_count(const Lod *lod);
+
+#endif

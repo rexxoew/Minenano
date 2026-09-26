@@ -20,8 +20,34 @@ if (-not $mksquashfs -and (Test-Path 'C:\msys64\usr\bin\mksquashfs.exe')) {
     $mksquashfsPath = 'C:\msys64\usr\bin\mksquashfs.exe'
 } elseif ($mksquashfs) { $mksquashfsPath = $mksquashfs.Source }
 else { throw 'mksquashfs not found. On MSYS2 run: pacman -S --needed squashfs-tools' }
+$unsquashfs = Get-Command unsquashfs -ErrorAction SilentlyContinue
+if (-not $unsquashfs -and (Test-Path 'C:\msys64\usr\bin\unsquashfs.exe')) {
+    $unsquashfsPath = 'C:\msys64\usr\bin\unsquashfs.exe'
+} elseif ($unsquashfs) { $unsquashfsPath = $unsquashfs.Source }
+else { throw 'unsquashfs not found; install the MSYS2 squashfs-tools package.' }
 $opk = Join-Path $dist 'minenano.opk'
-if (Test-Path $opk) { Remove-Item -LiteralPath $opk -Force }
-& $mksquashfsPath $stage $opk -noappend -no-exports -no-xattrs -all-root -comp gzip -b 131072 -no-progress -quiet -p 'minenano m 0755 0 0'
+$tmpOpk = Join-Path $dist 'minenano.opk.tmp'
+if (Test-Path $tmpOpk) { Remove-Item -LiteralPath $tmpOpk -Force }
+& $mksquashfsPath $stage $tmpOpk -noappend -no-exports -no-xattrs -all-root -comp gzip -b 131072 -no-progress -p 'minenano m 0755 0 0'
 if ($LASTEXITCODE -ne 0) { throw "OPK packing failed (exit $LASTEXITCODE)." }
+$superblock = (& $unsquashfsPath -s $tmpOpk | Out-String)
+if ($LASTEXITCODE -ne 0 -or $superblock -notmatch '(?m)^Compression gzip\s*$') {
+    throw 'Temporary OPK is not a gzip-compressed SquashFS image.'
+}
+if (-not ('MinenanoAtomicMove' -as [type])) {
+    Add-Type -TypeDefinition @'
+using System.Runtime.InteropServices;
+public static class MinenanoAtomicMove {
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    public static extern bool MoveFileEx(string existingFileName,
+        string newFileName, uint flags);
+}
+'@
+}
+if (-not [MinenanoAtomicMove]::MoveFileEx($tmpOpk, $opk, 0x9)) {
+    $errorCode = [Runtime.InteropServices.Marshal]::GetLastWin32Error()
+    throw "Atomic OPK replacement failed (Win32 error $errorCode)."
+}
+$hash = Get-FileHash -LiteralPath $opk -Algorithm SHA256
+"$($hash.Hash.ToLower())  minenano.opk" | Set-Content -Encoding ascii (Join-Path $dist 'SHA256SUMS.txt')
 Write-Host "Packed OPK: $opk"

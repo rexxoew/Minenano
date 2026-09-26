@@ -1,5 +1,9 @@
 /build/
 /toolchain/
+# Device calibration output, copied off the handheld. It describes one unit, not
+# the project, so it is data rather than source; docs/NANO_PERFORMANCE_PROFILE.md
+# says where it comes from.
+nano_profile.txt
 /third_party/research/
 .minenano-save
 .minenano-save.tmp

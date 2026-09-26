@@ -3,7 +3,10 @@
 
 #include <stdint.h>
 
-typedef struct {
+/* Tagged so headers that only need a pointer to it (src/game/calib.h) can
+   forward-declare it instead of pulling this header, and the include path that
+   brings it in, into every build line. */
+typedef struct Fbdev {
     int fd;
     int width;
     int height;

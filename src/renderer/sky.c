@@ -1,0 +1,307 @@
+#include "sky.h"
+
+#include "game.h"
+
+#include <math.h>
+#include <stddef.h>
+
+#define SKY_PI 3.14159265358979323846f
+/* Above the tallest terrain (peaks reach 121, trees ~127) so clouds never
+   slice through mountains. The legacy 48-block alias put them at y=66, which
+   is inside the new world's hills. */
+#define CLOUD_ALTITUDE ((float)WORLD_HEIGHT + 8.0f)
+#define CLOUD_CELL_SIZE 4.0f
+#define CLOUD_TILE_CELLS 64
+#define CLOUD_PATCH_CELLS 8
+#define CLOUD_TILE_BLOCKS (CLOUD_TILE_CELLS * CLOUD_CELL_SIZE)
+#define CLOUD_MAX_DISTANCE 220.0f
+
+static uint8_t cloud_field[CLOUD_TILE_CELLS * CLOUD_TILE_CELLS];
+static uint32_t cloud_field_seed;
+static int cloud_field_ready;
+
+static uint32_t lerp_rgb(uint32_t from, uint32_t to, float weight) {
+    if (weight < 0.0f) weight = 0.0f;
+    if (weight > 1.0f) weight = 1.0f;
+    const float back = 1.0f - weight;
+    const unsigned r = (unsigned)(((from >> 16) & 0xffu) * back +
+                                  ((to >> 16) & 0xffu) * weight);
+    const unsigned g = (unsigned)(((from >> 8) & 0xffu) * back +
+                                  ((to >> 8) & 0xffu) * weight);
+    const unsigned b = (unsigned)((from & 0xffu) * back +
+                                  (to & 0xffu) * weight);
+    return (r << 16) | (g << 8) | b;
+}
+
+static float smoothstep(float low, float high, float value) {
+    float t = (value - low) / (high - low);
+    if (t < 0.0f) t = 0.0f;
+    if (t > 1.0f) t = 1.0f;
+    return t * t * (3.0f - 2.0f * t);
+}
+
+static uint32_t hash32(uint32_t value) {
+    value ^= value >> 16;
+    value *= 0x7feb352du;
+    value ^= value >> 15;
+    value *= 0x846ca68bu;
+    value ^= value >> 16;
+    return value;
+}
+
+static uint32_t hash_cloud_patch(uint32_t seed, int x, int z) {
+    uint32_t value = seed ^ ((uint32_t)x * 0x9e3779b9u) ^
+                     ((uint32_t)z * 0x85ebca6bu);
+    return hash32(value);
+}
+
+static void prepare_celestial_basis(const float direction[3], float right[3],
+                                    float up[3]) {
+    /* Celestial bodies rotate in the vertical X-Y plane (around Z axis).
+       The orthonormal basis is continuous and non-degenerate everywhere. */
+    right[0] = 0.0f;
+    right[1] = 0.0f;
+    right[2] = 1.0f;
+
+    /* up = cross(right, direction) */
+    up[0] = -direction[1];
+    up[1] =  direction[0];
+    up[2] =  0.0f;
+}
+
+static int wrap_cell(int value) {
+    value %= CLOUD_TILE_CELLS;
+    return value < 0 ? value + CLOUD_TILE_CELLS : value;
+}
+
+void voxel_sky_prepare(float day_phase, VoxelSkyFrame *frame) {
+    if (!frame) return;
+    if (!isfinite(day_phase)) day_phase = 0.25f;
+    day_phase -= floorf(day_phase);
+    frame->day_phase = day_phase;
+
+    /* Sunrise is phase 0.25, noon 0.5, sunset 0.75 and midnight 0.0.
+       In Minecraft Beta 1.7.3, the sun rises from the eastern horizon (+X),
+       climbs overhead to zenith at noon (+Y), and sets in the west (-X). */
+    const float angle = (day_phase - 0.25f) * (2.0f * SKY_PI);
+    frame->sun_direction[0] = cosf(angle);
+    frame->sun_direction[1] = sinf(angle);
+    frame->sun_direction[2] = 0.0f;
+    for (int axis = 0; axis < 3; ++axis)
+        frame->moon_direction[axis] = -frame->sun_direction[axis];
+    prepare_celestial_basis(frame->sun_direction, frame->sun_right,
+                            frame->sun_up);
+    prepare_celestial_basis(frame->moon_direction, frame->moon_right,
+                            frame->moon_up);
+
+    const float sun_height = frame->sun_direction[1];
+    frame->daylight = smoothstep(-0.14f, 0.18f, sun_height);
+    frame->night = 1.0f - smoothstep(-0.18f, 0.12f, sun_height);
+    frame->cloud_opacity = 0.32f + 0.58f * frame->daylight;
+    frame->star_visibility = smoothstep(0.52f, 0.90f, frame->night);
+    const float twilight = 1.0f - smoothstep(0.035f, 0.62f,
+                                             fabsf(sun_height));
+
+    const uint32_t night_zenith = 0x111b36u;
+    const uint32_t day_zenith = 0x4a83c4u;
+    const uint32_t twilight_zenith = 0x71578bu;
+    const uint32_t night_horizon = 0x304363u;
+    const uint32_t day_horizon = 0x9bc9e1u;
+    const uint32_t twilight_horizon = 0xf0a05bu;
+    const uint32_t night_ground = 0x18271fu;
+    const uint32_t day_ground = 0x304d32u;
+
+    frame->sky_zenith = lerp_rgb(night_zenith, day_zenith, frame->daylight);
+    frame->sky_zenith = lerp_rgb(frame->sky_zenith, twilight_zenith,
+                                 twilight * 0.48f);
+    frame->sky_horizon = lerp_rgb(night_horizon, day_horizon, frame->daylight);
+    frame->sky_horizon = lerp_rgb(frame->sky_horizon, twilight_horizon,
+                                  twilight * 0.82f);
+    frame->ground_horizon = lerp_rgb(night_ground, day_ground, frame->daylight);
+    frame->fog_color = frame->sky_horizon;
+
+    /* Prepare directional lighting for all six face normals once per frame. */
+    const float ambient = 0.42f + 0.40f * frame->daylight;
+    for (int axis = 0; axis < 3; ++axis) {
+        for (int step = -1; step <= 1; ++step) {
+            const float normal_component = (float)-step;
+            const float direct = fmaxf(0.0f,
+                frame->sun_direction[axis] * normal_component);
+            frame->face_light[axis][step + 1] =
+                ambient + direct * 0.34f * frame->daylight;
+        }
+    }
+}
+
+static int cloud_pixel(uint32_t seed, int cell_x, int cell_z,
+                       int *lower_layer) {
+    const int tile_x = wrap_cell(cell_x);
+    const int tile_z = wrap_cell(cell_z);
+    const int patch_x = tile_x / CLOUD_PATCH_CELLS;
+    const int patch_z = tile_z / CLOUD_PATCH_CELLS;
+    const int local_x = tile_x % CLOUD_PATCH_CELLS;
+    const int local_z = tile_z % CLOUD_PATCH_CELLS;
+    const uint32_t hash = hash_cloud_patch(seed, patch_x, patch_z);
+    if ((hash & 7u) < 4u) return 0;
+
+    static const uint8_t shapes[8][8] = {
+        {0x00, 0x18, 0x3c, 0x7e, 0xff, 0xff, 0x7e, 0x00},
+        {0x18, 0x3c, 0x7e, 0xff, 0xff, 0x7c, 0x38, 0x00},
+        {0x00, 0x18, 0x3c, 0x7e, 0x7f, 0xff, 0xfe, 0x00},
+        {0x00, 0x66, 0xff, 0xff, 0x7e, 0x3c, 0x18, 0x00},
+        {0x00, 0x00, 0x3c, 0x7e, 0xff, 0xff, 0x66, 0x00},
+        {0x00, 0x0c, 0x3e, 0x7f, 0xff, 0xfc, 0x70, 0x00},
+        {0x18, 0x3c, 0x7e, 0xff, 0xff, 0x7e, 0x66, 0x00},
+        {0x00, 0x06, 0x1e, 0x3f, 0x7f, 0xfe, 0xf8, 0x00}
+    };
+    int x = local_x, z = local_z;
+    if (hash & 0x100u) x = 7 - x;
+    if (hash & 0x200u) z = 7 - z;
+    switch ((hash >> 10) & 3u) {
+        case 1: { const int old_x = x; x = z; z = 7 - old_x; break; }
+        case 2: x = 7 - x; z = 7 - z; break;
+        case 3: { const int old_x = x; x = 7 - z; z = old_x; break; }
+        default: break;
+    }
+    const unsigned shape = (hash >> 4) & 7u;
+    const uint8_t row = shapes[shape][z];
+    if ((row & (uint8_t)(1u << (7 - x))) == 0) return 0;
+    *lower_layer = z >= 5 || x == 0 || x == 7;
+    return 1;
+}
+
+static void ensure_cloud_field(uint32_t seed) {
+    if (cloud_field_ready && cloud_field_seed == seed) return;
+    for (int z = 0; z < CLOUD_TILE_CELLS; ++z) {
+        for (int x = 0; x < CLOUD_TILE_CELLS; ++x) {
+            int lower_layer = 0;
+            cloud_field[z * CLOUD_TILE_CELLS + x] =
+                cloud_pixel(seed, x, z, &lower_layer)
+                    ? (uint8_t)(lower_layer ? 2u : 1u) : 0u;
+        }
+    }
+    cloud_field_seed = seed;
+    cloud_field_ready = 1;
+}
+
+static uint32_t sample_cloud(const VoxelSkyFrame *frame, uint32_t seed,
+                             float camera_x, float camera_y, float camera_z,
+                             float ray_x, float ray_y, float ray_z,
+                             uint32_t background) {
+    if (ray_y <= 0.025f || camera_y >= CLOUD_ALTITUDE) return background;
+    const float distance = (CLOUD_ALTITUDE - camera_y) / ray_y;
+    if (distance <= 0.0f || distance > CLOUD_MAX_DISTANCE)
+        return background;
+
+    /* A 256-block tiled cloud field lets drift wrap seamlessly every day. */
+    const float drift = frame->day_phase * CLOUD_TILE_BLOCKS;
+    const float cloud_x = camera_x + ray_x * distance - drift;
+    const float cloud_z = camera_z + ray_z * distance;
+    const int cell_x = minenano_floorf(cloud_x / CLOUD_CELL_SIZE);
+    const int cell_z = minenano_floorf(cloud_z / CLOUD_CELL_SIZE);
+    ensure_cloud_field(seed);
+    const int wrapped_x = wrap_cell(cell_x);
+    const int wrapped_z = wrap_cell(cell_z);
+    const uint8_t pixel = cloud_field[wrapped_z * CLOUD_TILE_CELLS + wrapped_x];
+    if (pixel == 0u) return background;
+
+    const uint32_t cloud = pixel == 2u ? 0xdce4e9u : 0xf3f5f3u;
+    return lerp_rgb(background, cloud, frame->cloud_opacity);
+}
+
+static int celestial_coordinates(const float direction[3],
+                                 const float right[3], const float up[3],
+                                 float ray_x, float ray_y, float ray_z,
+                                 float *u, float *v) {
+    const float forward = ray_x * direction[0] + ray_y * direction[1] +
+                          ray_z * direction[2];
+    if (forward <= 0.001f) return 0;
+    const float right_offset = ray_x * right[0] + ray_y * right[1] +
+                               ray_z * right[2];
+    const float up_offset = ray_x * up[0] + ray_y * up[1] + ray_z * up[2];
+    const float sprite_radius = forward * 0.052f;
+    if (right_offset < -sprite_radius || right_offset > sprite_radius ||
+        up_offset < -sprite_radius || up_offset > sprite_radius) return 0;
+    *u = right_offset / sprite_radius;
+    *v = up_offset / sprite_radius;
+    return 1;
+}
+
+static int sprite_pixel(float u, float v, int moon, int *highlight) {
+    int x = (int)((u + 1.0f) * 8.0f);
+    int y = (int)((1.0f - v) * 8.0f);
+    if (x < 0 || x >= 16 || y < 0 || y >= 16) return 0;
+    if (x < 2 || x > 13 || y < 2 || y > 13) return 0;
+    if (moon) {
+        /* A blocky crescent cut from an original square moon sprite. */
+        if (x < 6 && y >= 4 && y <= 11) return 0;
+        *highlight = (x >= 9 && y >= 5 && y <= 7) ||
+                     (x == 11 && y >= 9 && y <= 10);
+    } else {
+        *highlight = (x >= 4 && x <= 10 && y >= 4 && y <= 10);
+    }
+    return 1;
+}
+
+static uint32_t sample_celestial(const VoxelSkyFrame *frame,
+                                 float ray_x, float ray_y, float ray_z,
+                                 uint32_t background) {
+    float u, v;
+    int highlight = 0;
+    if (celestial_coordinates(frame->sun_direction, frame->sun_right,
+                              frame->sun_up, ray_x, ray_y, ray_z, &u, &v) &&
+        sprite_pixel(u, v, 0, &highlight)) {
+        const uint32_t sun = highlight ? 0xfff39au : 0xffb95du;
+        return lerp_rgb(background, sun, 0.92f);
+    }
+    if (frame->night > 0.10f &&
+        celestial_coordinates(frame->moon_direction, frame->moon_right,
+                              frame->moon_up, ray_x, ray_y, ray_z, &u, &v) &&
+        sprite_pixel(u, v, 1, &highlight)) {
+        const uint32_t moon = highlight ? 0xe5edffu : 0xb9c9e5u;
+        return lerp_rgb(background, moon, frame->night * 0.94f);
+    }
+    return background;
+}
+
+static uint32_t sample_star(const VoxelSkyFrame *frame, uint32_t seed,
+                            float ray_x, float ray_y, float ray_z,
+                            uint32_t background) {
+    const float visibility = frame->star_visibility;
+    if (visibility < 0.01f || ray_y <= 0.0f) return background;
+    const float norm = fabsf(ray_x) + fabsf(ray_y) + fabsf(ray_z);
+    if (norm <= 0.0001f) return background;
+    const float inv_norm = 1.0f / norm;
+    const int cell_x = (int)((ray_x * inv_norm + 1.0f) * 31.5f);
+    const int cell_y = (int)(ray_y * inv_norm * 63.0f);
+    const int cell_z = (int)((ray_z * inv_norm + 1.0f) * 31.5f);
+    const uint32_t hash = hash32(seed ^ ((uint32_t)cell_x * 0x9e3779b9u) ^
+                                 ((uint32_t)cell_y * 0x85ebca6bu) ^
+                                 ((uint32_t)cell_z * 0xc2b2ae35u));
+    if ((hash & 0x7fu) != 0u) return background;
+    const uint32_t star = (hash & 0x100u) ? 0xe2eaffu : 0xb8c8e8u;
+    return lerp_rgb(background, star, visibility * 0.96f);
+}
+
+uint32_t voxel_sky_sample(const VoxelSkyFrame *frame, uint32_t world_seed,
+                          float camera_x, float camera_y, float camera_z,
+                          float ray_x, float ray_y, float ray_z) {
+    if (!frame) return 0;
+    const float norm = fabsf(ray_x) + fabsf(ray_y) + fabsf(ray_z);
+    if (norm <= 0.0001f) return frame->ground_horizon;
+
+    uint32_t color;
+    if (ray_y >= 0.0f) {
+        float height = ray_y / norm * 3.0f;
+        if (height > 1.0f) height = 1.0f;
+        color = lerp_rgb(frame->sky_horizon, frame->sky_zenith, height);
+        color = sample_cloud(frame, world_seed, camera_x, camera_y, camera_z,
+                             ray_x, ray_y, ray_z, color);
+        color = sample_celestial(frame, ray_x, ray_y, ray_z, color);
+        return sample_star(frame, world_seed, ray_x, ray_y, ray_z, color);
+    }
+
+    float depth = -ray_y / norm * 1.8f;
+    if (depth > 1.0f) depth = 1.0f;
+    return lerp_rgb(frame->sky_horizon, frame->ground_horizon, depth);
+}

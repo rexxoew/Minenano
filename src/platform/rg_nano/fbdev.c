@@ -80,6 +80,41 @@ int fbdev_open(Fbdev *fb, const char *path) {
 void fbdev_present(Fbdev *fb) {
     const int bytes_per_pixel = fb->bits_per_pixel / 8;
     const size_t pitch = (size_t)fb->line_length;
+
+    /* Fast path for standard 16-bit RGB565 (RG Nano default) */
+    if (fb->bits_per_pixel == 16 && fb->red_offset == 11 && fb->red_length == 5 &&
+        fb->green_offset == 5 && fb->green_length == 6 &&
+        fb->blue_offset == 0 && fb->blue_length == 5) {
+        for (int y = 0; y < fb->height; ++y) {
+            const size_t row = ((size_t)(y + fb->yoffset) * pitch) +
+                               (size_t)fb->xoffset * 2;
+            uint16_t *dest = (uint16_t *)(fb->mapped + row);
+            const uint32_t *src = &fb->pixels[(size_t)y * fb->width];
+            for (int x = 0; x < fb->width; ++x) {
+                const uint32_t rgb = src[x];
+                dest[x] = (uint16_t)((((rgb >> 16) & 0xf8) << 8) |
+                                     (((rgb >> 8) & 0xfc) << 3) |
+                                     ((rgb & 0xf8) >> 3));
+            }
+        }
+        return;
+    }
+
+    /* Fast path for 32-bit XRGB8888 */
+    if (fb->bits_per_pixel == 32 && fb->red_offset == 16 && fb->red_length == 8 &&
+        fb->green_offset == 8 && fb->green_length == 8 &&
+        fb->blue_offset == 0 && fb->blue_length == 8) {
+        for (int y = 0; y < fb->height; ++y) {
+            const size_t row = ((size_t)(y + fb->yoffset) * pitch) +
+                               (size_t)fb->xoffset * 4;
+            uint32_t *dest = (uint32_t *)(fb->mapped + row);
+            const uint32_t *src = &fb->pixels[(size_t)y * fb->width];
+            memcpy(dest, src, (size_t)fb->width * sizeof(uint32_t));
+        }
+        return;
+    }
+
+    /* Robust fallback for arbitrary bitfield configurations */
     for (int y = 0; y < fb->height; ++y) {
         const size_t row = ((size_t)(y + fb->yoffset) * pitch) +
                            (size_t)fb->xoffset * bytes_per_pixel;

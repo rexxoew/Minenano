@@ -1,26 +1,482 @@
 #include "voxel_renderer.h"
+#include "sky.h"
+#include "worldgen.h"
 
 #include <math.h>
 #include <stddef.h>
 #include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
 
 typedef struct { uint8_t r, g, b; } Color;
 
-#ifndef RENDER_WIDTH
-#define RENDER_WIDTH 160
-#endif
-#ifndef RENDER_HEIGHT
-#define RENDER_HEIGHT 160
-#endif
+#define MAX_RENDER 240
+#define DEFAULT_RENDER 240
+#define MIN_RENDER 96
 #define TILE_SIZE 16
-#define ATLAS_COLUMNS 4
+#define ATLAS_COLUMNS 8
+#define ATLAS_ROWS 16
 #define ATLAS_WIDTH (TILE_SIZE * ATLAS_COLUMNS)
-#define ATLAS_HEIGHT (TILE_SIZE * 2)
-#define ATLAS_BYTES (ATLAS_WIDTH * ATLAS_HEIGHT * 3)
+#define ATLAS_HEIGHT (TILE_SIZE * ATLAS_ROWS)
+#define ATLAS_BYTES (ATLAS_WIDTH * ATLAS_HEIGHT * 4)
+#define CRACK_TILE_BASE 112u
 
-static uint32_t internal_pixels[RENDER_WIDTH * RENDER_HEIGHT];
+/* Distances in blocks per render-distance preset, refreshed each frame from
+   settings. Fog reaches the far limit exactly at the preset distance so the
+   distance view converges to the sky colour instead of stopping at a slab of
+   10%-lit terrain: the horizon then has no edge to show, and the haze that
+   stands in for unloaded data is the same colour by construction. Textures
+   run to the same distance, because a cutoff before the fog has swallowed the
+   detail is itself a straight horizontal line on level ground. Both were
+   measured, see PERFORMANCE.md "Iteration 18". */
+static int ray_max_steps = 30;
+static float ray_fog_distance = 15.0f;
+static float ray_lod_distance = 15.0f;
+/* Fully fogged at the far limit. Anything less leaves the last band of terrain
+   as one flat colour, which on level ground reads as a wall rather than as
+   distance. */
+#define MAX_FOG 1.00f
+
+/* Empty-section skipping. Correctness rule: the world layer only ever sets an
+   occupancy flag when the whole 16^3 section is air, and any non-air write
+   clears it, so a set flag can never hide a real block. This switch exists so
+   a test can prove the optimised and unoptimised paths produce identical
+   frames. */
+static int section_skip_enabled = 1;
+
+/* Distant traversal. On, a ray that leaves the resident window continues in
+   LOD1 space; off, it stops in haze exactly as it did before the LOD existed.
+   This is both the benchmark's A/B switch and the fallback the plan requires:
+   if a level ever stops paying for itself it can be turned off at runtime
+   without a rebuild. */
+static int lod_enabled = 1;
+
+void voxel_renderer_set_lod_enabled(int enabled) {
+    lod_enabled = enabled != 0;
+}
+
+/* NOTE: a distant fog cap was implemented and measured here — stop a level or
+   descending LOD1 ray once the pixel has already reached MAX_FOG. It removed
+   22% more of the distant walk than the occupancy skip, but changed 5.3% of
+   the pixels in the horizon band (max channel delta 20) by pulling the horizon
+   in from 166 to 86 blocks, and once the occupancy skip existed it bought no
+   measurable time at all: the steps it removed were the air steps the skip had
+   already made cheap. It was removed rather than shipped. Numbers and the
+   A/B are in PERFORMANCE.md, "Iteration 18". */
+
+
+/* Suppresses the cosmetic overlays — debris, the view model, the HUD and the
+   panels — so a test can assert on the world pass alone. The overlays are drawn
+   over the world by design and would otherwise overwrite the very pixels a test
+   wants to compare. Defined in every build because the draw path reads it in
+   every build, and read as a constant 1 in release, where the branch folds away
+   and nothing reaches the device. */
+static int hud_enabled = 1;
+
+/* Frame camera-column cache (LOD0 audit): every ray of a frame starts in the
+   camera's chunk, so resolving it 57,600+ times per frame re-derives the
+   same pointers. voxel_renderer_draw resolves it once; cast_impl reuses the
+   cached view when the world and the chunk match, and resolves fresh
+   otherwise (calibration/debug/particle rays, a moved camera, an unresident
+   column). The world is never streamed mid-frame, so a view cached at frame
+   start is what a fresh resolve would return. Test builds can switch the
+   cache off for the A/B; the lookup counter still counts the logical lookup
+   either way. */
+static int frame_col_cache_enabled = 1;
+static int frame_col_valid = 0;
+static const World *frame_col_world = NULL;
+static int frame_col_cx = 0, frame_col_cz = 0;
+static WorldColumnView frame_col_view;
+
+/* Water re-cast continuation: ON is the shipping path — the re-cast resumes at
+   the water cell the primary cast stopped in instead of re-walking the cells
+   before the surface. OFF restores the walk from the camera origin, so a test
+   can require the two to produce a byte-identical frame; that equality is the
+   correctness argument for the continuation. Outside the testing guard (the
+   setter below is not) because the shipping code reads it, as a constant 1
+   that the compiler folds away. */
+static int water_resume_enabled = 1;
+
+/* Incremental block index in the detailed walk (NOT ADOPTED — default OFF,
+   measured and kept only so the A/B can be re-run; see
+   docs/LOD0_PRIMARY_CAST_REPORT.md). ON carries the index across a plain
+   single-axis step instead of rebuilding it from the coordinates every
+   iteration: the within-section layout moves by exactly one cell along x, one
+   row (16) along z or one layer (256) along y, and the 256 holds across a
+   section crossing too ((y>>4)*4096 + (y&15)*256 advances by 256 when y goes
+   15 -> 16). A jump or a chunk re-resolve still rebuilds it absolutely, so
+   the walk is untouched and the two arms of the A/B are bit-identical — but
+   the absolute rebuild turned out to be straight-line ALU work that fills
+   idle ports behind the DDA's branches, while the carried form adds a branch
+   and a select per iteration and measured a small, consistent LOSS wherever
+   the walk is dense (water +1.4%, region +1.6% at the FAR preset). OFF is the
+   shipping path. Declared outside the testing guard because the shipping
+   loop reads it, as a constant 0 the compiler folds away. */
+static int index_incremental_enabled = 0;
+
+/* LOD0 vertical empty-space skip (FASE vertical skip, prototype default OFF).
+   Problem: section_empty only skips fully-air 16^3 sections, but sky/far/high
+   rays walk millions of AIR cells inside NON-empty sections (terrain at low Y,
+   ray at high Y of the same section). Metadata: per-section min/max occupied
+   local Y (world.c, conservative, never shrunk). Safety: if y > global_max,
+   no block exists at any X/Z of this section above max; if y < global_min,
+   none below min. The jump still respects the 3D ray: target is
+   min(section_exit_t, y_plane_t), with the same origin-based division and the
+   same tie-break order as the section skip, plus a tie guard (near-corner
+   rays fall back to stepwise) so the new jump cannot introduce the 1px
+   grazing divergence the section skip already has. DDA state (cell, tx/ty/tz,
+   travelled, entry face, index, view) is rebuilt exactly like the section
+   jump; trajectory unchanged, only step count changes. Outside the testing
+   guard because the shipping loop reads it (constant 0 folds away); the
+   setter is test-only. */
+static int lod0_vertical_skip_enabled = 0;
+
+/* Conditional section-entry vertical occupancy (FASE section-entry, ADOPTED
+   default ON in FAR only, via the preset below). Previous phase proved min/max
+   correct and simulation bit-exact (0 px) but per-voxel testing/simulation cost
+   +0,40…+1,16 ms in 6 scenes (NOT ADOPTED). This phase keeps the same metadata
+   and bit-exact simulation for execution, but decides ONCE per section entry
+   instead of per voxel: on entry, if the ray's Y-interval through the section
+   cannot intersect [gmin,gmax], skip the whole section via simulation (no loads
+   inside); else run normal DDA with zero vertical checks until the next section
+   (ent_valid). Outside the testing guard (folds when the preset makes it a
+   constant); setter test-only. */
+static int lod0_section_entry_vertical_enabled = 1;
+
+#ifdef MINENANO_TESTING
+static LodStats lod_stats;
+/* Counting is a flag, not a compile-time choice, so the harness can time a
+   frame with the counters off and then count cells in a second pass. */
+static int lod_stats_enabled = 0;
+void voxel_renderer_reset_lod_stats(void) { memset(&lod_stats, 0, sizeof lod_stats); }
+void voxel_renderer_get_lod_stats(LodStats *out) {
+    if (out) *out = lod_stats;
+}
+void voxel_renderer_set_lod_stats(int enabled) {
+    lod_stats_enabled = enabled != 0;
+}
+void voxel_renderer_set_hud_enabled(int enabled) {
+    hud_enabled = enabled != 0;
+}
+/* See the header: diagnostic only, test builds only, default off. */
+static int water_passthrough = 0;
+void voxel_renderer_set_water_passthrough(int enabled) {
+    water_passthrough = enabled != 0;
+}
+void voxel_renderer_set_water_resume(int enabled) {
+    water_resume_enabled = enabled != 0;
+}
+/* Water re-cast attribution: cast_impl's loop counters need to know they are
+   inside the re-cast, and the prefix flag stops counting once the first water
+   cell is reached. Test builds only; the loop code that reads them is under
+   the same guard. */
+static int water_recast_active = 0;
+static int water_recast_prefix = 0;
+/* Cells this one re-cast walked before it reached the water surface. Subtracted
+   per re-cast, because the depth buckets ask how far the back surface sat
+   behind the water and a walk that starts at the camera pays for the prefix
+   too — without this the two arms of the A/B would bucket different
+   quantities and a resumed walk would look shallower than it is. */
+static uint64_t water_recast_prefix_run = 0;
+void voxel_renderer_set_frame_column_cache(int enabled) {
+    frame_col_cache_enabled = enabled != 0;
+}
+void voxel_renderer_set_index_incremental(int enabled) {
+    index_incremental_enabled = enabled != 0;
+}
+void voxel_renderer_set_vertical_skip(int enabled) {
+    lod0_vertical_skip_enabled = enabled != 0;
+}
+void voxel_renderer_set_section_entry_vertical(int enabled) {
+    lod0_section_entry_vertical_enabled = enabled != 0;
+}
+static int trace_left;
+void voxel_renderer_trace_cast(int iterations) { trace_left = iterations; }
+
+/* Per-pixel provenance, filled only while the switch is on. The equivalence
+   test compares the distant level on against off and requires the colours to
+   match exactly wherever the on-frame says the pixel came from the detailed
+   walk; without this map that claim could only be eyeballed. */
+static uint8_t lod_source_map[MAX_RENDER * MAX_RENDER];
+static int lod_source_enabled = 0;
+void voxel_renderer_set_source_map(int enabled) {
+    lod_source_enabled = enabled != 0;
+}
+void voxel_renderer_get_source_map(uint8_t *out, size_t count) {
+    if (!out) return;
+    /* The map is a fixed MAX_RENDER square; the caller asks for the active
+       width*height. Anything beyond what was filled reads as sky, so a caller
+       that over-asks gets a defined answer instead of stale bytes. */
+    const size_t available = (size_t)MAX_RENDER * (size_t)MAX_RENDER;
+    const size_t copy = count < available ? count : available;
+    memcpy(out, lod_source_map, copy);
+    if (count > copy) memset(out + copy, LOD_SOURCE_MISS, count - copy);
+}
+
+#define LOD_STAT(which, add) \
+    do { \
+        if (lod_stats_enabled) \
+            lod_stats.cells[(which)] += (uint64_t)(add); \
+    } while (0)
+#define LOD_STAT_RAY(name) \
+    do { if (lod_stats_enabled) ++lod_stats.name; } while (0)
+#define LOD_STAT_ADD(name, add) \
+    do { if (lod_stats_enabled) lod_stats.name += (uint64_t)(add); } while (0)
+#define LOD_STAT_WORLD_LOOKUP() LOD_STAT_RAY(world_lookups)
+/* One sample in the per-ray step histogram: how many detailed-walk iterations
+   a cast used before it stopped, whichever way it stopped. Called at every
+   exit of cast_impl, and only for the primary cast — a water re-cast continues
+   somebody else's ray and would skew the shape. */
+static void lod_stat_steps_record(int steps) {
+    if (!lod_stats_enabled || water_recast_active) return;
+    if (steps < 0) steps = 0;
+    ++lod_stats.ray_steps_hist[steps > 64 ? 64 : steps];
+    if ((uint32_t)steps > lod_stats.ray_steps_max)
+        lod_stats.ray_steps_max = (uint32_t)steps;
+}
+#define LOD_STAT_STEPS(n) lod_stat_steps_record(n)
+
+/* Host-only wall clock for the stage split. Never compiled into the device
+   binary: MINENANO_TESTING is not defined by build.ps1 or scripts/build.sh. */
+#ifdef _WIN32
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+static uint64_t prof_now_ns(void) {
+    static double ns_per_count = 0.0;
+    LARGE_INTEGER count;
+    if (ns_per_count == 0.0) {
+        LARGE_INTEGER frequency;
+        if (!QueryPerformanceFrequency(&frequency) || frequency.QuadPart == 0)
+            return 0;
+        ns_per_count = 1.0e9 / (double)frequency.QuadPart;
+    }
+    if (!QueryPerformanceCounter(&count)) return 0;
+    /* A multiply, not a division: the read sits inside the per-ray loop, so
+       a 64-bit divide here would show up in the measurement it is taking. */
+    return (uint64_t)((double)count.QuadPart * ns_per_count);
+}
+#else
+#include <time.h>
+static uint64_t prof_now_ns(void) {
+    struct timespec value;
+    if (clock_gettime(CLOCK_MONOTONIC, &value) != 0) return 0;
+    return (uint64_t)value.tv_sec * 1000000000ull + (uint64_t)value.tv_nsec;
+}
+#endif
+/* Only touched while the counters are on, so a harness that leaves
+   lod_stats_enabled off never pays for the clock reads. */
+static uint64_t prof_cast_start, prof_lod1_start, prof_shade_start;
+#define PROF_ENTER_CAST() \
+    do { if (lod_stats_enabled) prof_cast_start = prof_now_ns(); } while (0)
+#define PROF_LEAVE_CAST() \
+    do { \
+        if (lod_stats_enabled && prof_cast_start) \
+            lod_stats.ns_cast += prof_now_ns() - prof_cast_start; \
+    } while (0)
+#define PROF_ENTER_LOD1() \
+    do { if (lod_stats_enabled) prof_lod1_start = prof_now_ns(); } while (0)
+#define PROF_LEAVE_LOD1() \
+    do { \
+        if (lod_stats_enabled && prof_lod1_start) \
+            lod_stats.ns_cast_lod1 += prof_now_ns() - prof_lod1_start; \
+    } while (0)
+#define PROF_ENTER_SHADE() \
+    do { if (lod_stats_enabled) prof_shade_start = prof_now_ns(); } while (0)
+#define PROF_LEAVE_SHADE() \
+    do { \
+        if (lod_stats_enabled && prof_shade_start) \
+            lod_stats.ns_shade += prof_now_ns() - prof_shade_start; \
+    } while (0)
+#else
+#define LOD_STAT(which, add) ((void)0)
+#define LOD_STAT_RAY(name) ((void)0)
+#define LOD_STAT_ADD(name, add) ((void)0)
+#define LOD_STAT_WORLD_LOOKUP() ((void)0)
+#define LOD_STAT_STEPS(n) ((void)0)
+#define PROF_ENTER_CAST() ((void)0)
+#define PROF_LEAVE_CAST() ((void)0)
+#define PROF_ENTER_LOD1() ((void)0)
+#define PROF_LEAVE_LOD1() ((void)0)
+#define PROF_ENTER_SHADE() ((void)0)
+#define PROF_LEAVE_SHADE() ((void)0)
+#endif
+
+static const struct {
+    int steps;
+    float fog;
+    float lod;
+    int skip_empty;
+} render_dist_presets[RENDER_DIST_COUNT] = {
+    /* Empty-section skipping is a net loss on a short budget: the section-exit
+       divisions cost more than the handful of cells they save. Measured, it
+       only wins from about 45 steps up, so it is enabled where it pays.
+       See PERFORMANCE.md, "Iteration 15". */
+    {18, 9.0f, 9.0f, 0},    /* short */
+    {30, 15.0f, 15.0f, 0},  /* normal (legacy defaults) */
+    /* With the empty-section skip on, the ray budget is no longer the cost
+       driver: measured, 90/48 and 500/256 land within noise of each other at
+       240x240 because a ray crosses an empty section in one step and stops at
+       the fog. 96 blocks is the useful ceiling — beyond it the streaming cache
+       (5x5 chunks = 80 blocks) is what ends the view, not the renderer, so
+       more fog only buys clarity the cache cannot supply. */
+    {240, 96.0f, 96.0f, 1}  /* far: 6x the fog of NORMAL at the same frame cost */
+};
+
+/* Profiling hook: when set, the presets stop overwriting the ray budget so a
+   harness can sweep step/fog/LOD values without rebuilding. Never set by the
+   game itself. */
+static int ray_budget_override = 0;
+
+void voxel_renderer_set_ray_budget(int steps, float fog, float lod) {
+    if (steps <= 0) {
+        ray_budget_override = 0;
+        return;
+    }
+    ray_max_steps = steps;
+    ray_fog_distance = fog;
+    ray_lod_distance = lod;
+    ray_budget_override = 1;
+}
+
+void voxel_renderer_set_section_skip(int enabled) {
+    section_skip_enabled = enabled != 0;
+}
+
+/* LOD1 occupancy skip. On in every shipping build: the flag it reads is only
+   ever set when a whole 16^3-cell LOD1 section is air, so the cell it stands in
+   for is air too and the frame is unchanged. The switch exists so a test can
+   prove that by rendering the same view both ways and comparing bytes. */
+static int lod1_section_skip_enabled = 1;
+/* The LOD1 chunk-view fast path. DEFAULT OFF: the interleaved A/B
+   (tests/lod_probe_ab.c) measured no frame-time gain - the in-frame probe is
+   cache-hot and the isolated LOD PROBE stage overestimates its marginal cost
+   - so the shipping path stays the plain lod1_probe. The switch remains so
+   the A/B and any future tuning can flip it without a rebuild. The game
+   never calls the setter. */
+static int lod1_probe_cache_enabled = 0;
+
+/* LOD1 post-fog cap. DEFAULT ON — adopted after the phase's 12-scene A/B:
+   0 differing pixels everywhere, work removed in every terrain scene
+   (interleaved median -2.5 ms far/high on the host, about -12.7 ms projected
+   on the RG Nano model). ON stops a level or descending
+   LOD1 ray at the distance where shade_hit clamps the fog to MAX_FOG.
+
+   Why that point and only that point: fog = distance * (1/ray_fog_distance)
+   is clamped to MAX_FOG (1.00) at exactly distance = ray_fog_distance, and
+   shade() then returns the fog colour regardless of the block, the light or
+   the texture — so every outcome a continued walk could produce for a
+   DESCENDING ray (terrain hit, UNKNOWN haze, budget haze) is the same colour
+   the stopped ray reports. Two outcomes are not, which is why the rules are
+   what they are:
+
+     - climbing rays (ry > 0) never cap: BLOCK_UNLOADED samples the sky for
+       them, so a distant terrain hit (fog colour) and the stop (sky) differ;
+     - a descending ray that leaves the finite world paints sky in the
+       uncapped path and fog colour when capped, and a water hit past the
+       fog blends with what is behind it. Neither is assumed away: the A/B
+       in tests/lod_post_fog_cap.c (and tests/post-fog-cap.ps1 for the PNGs)
+       measures the pixels over sea and world-border views directly.
+
+   The cap is checked BEFORE the probe, which is the entire point: from that
+   distance on the probe cannot change the colour of this ray. The setter
+   exists for those A/Bs and for tests/lod_benchmark.c. */
+static int lod1_post_fog_cap_enabled = 1;
+
+void voxel_renderer_set_lod1_post_fog_cap(int enabled) {
+    lod1_post_fog_cap_enabled = enabled != 0;
+}
+
+void voxel_renderer_set_lod1_section_skip(int enabled) {
+    lod1_section_skip_enabled = enabled != 0;
+}
+void voxel_renderer_set_lod1_probe_cache(int enabled) {
+    lod1_probe_cache_enabled = enabled != 0;
+}
+
+static void apply_render_dist(uint8_t mode) {
+    if (ray_budget_override) return;
+    if (mode >= RENDER_DIST_COUNT) mode = RENDER_DIST_NORMAL;
+    ray_max_steps = render_dist_presets[mode].steps;
+    ray_fog_distance = render_dist_presets[mode].fog;
+    ray_lod_distance = render_dist_presets[mode].lod;
+    section_skip_enabled = render_dist_presets[mode].skip_empty;
+    /* Entry-vertical follows the same preset: FAR only (skip_empty=1). SHORT /
+       NORMAL keep both OFF, preserving step-budget reach (a skip covers many
+       cells in 1 budget step) and avoiding entry-test cost on short budgets —
+       the same reason the section skip is preset-gated (PERFORMANCE.md
+       Iteration 15). */
+    lod0_section_entry_vertical_enabled = render_dist_presets[mode].skip_empty;
+}
+
+static uint32_t render_buffer[MAX_RENDER * MAX_RENDER];
 static uint8_t texture_atlas[ATLAS_BYTES];
-static int atlas_loaded;
+static int atlas_loaded = 0;
+static int atlas_is_rgba = 0;
+
+static int render_width = DEFAULT_RENDER;
+static int render_height = DEFAULT_RENDER;
+
+static uint16_t *scale_lut_x = NULL;
+static uint16_t *scale_lut_y = NULL;
+static int scale_lut_width = 0;
+static int scale_lut_height = 0;
+static int scale_lut_source_width = 0;
+static int scale_lut_source_height = 0;
+
+int voxel_renderer_width(void) { return render_width; }
+int voxel_renderer_height(void) { return render_height; }
+
+void voxel_renderer_set_size(int width, int height) {
+    if (width < MIN_RENDER) width = MIN_RENDER;
+    if (width > MAX_RENDER) width = MAX_RENDER;
+    if (height < MIN_RENDER) height = MIN_RENDER;
+    if (height > MAX_RENDER) height = MAX_RENDER;
+    render_width = width;
+    render_height = height;
+}
+
+void voxel_renderer_shutdown(void) {
+    free(scale_lut_x);
+    free(scale_lut_y);
+    scale_lut_x = NULL;
+    scale_lut_y = NULL;
+    scale_lut_width = 0;
+    scale_lut_height = 0;
+}
+
+/* Grows the scaling lookup tables with the framebuffer, so any display
+   geometry works instead of the previous fixed 240-entry arrays. */
+static void ensure_scale_lut(int fb_width, int fb_height) {
+    if (scale_lut_x && scale_lut_width == fb_width &&
+        scale_lut_height == fb_height &&
+        scale_lut_source_width == render_width &&
+        scale_lut_source_height == render_height) return;
+    uint16_t *new_x = (uint16_t *)malloc((size_t)fb_width * sizeof(uint16_t));
+    uint16_t *new_y = (uint16_t *)malloc((size_t)fb_height * sizeof(uint16_t));
+    if (!new_x || !new_y) {
+        free(new_x);
+        free(new_y);
+        return;
+    }
+    for (int x = 0; x < fb_width; ++x) {
+        int source = x * render_width / fb_width;
+        if (source >= render_width) source = render_width - 1;
+        new_x[x] = (uint16_t)source;
+    }
+    for (int y = 0; y < fb_height; ++y) {
+        int source = y * render_height / fb_height;
+        if (source >= render_height) source = render_height - 1;
+        new_y[y] = (uint16_t)source;
+    }
+    free(scale_lut_x);
+    free(scale_lut_y);
+    scale_lut_x = new_x;
+    scale_lut_y = new_y;
+    scale_lut_width = fb_width;
+    scale_lut_height = fb_height;
+    scale_lut_source_width = render_width;
+    scale_lut_source_height = render_height;
+}
 
 static int ppm_token(FILE *file, char *token, size_t capacity) {
     int ch;
@@ -42,241 +498,3688 @@ static int ppm_token(FILE *file, char *token, size_t capacity) {
 }
 
 int voxel_renderer_load_atlas(const char *path) {
-    char magic[8], width[8], height[8], maximum[8];
+    char token[32];
     FILE *file = fopen(path, "rb");
     if (!file) return 0;
-    const int header_ok = ppm_token(file, magic, sizeof(magic)) &&
-        ppm_token(file, width, sizeof(width)) &&
-        ppm_token(file, height, sizeof(height)) &&
-        ppm_token(file, maximum, sizeof(maximum)) &&
-        magic[0] == 'P' && magic[1] == '6' && magic[2] == '\0' &&
-        width[0] == '6' && width[1] == '4' && width[2] == '\0' &&
-        height[0] == '3' && height[1] == '2' && height[2] == '\0' &&
-        maximum[0] == '2' && maximum[1] == '5' && maximum[2] == '5' &&
-        maximum[3] == '\0';
-    const size_t read = header_ok ? fread(texture_atlas, 1, sizeof(texture_atlas), file) : 0;
+    /* Accept legacy binary PPM (P6, RGB) and PAM (P7, RGB_ALPHA). */
+    if (!ppm_token(file, token, sizeof(token))) {
+        fclose(file);
+        return 0;
+    }
+    int width = 0, height = 0, depth = 3;
+    if (token[0] == 'P' && token[1] == '6' && token[2] == '\0') {
+        char width_str[16], height_str[16], max_str[8];
+        const int header_ok =
+            ppm_token(file, width_str, sizeof(width_str)) &&
+            ppm_token(file, height_str, sizeof(height_str)) &&
+            ppm_token(file, max_str, sizeof(max_str));
+        if (!header_ok) { fclose(file); return 0; }
+        width = atoi(width_str);
+        height = atoi(height_str);
+        depth = 3;
+        /* Single whitespace byte separates the P6 header from pixels. */
+    } else if (token[0] == 'P' && token[1] == '7' && token[2] == '\0') {
+        int saw_end = 0;
+        while (ppm_token(file, token, sizeof(token))) {
+            if (strcmp(token, "ENDHDR") == 0) {
+                saw_end = 1;
+                break;
+            }
+            if (strcmp(token, "WIDTH") == 0) {
+                if (!ppm_token(file, token, sizeof(token))) break;
+                width = atoi(token);
+            } else if (strcmp(token, "HEIGHT") == 0) {
+                if (!ppm_token(file, token, sizeof(token))) break;
+                height = atoi(token);
+            } else if (strcmp(token, "DEPTH") == 0) {
+                if (!ppm_token(file, token, sizeof(token))) break;
+                depth = atoi(token);
+            }
+        }
+        if (!saw_end) { fclose(file); return 0; }
+    } else {
+        fclose(file);
+        return 0;
+    }
+    if (width != ATLAS_WIDTH || height != ATLAS_HEIGHT ||
+        (depth != 3 && depth != 4)) {
+        fclose(file);
+        return 0;
+    }
+    atlas_is_rgba = (depth == 4);
+    const size_t expected = (size_t)ATLAS_WIDTH * ATLAS_HEIGHT * (size_t)depth;
+    if (expected > sizeof(texture_atlas)) {
+        fclose(file);
+        return 0;
+    }
+    const size_t read = fread(texture_atlas, 1, expected, file);
     const int has_extra = fgetc(file);
     fclose(file);
-    atlas_loaded = header_ok && read == sizeof(texture_atlas) && has_extra == EOF;
+    atlas_loaded = (read == expected && has_extra == EOF);
+    if (!atlas_loaded) atlas_is_rgba = 0;
     return atlas_loaded;
 }
 
 static Color block_color(uint8_t id) {
     switch (id) {
-        case BLOCK_GRASS: return (Color){92, 169, 67};
-        case BLOCK_DIRT: return (Color){132, 91, 53};
-        case BLOCK_STONE: return (Color){126, 128, 126};
-        case BLOCK_WOOD: return (Color){133, 96, 54};
-        case BLOCK_LEAVES: return (Color){58, 127, 54};
-        case BLOCK_PLANKS: return (Color){190, 150, 91};
-        case BLOCK_BEDROCK: return (Color){53, 57, 62};
-        default: return (Color){0, 0, 0};
+        case BLOCK_GRASS: return (Color){92, 158, 56};
+        case BLOCK_DIRT: return (Color){134, 96, 62};
+        case BLOCK_STONE: return (Color){124, 124, 128};
+        case BLOCK_WOOD: return (Color){118, 82, 48};
+        case BLOCK_LEAVES: return (Color){54, 126, 48};
+        case BLOCK_PLANKS: return (Color){186, 148, 96};
+        case BLOCK_SAND: return (Color){216, 204, 146};
+        case BLOCK_WATER: return (Color){48, 104, 198};
+        case BLOCK_BEDROCK: return (Color){52, 56, 62};
+        case BLOCK_COBBLESTONE: return (Color){116, 116, 118};
+        case BLOCK_COAL_ORE: return (Color){96, 96, 100};
+        default: {
+            /* Readable palette fallback for launches where the external PPM
+               is missing; the atlas path supplies the per-block texture. */
+            static const Color fallback[] = {
+                {75, 145, 58}, {143, 105, 67}, {134, 131, 122},
+                {186, 163, 119}, {184, 68, 53}, {62, 119, 169},
+                {208, 169, 66}, {188, 188, 185}, {54, 56, 83},
+                {116, 51, 36}, {206, 215, 222}, {64, 161, 179},
+                {91, 126, 71}, {159, 119, 78}, {219, 130, 46},
+                {207, 78, 52}
+            };
+            return fallback[id % (sizeof(fallback) / sizeof(fallback[0]))];
+        }
     }
 }
 
-static Color sample_texture(uint8_t id, int axis, int step,
-                            float world_x, float world_y, float world_z) {
-    unsigned tile = 3;
+static unsigned tile_for_block(uint8_t id, int axis, int step) {
     switch (id) {
         case BLOCK_GRASS:
-            tile = axis == 0 ? (step < 0 ? 0u : 2u) : 1u;
-            break;
-        case BLOCK_DIRT: tile = 2; break;
-        case BLOCK_STONE: case BLOCK_BEDROCK: tile = 3; break;
-        case BLOCK_WOOD: tile = axis == 0 ? 5u : 4u; break;
-        case BLOCK_LEAVES: tile = 6; break;
-        case BLOCK_PLANKS: tile = 7; break;
-        default: tile = 3; break;
+            return axis == 1 ? (step < 0 ? 0u : 2u) : 1u;
+        case BLOCK_DIRT: return 2u;
+        case BLOCK_STONE: return 3u;
+        case BLOCK_WOOD: return axis == 1 ? 5u : 4u;
+        case BLOCK_LEAVES: return 6u;
+        case BLOCK_PLANKS: return 7u;
+        case BLOCK_SAND: return 8u;
+        case BLOCK_WATER: return 9u;
+        case BLOCK_COBBLESTONE: return 10u;
+        case BLOCK_COAL_ORE: return 11u;
+        /* Appended face tiles keep the original block-ID tile coordinates
+           stable while giving Beta blocks their characteristic top/front. */
+        case BLOCK_SANDSTONE:
+            return axis == 1 ? (step < 0 ? 97u : 98u) : 24u;
+        case BLOCK_BOOKSHELF:
+            return axis == 1 ? 7u : 47u;
+        case BLOCK_CRAFTING_TABLE:
+            return axis == 1 ? 99u : 100u;
+        case BLOCK_FURNACE:
+            return axis == 1 ? 101u : (axis == 2 && step > 0 ? 103u : 102u);
+        case BLOCK_LIT_FURNACE:
+            return axis == 1 ? 101u : (axis == 2 && step > 0 ? 105u : 104u);
+        case BLOCK_PUMPKIN:
+            return axis == 1 ? 106u : 107u;
+        case BLOCK_JACK_O_LANTERN:
+            return axis == 1 ? 106u : (axis == 2 && step > 0 ? 108u : 107u);
+        case BLOCK_DISPENSER:
+            return axis == 2 && step > 0 ? 109u : 23u;
+        /* Bedrock reuses the cobblestone tile, darkened by its face light. */
+        case BLOCK_BEDROCK: return 10u;
+        /* Species timber and foliage. These live in the atlas' free tiles
+           (110, 111, 122..125) because every block id below 110 already owns
+           a tile and 112..121 are the mining crack stages. */
+        case BLOCK_BIRCH_WOOD:
+            return axis == 1 ? (step < 0 ? 111u : 110u) : 110u;
+        case BLOCK_BIRCH_LEAVES: return 124u;
+        case BLOCK_SPRUCE_WOOD:
+            return axis == 1 ? (step < 0 ? 123u : 122u) : 122u;
+        case BLOCK_SPRUCE_LEAVES: return 125u;
+        /* New stable IDs map to their own original procedural atlas tile. */
+        default: return id < BLOCK_COUNT ? (unsigned)id : 3u;
     }
-
-    float u, v;
-    if (axis == 0) { u = world_x; v = world_z; }
-    else if (axis == 1) { u = world_z; v = world_y; }
-    else { u = world_x; v = world_y; }
-    u -= floorf(u);
-    v -= floorf(v);
-    int tx = (int)(u * TILE_SIZE);
-    int ty = (int)((1.0f - v) * TILE_SIZE);
-    if (tx >= TILE_SIZE) tx = TILE_SIZE - 1;
-    if (ty >= TILE_SIZE) ty = TILE_SIZE - 1;
-    const size_t offset =
-        ((size_t)(tile / ATLAS_COLUMNS * TILE_SIZE + (unsigned)ty) * ATLAS_WIDTH +
-         (size_t)(tile % ATLAS_COLUMNS * TILE_SIZE + (unsigned)tx)) * 3;
-    return (Color){texture_atlas[offset], texture_atlas[offset + 1],
-                   texture_atlas[offset + 2]};
 }
 
 static uint32_t pack(Color c) {
     return ((uint32_t)c.r << 16) | ((uint32_t)c.g << 8) | c.b;
 }
 
-static uint32_t shade(Color c, float light, float fog) {
-    const float r = (float)c.r * light * (1.0f - fog) + 76.0f * fog;
-    const float g = (float)c.g * light * (1.0f - fog) + 124.0f * fog;
-    const float b = (float)c.b * light * (1.0f - fog) + 164.0f * fog;
-    const int ri = r > 255.0f ? 255 : (int)r;
-    const int gi = g > 255.0f ? 255 : (int)g;
-    const int bi = b > 255.0f ? 255 : (int)b;
+static Color atlas_sample(unsigned tile, int tx, int ty) {
+    const int stride = atlas_is_rgba ? 4 : 3;
+    const size_t offset =
+        ((size_t)(tile / ATLAS_COLUMNS * TILE_SIZE + (unsigned)ty) * ATLAS_WIDTH +
+         (size_t)(tile % ATLAS_COLUMNS * TILE_SIZE + (unsigned)tx)) * (size_t)stride;
+    return (Color){texture_atlas[offset], texture_atlas[offset + 1],
+                   texture_atlas[offset + 2]};
+}
+
+static int atlas_alpha(unsigned tile, int tx, int ty) {
+    if (!atlas_is_rgba) return 255;
+    const size_t offset =
+        ((size_t)(tile / ATLAS_COLUMNS * TILE_SIZE + (unsigned)ty) * ATLAS_WIDTH +
+         (size_t)(tile % ATLAS_COLUMNS * TILE_SIZE + (unsigned)tx)) * 4u + 3u;
+    return texture_atlas[offset];
+}
+
+static int block_is_cutout(uint8_t id) {
+    switch (id) {
+        case BLOCK_LEAVES:
+        case BLOCK_BIRCH_LEAVES:
+        case BLOCK_SPRUCE_LEAVES:
+        case BLOCK_SAPLING:
+        case BLOCK_GLASS:
+        case BLOCK_POWERED_RAIL:
+        case BLOCK_DETECTOR_RAIL:
+        case BLOCK_COBWEB:
+        case BLOCK_TALL_GRASS:
+        case BLOCK_DEAD_BUSH:
+        case BLOCK_DANDELION:
+        case BLOCK_ROSE:
+        case BLOCK_BROWN_MUSHROOM:
+        case BLOCK_RED_MUSHROOM:
+        case BLOCK_TORCH:
+        case BLOCK_REDSTONE_WIRE:
+        case BLOCK_CROPS:
+        case BLOCK_REDSTONE_TORCH_OFF:
+        case BLOCK_REDSTONE_TORCH_ON:
+        case BLOCK_LADDER:
+        case BLOCK_RAIL:
+        case BLOCK_SUGAR_CANE:
+        case BLOCK_FIRE:
+            return 1;
+        default:
+            return 0;
+    }
+}
+
+/* Thin props rendered as diagonal/centre quads instead of cube faces. */
+static int block_is_cross(uint8_t id) {
+    switch (id) {
+        case BLOCK_SAPLING:
+        case BLOCK_TALL_GRASS:
+        case BLOCK_DEAD_BUSH:
+        case BLOCK_DANDELION:
+        case BLOCK_ROSE:
+        case BLOCK_BROWN_MUSHROOM:
+        case BLOCK_RED_MUSHROOM:
+        case BLOCK_CROPS:
+        case BLOCK_SUGAR_CANE:
+        case BLOCK_COBWEB:
+        case BLOCK_FIRE:
+            return 1;
+        default:
+            return 0;
+    }
+}
+
+static int block_is_torch(uint8_t id) {
+    return id == BLOCK_TORCH || id == BLOCK_REDSTONE_TORCH_OFF ||
+           id == BLOCK_REDSTONE_TORCH_ON;
+}
+
+static int block_is_flat(uint8_t id) {
+    return id == BLOCK_RAIL || id == BLOCK_POWERED_RAIL ||
+           id == BLOCK_DETECTOR_RAIL || id == BLOCK_REDSTONE_WIRE;
+}
+
+static int block_is_water(uint8_t id) {
+    return id == BLOCK_WATER || id == BLOCK_FLOWING_WATER;
+}
+
+static uint32_t shade(Color c, float light, float fog, uint32_t fog_color) {
+    const float fog_r = (float)((fog_color >> 16) & 0xffu);
+    const float fog_g = (float)((fog_color >> 8) & 0xffu);
+    const float fog_b = (float)(fog_color & 0xffu);
+    const float r = (float)c.r * light * (1.0f - fog) + fog_r * fog;
+    const float g = (float)c.g * light * (1.0f - fog) + fog_g * fog;
+    const float b = (float)c.b * light * (1.0f - fog) + fog_b * fog;
+    const int ri = r > 255.0f ? 255 : (r < 0.0f ? 0 : (int)r);
+    const int gi = g > 255.0f ? 255 : (g < 0.0f ? 0 : (int)g);
+    const int bi = b > 255.0f ? 255 : (b < 0.0f ? 0 : (int)b);
     return ((uint32_t)ri << 16) | ((uint32_t)gi << 8) | (uint32_t)bi;
 }
 
-static void rectangle(Fbdev *fb, int x, int y, int width, int height,
-                      uint32_t color) {
-    for (int py = y < 0 ? 0 : y; py < y + height && py < fb->height; ++py)
-        for (int px = x < 0 ? 0 : x; px < x + width && px < fb->width; ++px)
-            fb->pixels[(size_t)py * fb->width + px] = color;
+/* Weight is 0..256 so the whole blend is multiplies and a shift; the previous
+   per-channel integer division cost more than the rest of the sky pass. */
+static uint32_t lerp_rgb(uint32_t from, uint32_t to, int weight) {
+    const int back = 256 - weight;
+    const int r = (((int)((from >> 16) & 0xffu) * back) +
+                   ((int)((to >> 16) & 0xffu) * weight)) >> 8;
+    const int g = (((int)((from >> 8) & 0xffu) * back) +
+                   ((int)((to >> 8) & 0xffu) * weight)) >> 8;
+    const int b = (((int)(from & 0xffu) * back) +
+                   ((int)(to & 0xffu) * weight)) >> 8;
+    return ((uint32_t)r << 16) | ((uint32_t)g << 8) | (uint32_t)b;
 }
 
-static void draw_digit(Fbdev *fb, int x, int y, int digit, uint32_t color) {
+#define UNDERWATER 0x18407cu
+#define OUTLINE 0x101010u
+/* 0..256 weight of the background sample blended behind translucent water. */
+#define WATER_BLEND 96
+
+/* ------------------------------------------------------------------------- */
+/* HUD primitives                                                            */
+/* ------------------------------------------------------------------------- */
+
+static void rectangle(Fbdev *fb, int x, int y, int width, int height,
+                      uint32_t color) {
+    if (y + height <= 0 || x + width <= 0) return;
+    const int y0 = y < 0 ? 0 : y;
+    const int x0 = x < 0 ? 0 : x;
+    const int y1 = y + height < fb->height ? y + height : fb->height;
+    const int x1 = x + width < fb->width ? x + width : fb->width;
+    for (int py = y0; py < y1; ++py) {
+        uint32_t *row = &fb->pixels[(size_t)py * fb->width];
+        for (int px = x0; px < x1; ++px) row[px] = color;
+    }
+}
+
+static const uint8_t *glyph_for(char character) {
+    static const uint8_t glyphs[42][5] = {
+        {7,5,5,5,7}, {2,6,2,2,7}, {7,1,7,4,7}, {7,1,7,1,7},
+        {5,5,7,1,1}, {7,4,7,1,7}, {7,4,7,5,7}, {7,1,1,1,1},
+        {7,5,7,5,7}, {7,5,7,1,7},
+        {2,5,7,5,5}, {6,5,6,5,6}, {3,4,4,4,3}, {6,5,5,5,6},
+        {7,4,6,4,7}, {7,4,6,4,4}, {3,4,5,5,3}, {5,5,7,5,5},
+        {7,2,2,2,7}, {1,1,1,5,2}, {5,5,6,5,5}, {4,4,4,4,7},
+        {5,7,7,5,5}, {5,7,7,7,5}, {2,5,5,5,2}, {6,5,6,4,4},
+        {2,5,5,7,3}, {6,5,6,5,5}, {3,4,2,1,6}, {7,2,2,2,2},
+        {5,5,5,5,7}, {5,5,5,5,2}, {5,5,7,7,5}, {5,5,2,5,5},
+        {5,5,2,2,2}, {7,1,2,4,7},
+        {3,2,2,2,3}, {6,2,2,2,6}, /* '[' and ']' */
+        {4,2,1,2,4}, {1,2,4,2,1}, /* '>' and '<' */
+        {0,0,7,0,0}, {0,0,0,0,2}  /* '-' and '.' */
+    };
+    if (character >= '0' && character <= '9') return glyphs[character - '0'];
+    if (character >= 'A' && character <= 'Z')
+        return glyphs[10 + character - 'A'];
+    switch (character) {
+        case '[': return glyphs[36];
+        case ']': return glyphs[37];
+        case '>': return glyphs[38];
+        case '<': return glyphs[39];
+        case '-': return glyphs[40];
+        case '.': return glyphs[41];
+        default: return NULL;
+    }
+}
+
+static void draw_text(Fbdev *fb, int x, int y, const char *text,
+                      uint32_t color, int scale) {
+    for (const char *cursor = text; *cursor; ++cursor) {
+        if (*cursor == ' ') { x += 4 * scale; continue; }
+        if (*cursor == ':') {
+            rectangle(fb, x + scale, y + scale, scale, scale, color);
+            rectangle(fb, x + scale, y + 3 * scale, scale, scale, color);
+            x += 3 * scale;
+            continue;
+        }
+        if (*cursor == '*') {
+            rectangle(fb, x + scale, y + scale, 2 * scale, 2 * scale, color);
+            x += 4 * scale;
+            continue;
+        }
+        const uint8_t *glyph = glyph_for(*cursor);
+        if (glyph) {
+            for (int row = 0; row < 5; ++row)
+                for (int col = 0; col < 3; ++col)
+                    if (glyph[row] & (1u << (2 - col)))
+                        rectangle(fb, x + col * scale, y + row * scale,
+                                  scale, scale, color);
+        }
+        x += 4 * scale;
+    }
+}
+
+static int text_width(const char *text, int scale) {
+    int width = 0;
+    for (const char *cursor = text; *cursor; ++cursor)
+        width += *cursor == ' ' ? 4 * scale : 4 * scale;
+    return width;
+}
+
+static void draw_text_centered(Fbdev *fb, int y, const char *text,
+                               uint32_t color, int scale) {
+    draw_text(fb, (fb->width - text_width(text, scale)) / 2, y, text, color,
+              scale);
+}
+
+/* Draws a run of text on a dark backing bar. Every HUD label that is not
+   already inside a panel goes through this: at 240x240 the terrain behind the
+   text can be any brightness, and unbacked 5x7 text disappeared against grass
+   or snow. */
+static void draw_text_bar(Fbdev *fb, int x, int y, const char *text,
+                          uint32_t color, int scale) {
+    const int width = text_width(text, scale);
+    const int height = 5 * scale;
+    if (width <= 0) return;
+    rectangle(fb, x - 2, y - 2, width + 3, height + 4, 0x0d151d);
+    draw_text(fb, x, y, text, color, scale);
+}
+
+static void draw_text_bar_centered(Fbdev *fb, int y, const char *text,
+                                   uint32_t color, int scale) {
+    draw_text_bar(fb, (fb->width - text_width(text, scale)) / 2, y, text, color,
+                  scale);
+}
+
+static void draw_number(Fbdev *fb, int x, int y, int value, uint32_t color) {
     static const uint8_t glyphs[10][5] = {
         {7,5,5,5,7}, {2,6,2,2,7}, {7,1,7,4,7}, {7,1,7,1,7},
         {5,5,7,1,1}, {7,4,7,1,7}, {7,4,7,5,7}, {7,1,1,1,1},
         {7,5,7,5,7}, {7,5,7,1,7}
     };
-    if (digit < 0 || digit > 9) return;
+    if (value < 0) value = 0;
+    if (value > 99) value = 99;
+    const int digit = value < 10 ? 0 : value / 10;
+    if (value >= 10) {
+        for (int row = 0; row < 5; ++row)
+            for (int col = 0; col < 3; ++col)
+                if (glyphs[digit][row] & (1u << (2 - col)))
+                    rectangle(fb, x + col, y + row, 1, 1, color);
+    }
+    const int ones = value % 10;
+    const int offset = value >= 10 ? 4 : 0;
     for (int row = 0; row < 5; ++row)
         for (int col = 0; col < 3; ++col)
-            if (glyphs[digit][row] & (1u << (2 - col)))
-                rectangle(fb, x + col, y + row, 1, 1, color);
+            if (glyphs[ones][row] & (1u << (2 - col)))
+                rectangle(fb, x + offset + col, y + row, 1, 1, color);
+}
+
+/* Draws an 8x8 textured icon for hotbar item */
+static void draw_item_icon(Fbdev *fb, int dst_x, int dst_y, uint8_t id) {
+    if (dst_x < 0 || dst_y < 0 ||
+        dst_x + 8 > fb->width || dst_y + 8 > fb->height) return;
+    if (!atlas_loaded) {
+        rectangle(fb, dst_x, dst_y, 8, 8, pack(block_color(id)));
+        return;
+    }
+    const unsigned tile = tile_for_block(id, 1, 1);
+    for (int py = 0; py < 8; ++py) {
+        uint32_t *row = &fb->pixels[(size_t)(dst_y + py) * fb->width];
+        for (int px = 0; px < 8; ++px) {
+            if (atlas_alpha(tile, 4 + px, 4 + py) < 128) continue;
+            const Color sample = atlas_sample(tile, 4 + px, 4 + py);
+            row[dst_x + px] = pack(sample);
+        }
+    }
+}
+
+static const uint32_t PANEL_BG = 0x101a24;
+static const uint32_t PANEL_EDGE = 0x92a0a7;
+static const uint32_t TEXT_WHITE = 0xf0eedc;
+static const uint32_t TEXT_GOLD = 0xffd875;
+static const uint32_t TEXT_GOOD = 0x75ff88;
+static const uint32_t TEXT_BAD = 0xff8080;
+
+static void draw_panel(Fbdev *fb, int left, int top, int width, int height) {
+    rectangle(fb, left, top, width, height, PANEL_BG);
+    rectangle(fb, left, top, width, 2, PANEL_EDGE);
+    rectangle(fb, left, top + height - 2, width, 2, PANEL_EDGE);
+    rectangle(fb, left, top, 2, height, PANEL_EDGE);
+    rectangle(fb, left + width - 2, top, 2, height, PANEL_EDGE);
+}
+
+static void pickaxe_label(const Game *game, char *out, size_t out_size) {
+    if (game->pickaxe_tier == PICKAXE_WOOD) {
+        snprintf(out, out_size, "PICK WOOD %02u/%u",
+                 (unsigned)game->pickaxe_durability,
+                 (unsigned)PICKAXE_WOOD_DURABILITY);
+    } else if (game->pickaxe_tier == PICKAXE_STONE) {
+        snprintf(out, out_size, "PICK STONE %03u/%u",
+                 (unsigned)game->pickaxe_durability,
+                 (unsigned)PICKAXE_STONE_DURABILITY);
+    } else if (game->pickaxe_tier == PICKAXE_IRON) {
+        snprintf(out, out_size, "PICK IRON %03u/%u",
+                 (unsigned)game->pickaxe_durability,
+                 (unsigned)PICKAXE_IRON_DURABILITY);
+    } else if (game->pickaxe_tier == PICKAXE_DIAMOND) {
+        snprintf(out, out_size, "PICK DIAMOND %04u/%u",
+                 (unsigned)game->pickaxe_durability,
+                 (unsigned)PICKAXE_DIAMOND_DURABILITY);
+    } else {
+        snprintf(out, out_size, "NO PICKAXE");
+    }
 }
 
 static void draw_hotbar(Fbdev *fb, const Game *game) {
-    static const uint8_t item_ids[] = {BLOCK_GRASS, BLOCK_DIRT, BLOCK_STONE,
-                                       BLOCK_WOOD, BLOCK_LEAVES, BLOCK_PLANKS};
     const int slot_width = 18, gap = 2;
-    const int total_width = (int)(sizeof(item_ids)) * slot_width +
-                            ((int)sizeof(item_ids) - 1) * gap;
+    const int slots = MINENANO_HOTBAR_SLOTS;
+    const int total_width = slots * slot_width + (slots - 1) * gap;
     const int left = (fb->width - total_width) / 2;
     const int top = fb->height - 22;
-    for (int i = 0; i < (int)sizeof(item_ids); ++i) {
+    int selected_in_bar = 0;
+    for (int i = 0; i < slots; ++i)
+        if (MINENANO_HOTBAR[i] == game->selected_block) selected_in_bar = 1;
+    for (int i = 0; i < slots; ++i) {
         const int x = left + i * (slot_width + gap);
-        const uint8_t id = item_ids[i];
+        /* A block picked from the full catalog remains visible in the quick
+           bar even when it is outside the nine default travel shortcuts. */
+        const uint8_t id = (!selected_in_bar && i == slots - 1)
+                               ? game->selected_block : MINENANO_HOTBAR[i];
         rectangle(fb, x, top, slot_width, 20, 0x15202a);
-        const uint32_t border = id == game->selected_block ? 0xffd875 : 0x6c7981;
+        const uint32_t border = id == game->selected_block ? TEXT_GOLD : 0x6c7981;
         rectangle(fb, x, top, slot_width, 1, border);
         rectangle(fb, x, top + 19, slot_width, 1, border);
         rectangle(fb, x, top, 1, 20, border);
         rectangle(fb, x + slot_width - 1, top, 1, 20, border);
-        rectangle(fb, x + 3, top + 3, 8, 7, pack(block_color(id)));
-        const int count = game->inventory[id];
-        if (count >= 10) draw_digit(fb, x + 4, top + 12, count / 10, 0xf2f2df);
-        draw_digit(fb, x + (count >= 10 ? 9 : 7), top + 12,
-                   count % 10, 0xf2f2df);
+        draw_item_icon(fb, x + 5, top + 2, id);
+        draw_number(fb, x + 10, top + 12, game->inventory[id], 0xf2f2df);
+    }
+    /* The equipped tool and the selected block are read while playing, so
+       they get the larger font and a backing bar. */
+    char tool[32];
+    pickaxe_label(game, tool, sizeof(tool));
+    /* Left-aligned: the lower right corner belongs to the view model. */
+    draw_text_bar(fb, 6, top - 30, tool, 0x9fb0ba, 2);
+    draw_text_bar(fb, 6, top - 16, game_block_name(game->selected_block),
+                  TEXT_WHITE, 2);
+}
+
+static const char *const menu_labels[MENU_COUNT] = {
+    "RESUME", "SAVE GAME", "LOAD GAME", "NEW WORLD", "INVERT Y", "INVERT X",
+    "SENSITIVITY", "RENDER SIZE", "FPS LIMIT", "RENDER DIST", "LIGHTING",
+    "GAME MODE", "PERF OVERLAY", "CALIBRATE", "QUIT"
+};
+
+static const char *game_mode_name(uint8_t mode) {
+    return mode == GAME_MODE_CREATIVE ? "CREATIVE" : "SURVIVAL";
+}
+
+static const char *const sensitivity_names[SENS_COUNT] = {"LOW", "NORMAL", "HIGH"};
+static const char *const render_size_names[RENDER_SIZE_COUNT] = {
+    "AUTO", "240", "200", "176", "160"};
+static const char *const fps_names[FPS_LIMIT_COUNT] = {"30", "60", "OFF"};
+static const char *const render_dist_names[RENDER_DIST_COUNT] = {
+    "SHORT", "NORMAL", "FAR"};
+
+static void menu_value_text(const Game *game, int index, char *out,
+                            size_t out_size) {
+    if (game->menu_confirm && (index == MENU_NEW_WORLD || index == MENU_QUIT)) {
+        snprintf(out, out_size, "%s", "PRESS A");
+        return;
+    }
+    switch (index) {
+        case MENU_INVERT_Y:
+            snprintf(out, out_size, "%s", game->settings.invert_pitch ? "ON" : "OFF");
+            break;
+        case MENU_INVERT_X:
+            snprintf(out, out_size, "%s", game->settings.invert_x ? "ON" : "OFF");
+            break;
+        case MENU_SENSITIVITY:
+            snprintf(out, out_size, "%s",
+                     sensitivity_names[game->settings.sensitivity]);
+            break;
+        case MENU_RENDER_SIZE:
+            snprintf(out, out_size, "%s",
+                     render_size_names[game->settings.render_size]);
+            break;
+        case MENU_FPS_LIMIT:
+            snprintf(out, out_size, "%s", fps_names[game->settings.fps_limit]);
+            break;
+        case MENU_RENDER_DIST:
+            snprintf(out, out_size, "%s",
+                     render_dist_names[game->settings.render_dist <
+                                       RENDER_DIST_COUNT
+                                           ? game->settings.render_dist
+                                           : RENDER_DIST_NORMAL]);
+            break;
+        case MENU_LIGHTING:
+            snprintf(out, out_size, "%s",
+                     game->settings.lighting ? "ON" : "OFF");
+            break;
+        case MENU_GAME_MODE:
+            snprintf(out, out_size, "%s", game_mode_name(game->game_mode));
+            break;
+        case MENU_PERF_OVERLAY:
+            snprintf(out, out_size, "%s", game->perf_overlay ? "ON" : "OFF");
+            break;
+        default:
+            out[0] = '\0';
+            break;
     }
 }
 
-static int cast(const Game *game, float rx, float ry, float rz,
-                uint8_t *block, int *face_axis, int *face_step,
-                float *distance) {
-    const float px = game->x, py = game->y, pz = game->z;
-    int x = (int)floorf(px), y = (int)floorf(py), z = (int)floorf(pz);
+/* Performance overlay: the numbers a physical RG Nano session has to be
+   measured with, on the panel, because the device has no shell. Drawn on dark
+   bars like every other HUD label so it stays readable over any terrain.
+   `perf_rss_kib` is 0 where the platform cannot report it, shown as "--"
+   rather than as a misleading zero. */
+static void draw_perf_overlay(Fbdev *fb, const Game *game) {
+    if (!game->perf_overlay) return;
+    char line[40];
+    snprintf(line, sizeof(line), "FPS %d  %dMS",
+             (int)(game->perf_fps + 0.5f), (int)(game->perf_frame_ms + 0.5f));
+    draw_text_bar(fb, 6, 32, line, TEXT_GOOD, 1);
+    if (game->perf_rss_kib)
+        snprintf(line, sizeof(line), "RAM %uK", (unsigned)game->perf_rss_kib);
+    else
+        snprintf(line, sizeof(line), "RAM --");
+    draw_text_bar(fb, 6, 46, line, TEXT_GOOD, 1);
+    /* Frames the fixed-step loop had to drop because one overran MAX_SUBSTEPS.
+       An average hides these; the player feels them. */
+    if (game->perf_stall_frames) {
+        snprintf(line, sizeof(line), "STALL %u",
+                 (unsigned)game->perf_stall_frames);
+        draw_text_bar(fb, 6, 60, line, TEXT_BAD, 1);
+    }
+}
+
+/* PERFORMANCE CALIBRATION — the measurement screen.
+
+   The RG Nano has no shell, so this screen is where the device's numbers come
+   from: twelve timed primitives, each measured for a fixed wall-clock budget,
+   written to nano_profile.txt as device nanoseconds per unit of work. It is
+   the instrument that stands in for "I played for ten minutes and it felt
+   like 15 FPS".
+
+   It reads fields of `game->calib` and nothing else. The renderer does not
+   link the calibration module on purpose, so every build that only needs a
+   frame (the renderer smoke test, the LOD equivalence tests, the preview
+   captures) stays free of it. */
+static void format_per_unit(char *out, size_t out_size, const CalibStage *stage,
+                            double value) {
+    if (stage->unavailable) {
+        snprintf(out, out_size, "%s", "N/A");
+        return;
+    }
+    if (!stage->done) {
+        snprintf(out, out_size, "%s", "--");
+        return;
+    }
+    /* A frame is milliseconds by construction; the per-unit stages span from a
+       fraction of a nanosecond (a copied byte) to microseconds (a texture
+       fetch), so the unit is chosen from the value. */
+    if ((stage->unit && stage->unit[0] == 'F') || value >= 1.0e6)
+        snprintf(out, out_size, "%.1f MS", value / 1.0e6);
+    else if (value >= 1.0e3)
+        snprintf(out, out_size, "%.2f US", value / 1.0e3);
+    else if (value >= 1.0)
+        snprintf(out, out_size, "%.2f NS", value);
+    else
+        snprintf(out, out_size, "%.4f NS", value);
+}
+
+static void draw_calibration(Fbdev *fb, const Game *game) {
+    const Calib *calib = &game->calib;
+    rectangle(fb, 0, 0, fb->width, fb->height, 0x0b1218);
+    draw_text_centered(fb, 6, "PERFORMANCE", TEXT_GOLD, 2);
+    draw_text_centered(fb, 22, "CALIBRATION", TEXT_GOLD, 2);
+
+    /* Clamped: a stage index of CALIB_STAGE_COUNT is a legal resting place if
+       the run stops there, and indexing it would read past the array. */
+    const int stage = calib->stage < CALIB_STAGE_COUNT ? (int)calib->stage
+                                                       : CALIB_STAGE_COUNT - 1;
+    char line[48];
+    if (calib->finished)
+        snprintf(line, sizeof(line), "DONE IN %.1f S", calib->elapsed_seconds);
+    else
+        snprintf(line, sizeof(line), "%d/%d  %s", stage + 1, CALIB_STAGE_COUNT,
+                 calib->stages[stage].name ? calib->stages[stage].name : "");
+    draw_text_centered(fb, 40, line, TEXT_WHITE, 1);
+
+    const int bar_left = 12;
+    const int bar_top = 52;
+    const int bar_width = fb->width - 24;
+    rectangle(fb, bar_left, bar_top, bar_width, 6, 0x24313d);
+    int filled = (int)(calib->progress * (float)bar_width + 0.5f);
+    if (filled < 0) filled = 0;
+    if (filled > bar_width) filled = bar_width;
+    if (filled > 0) rectangle(fb, bar_left, bar_top, filled, 6, TEXT_GOLD);
+
+    /* One row per stage. A value appears the moment its stage finishes, so the
+       run reads as progress rather than as a frozen bar. */
+    const int row_height = 9;
+    int y = bar_top + 12;
+    for (int stage = 0; stage < CALIB_STAGE_COUNT; ++stage) {
+        const CalibStage *s = &calib->stages[stage];
+        char value[16];
+        format_per_unit(value, sizeof(value), s, calib->ns_per_unit[stage]);
+        draw_text(fb, 8, y, s->name ? s->name : "", TEXT_WHITE, 1);
+        const int width = text_width(value, 1);
+        draw_text(fb, fb->width - 8 - width, y, value,
+                  s->unavailable ? 0x6c7981 : TEXT_GOOD, 1);
+        y += row_height;
+    }
+    if (calib->finished) {
+        draw_text_centered(fb, y + 2,
+                           calib->wrote_profile
+                               ? "WROTE NANO_PROFILE.TXT"
+                               : "PROFILE WRITE FAILED",
+                           calib->wrote_profile ? TEXT_GOOD : TEXT_BAD, 1);
+        draw_text_centered(fb, y + 12, "B BACK", 0x9fb0ba, 1);
+    } else {
+        draw_text_centered(fb, y + 2, "B CANCEL", 0x9fb0ba, 1);
+    }
+}
+
+static void draw_menu(Fbdev *fb, const Game *game) {
+    const int scale = 2;
+    const int row_height = 5 * scale + 5;
+    const int panel_width = fb->width < 224 ? fb->width - 8 : 224;
+    const int panel_height = 26 + MENU_COUNT * row_height + 14;
+    const int left = (fb->width - panel_width) / 2;
+    const int top = (fb->height - panel_height) / 2;
+    draw_panel(fb, left, top, panel_width, panel_height);
+    draw_text(fb, left + 10, top + 8, "PAUSED", TEXT_GOLD, scale);
+    if (game->status_message != STATUS_NONE) {
+        const uint32_t color = game->status_message == STATUS_SAVE_FAILED ||
+                               game->status_message == STATUS_LOAD_FAILED ||
+                               game->status_message == STATUS_INVENTORY_FULL ||
+                               game->status_message == STATUS_NEED_MATERIALS ||
+                               game->status_message == STATUS_NO_WORLD
+                                   ? TEXT_BAD : TEXT_GOOD;
+        draw_text(fb, left + 10 + text_width("PAUSED", scale) + 8, top + 8,
+                  game_status_text(game->status_message), color, scale);
+    }
+    for (int i = 0; i < MENU_COUNT; ++i) {
+        const int row_top = top + 26 + i * row_height;
+        const int selected = i == game->menu_index;
+        if (selected) {
+            rectangle(fb, left + 6, row_top - 1, panel_width - 12, row_height - 2,
+                      0x24313d);
+            draw_text(fb, left + 8, row_top, ">", TEXT_GOLD, scale);
+        }
+        draw_text(fb, left + 18, row_top, menu_labels[i],
+                  selected ? TEXT_GOLD : TEXT_WHITE, scale);
+        char value[16];
+        menu_value_text(game, i, value, sizeof(value));
+        if (value[0]) {
+            const int width = text_width(value, scale);
+            draw_text(fb, left + panel_width - 12 - width, row_top, value,
+                      selected ? TEXT_GOLD : TEXT_WHITE, scale);
+        }
+    }
+    draw_text_centered(fb, top + panel_height - 12,
+                       game->menu_confirm ? "A CONFIRM  B CANCEL"
+                                          : "A SELECT  B RESUME  Y INVERT Y",
+                       0x9fb0ba, 1);
+    /* Also over the menu, so toggling it gives immediate feedback instead of
+       requiring a resume to find out whether it worked. */
+    draw_perf_overlay(fb, game);
+}
+
+static const char *const main_labels[MAIN_COUNT] = {
+    "CONTINUE", "NEW WORLD", "GAME MODE", "SETTINGS", "QUIT"
+};
+
+/* Startup menu: a full-screen title, so no world is rendered behind it. Rows
+   reuse the pause menu's labels and value formatting. */
+static void draw_main_menu(Fbdev *fb, const Game *game) {
+    rectangle(fb, 0, 0, fb->width, fb->height, 0x0b1218);
+    draw_text_centered(fb, 28, "MINENANO", TEXT_GOLD, 3);
+    draw_text_centered(fb, 56, "ORIGINAL VOXEL SANDBOX", 0x9fb0ba, 1);
+
+    const int scale = 2;
+    const int row_height = 5 * scale + 6;
+    const int settings_open = game->main_menu_settings != 0;
+    const int count = settings_open ? MAIN_SETTINGS_ITEM_COUNT + 1 : MAIN_COUNT;
+    const int panel_width = fb->width < 200 ? fb->width - 16 : 180;
+    const int panel_height = count * row_height + 10;
+    const int left = (fb->width - panel_width) / 2;
+    const int top = (fb->height - panel_height) / 2 + 14;
+    draw_panel(fb, left - 4, top - 5, panel_width + 8, panel_height);
+    for (int i = 0; i < count; ++i) {
+        const int row_top = top + i * row_height;
+        const int selected = i == game->main_menu_index;
+        if (selected) {
+            rectangle(fb, left, row_top - 2, panel_width, row_height - 3,
+                      0x24313d);
+            draw_text(fb, left + 2, row_top, ">", TEXT_GOLD, scale);
+        }
+        const char *label = "";
+        char value[16];
+        value[0] = '\0';
+        if (settings_open) {
+            if (i == 0) {
+                label = "BACK";
+            } else {
+                const uint8_t item = MAIN_SETTINGS_ITEMS[i - 1];
+                label = item < MENU_COUNT ? menu_labels[item] : "";
+                menu_value_text(game, item, value, sizeof(value));
+            }
+        } else {
+            label = main_labels[i];
+            if (i == MAIN_CONTINUE) {
+                snprintf(value, sizeof(value), "%s",
+                         game->main_menu_has_save ? "SAVED" : "NO SAVE");
+            } else if (i == MAIN_GAME_MODE) {
+                snprintf(value, sizeof(value), "%s",
+                         game_mode_name(game->game_mode));
+            }
+        }
+        draw_text(fb, left + 14, row_top, label,
+                  selected ? TEXT_GOLD : TEXT_WHITE, scale);
+        if (value[0]) {
+            const int width = text_width(value, scale);
+            draw_text(fb, left + panel_width - 4 - width, row_top, value,
+                      selected ? TEXT_GOLD : TEXT_WHITE, scale);
+        }
+    }
+    if (game->status_message != STATUS_NONE) {
+        const int bad = game->status_message == STATUS_LOAD_FAILED ||
+                        game->status_message == STATUS_NO_WORLD ||
+                        game->status_message == STATUS_SAVE_FAILED;
+        draw_text_centered(fb, fb->height - 30,
+                           game_status_text(game->status_message),
+                           bad ? TEXT_BAD : TEXT_GOOD, 1);
+    }
+    draw_text_centered(fb, fb->height - 16, "A SELECT   B BACK", 0x9fb0ba, 1);
+}
+
+static void draw_inventory(Fbdev *fb, const Game *game) {
+    enum { GRID_COLUMNS = 8, GRID_ROWS = 6, PAGE_SIZE = GRID_COLUMNS * GRID_ROWS };
+    const int cell_width = 25;
+    const int cell_height = 18;
+    int selected_index = 0;
+    for (int i = 0; i < MINENANO_BLOCK_COUNT; ++i) {
+        if (MINENANO_BLOCK_LIST[i] == game->selected_block) {
+            selected_index = i;
+            break;
+        }
+    }
+    const int pages = (MINENANO_BLOCK_COUNT + PAGE_SIZE - 1) / PAGE_SIZE;
+    const int page = selected_index / PAGE_SIZE;
+    const int panel_width = fb->width < 224 ? fb->width - 8 : 224;
+    /* Reserve a row for non-placeable Beta drops. Keeping them outside the
+       block grid prevents item IDs from ever being interpreted as blocks. */
+    const int panel_height = 43 + GRID_ROWS * cell_height + 84;
+    const int left = (fb->width - panel_width) / 2;
+    const int top = (fb->height - panel_height) / 2;
+    draw_panel(fb, left, top, panel_width, panel_height);
+    draw_text(fb, left + 10, top + 8, "INVENTORY", TEXT_GOLD, 2);
+    char page_label[16];
+    snprintf(page_label, sizeof(page_label), "%d-%d", page + 1, pages);
+    draw_text(fb, left + panel_width - 10 - text_width(page_label, 1),
+              top + 9, page_label, 0x9fb0ba, 1);
+    const int first = page * PAGE_SIZE;
+    const int visible = MINENANO_BLOCK_COUNT - first < PAGE_SIZE
+                            ? MINENANO_BLOCK_COUNT - first : PAGE_SIZE;
+    for (int slot = 0; slot < visible; ++slot) {
+        const int index = first + slot;
+        const uint8_t id = MINENANO_BLOCK_LIST[index];
+        const int col = slot % GRID_COLUMNS;
+        const int row = slot / GRID_COLUMNS;
+        const int x = left + 8 + col * cell_width;
+        const int row_top = top + 31 + row * cell_height;
+        const int selected = id == game->selected_block;
+        rectangle(fb, x, row_top, cell_width - 2, cell_height - 2,
+                  selected ? 0x394653 : 0x1a2630);
+        const uint32_t border = selected ? TEXT_GOLD : 0x56636b;
+        rectangle(fb, x, row_top, cell_width - 2, 1, border);
+        rectangle(fb, x, row_top + cell_height - 3, cell_width - 2, 1, border);
+        rectangle(fb, x, row_top, 1, cell_height - 2, border);
+        rectangle(fb, x + cell_width - 3, row_top, 1, cell_height - 2, border);
+        draw_item_icon(fb, x + 2, row_top + 2, id);
+        draw_number(fb, x + 13, row_top + 8, game->inventory[id], TEXT_WHITE);
+        if (selected) {
+            rectangle(fb, x + 1, row_top + 1, cell_width - 4, 1, TEXT_GOLD);
+        }
+    }
+    /* Separator, then the selected block in the larger font: it is the one
+       thing the player is choosing on this screen. */
+    rectangle(fb, left + 6, top + panel_height - 88, panel_width - 12, 1,
+              0x394653);
+    draw_text(fb, left + 8, top + panel_height - 84,
+              game_block_name(game->selected_block), TEXT_GOLD, 2);
+    char tool[32];
+    pickaxe_label(game, tool, sizeof(tool));
+    draw_text_centered(fb, top + panel_height - 70, tool, TEXT_WHITE, 1);
+    char materials[48];
+    snprintf(materials, sizeof(materials), "COAL %02u DIA %02u",
+             (unsigned)game->material_inventory[ITEM_COAL],
+             (unsigned)game->material_inventory[ITEM_DIAMOND]);
+    draw_text_centered(fb, top + panel_height - 56, materials, 0x9fb0ba, 1);
+    snprintf(materials, sizeof(materials), "RED %02u LAP %02u",
+             (unsigned)game->material_inventory[ITEM_REDSTONE_DUST],
+             (unsigned)game->material_inventory[ITEM_LAPIS_LAZULI]);
+    draw_text_centered(fb, top + panel_height - 44, materials, 0x9fb0ba, 1);
+    snprintf(materials, sizeof(materials), "IRON %02u GOLD %02u",
+             (unsigned)game->material_inventory[ITEM_IRON_INGOT],
+             (unsigned)game->material_inventory[ITEM_GOLD_INGOT]);
+    draw_text_centered(fb, top + panel_height - 32, materials, 0x9fb0ba, 1);
+    snprintf(materials, sizeof(materials), "STICK %02u FLINT %02u",
+             (unsigned)game->material_inventory[ITEM_STICK],
+             (unsigned)game->material_inventory[ITEM_FLINT]);
+    draw_text_centered(fb, top + panel_height - 20, materials, 0x9fb0ba, 1);
+    draw_text_centered(fb, top + panel_height - 8,
+                       "D PAD MOVE  B CLOSE", 0x9fb0ba, 1);
+}
+
+static const char *recipe_material_name(uint8_t id) {
+    switch (id) {
+    case ITEM_COAL: return "COAL";
+    case ITEM_DIAMOND: return "DIAMOND";
+    case ITEM_REDSTONE_DUST: return "REDSTONE";
+    case ITEM_LAPIS_LAZULI: return "LAPIS";
+    case ITEM_IRON_INGOT: return "IRON";
+    case ITEM_GOLD_INGOT: return "GOLD";
+    case ITEM_STICK: return "STICK";
+    case ITEM_FLINT: return "FLINT";
+    default: return "ITEM";
+    }
+}
+
+static unsigned recipe_inventory_count(const Game *game,
+                                       const RecipeIngredient *ingredient) {
+    return ingredient->kind == RECIPE_BLOCK
+               ? game->inventory[ingredient->id]
+               : game->material_inventory[ingredient->id];
+}
+
+static uint8_t recipe_preview_block(const RecipeIngredient *ingredient) {
+    if (ingredient->kind == RECIPE_BLOCK) return ingredient->id;
+    switch (ingredient->id) {
+    case ITEM_COAL: return BLOCK_COAL_ORE;
+    case ITEM_DIAMOND: return BLOCK_DIAMOND_ORE;
+    case ITEM_REDSTONE_DUST: return BLOCK_REDSTONE_ORE;
+    case ITEM_LAPIS_LAZULI: return BLOCK_LAPIS_ORE;
+    case ITEM_IRON_INGOT: return BLOCK_IRON_ORE;
+    case ITEM_GOLD_INGOT: return BLOCK_GOLD_ORE;
+    case ITEM_STICK: return BLOCK_WOOD;
+    default: return BLOCK_STONE;
+    }
+}
+
+static void draw_crafting(Fbdev *fb, const Game *game) {
+    const CraftRecipe *recipe = &MINENANO_CRAFT_RECIPES[game->crafting_selection];
+    const int width = fb->width < 220 ? fb->width - 8 : 212;
+    const int height = 142;
+    const int left = (fb->width - width) / 2;
+    const int top = (fb->height - height) / 2;
+    draw_panel(fb, left, top, width, height);
+    draw_text_centered(fb, top + 8, "CRAFTING TABLE", TEXT_GOLD, 2);
+    char selection[16];
+    snprintf(selection, sizeof(selection), "%u/%u",
+             (unsigned)game->crafting_selection + 1,
+             (unsigned)MINENANO_CRAFT_RECIPE_COUNT);
+    draw_text(fb, left + width - text_width(selection, 1) - 8, top + 12,
+              selection, 0x9fb0ba, 1);
+    draw_text_centered(fb, top + 28, recipe->name, TEXT_WHITE, 1);
+
+    const int cell = 15, gap = 2;
+    const int grid_x = left + 22, grid_y = top + 45;
+    for (int slot = 0; slot < 9; ++slot) {
+        const int x = grid_x + (slot % 3) * (cell + gap);
+        const int y = grid_y + (slot / 3) * (cell + gap);
+        rectangle(fb, x, y, cell, cell, 0x18232a);
+        if (recipe->pattern[slot]) {
+            const RecipeIngredient *ingredient =
+                &recipe->ingredients[recipe->pattern[slot] - 1];
+            rectangle(fb, x + 1, y + 1, cell - 2, cell - 2, 0x394653);
+            draw_item_icon(fb, x + 3, y + 3, recipe_preview_block(ingredient));
+        }
+    }
+    draw_text(fb, left + 80, top + 65, "->", TEXT_GOLD, 2);
+    if (recipe->output_kind == RECIPE_BLOCK) {
+        draw_item_icon(fb, left + 116, top + 61, recipe->output_id);
+        draw_number(fb, left + 128, top + 65, recipe->output_count, TEXT_WHITE);
+    } else {
+        draw_text(fb, left + 108, top + 68, "PICKAXE", TEXT_GOLD, 1);
+    }
+
+    char cost[40];
+    int cost_y = top + 99;
+    for (uint8_t i = 0; i < recipe->ingredient_count; ++i) {
+        const RecipeIngredient *ingredient = &recipe->ingredients[i];
+        const char *name = ingredient->kind == RECIPE_BLOCK
+                               ? game_block_name(ingredient->id)
+                               : recipe_material_name(ingredient->id);
+        snprintf(cost, sizeof(cost), "%s %02u/%02u", name,
+                 recipe_inventory_count(game, ingredient), ingredient->count);
+        draw_text(fb, left + 10, cost_y, cost,
+                  recipe_inventory_count(game, ingredient) >= ingredient->count
+                      ? 0x87d68b : TEXT_BAD, 1);
+        cost_y += 10;
+    }
+    const int ready = game_can_craft_recipe(game, game->crafting_selection);
+    draw_text(fb, left + width - text_width(ready ? "READY" : "NEED ITEMS", 1) - 10,
+              top + 101, ready ? "READY" : "NEED ITEMS",
+              ready ? 0x87d68b : TEXT_BAD, 1);
+    draw_text_centered(fb, top + height - 13, "UP DOWN RECIPE  A MAKE  B CLOSE",
+                       0x9fb0ba, 1);
+}
+
+static void draw_furnace(Fbdev *fb, const Game *game) {
+    const FurnaceEntity *f = game_furnace_at(game, game->target_x,
+                                              game->target_y, game->target_z);
+    const int width = fb->width < 210 ? fb->width - 8 : 210;
+    const int height = 118;
+    const int left = (fb->width - width) / 2;
+    const int top = (fb->height - height) / 2;
+    draw_panel(fb, left, top, width, height);
+    draw_text_centered(fb, top + 9, "FURNACE", TEXT_GOLD, 2);
+    const char *labels[3] = {"INPUT", "FUEL", "OUTPUT"};
+    char value[32];
+    const int row_y[3] = {top + 31, top + 50, top + 69};
+    for (int i = 0; i < 3; ++i) {
+        rectangle(fb, left + 10, row_y[i] - 2, width - 20, 16,
+                  game->furnace_selection == i ? 0x394653 : 0x1a2630);
+        draw_text(fb, left + 16, row_y[i], labels[i],
+                  game->furnace_selection == i ? TEXT_GOLD : TEXT_WHITE, 1);
+        uint8_t id = 0, count = 0;
+        if (f) {
+            if (i == 0) { id = f->input_id; count = f->input_count; }
+            if (i == 1) { id = f->fuel_id; count = f->fuel_count; }
+            if (i == 2) { id = f->output_id; count = f->output_count; }
+        }
+        if (count) {
+            if (id == BLOCK_IRON_ORE || id == BLOCK_GOLD_ORE ||
+                id == BLOCK_PLANKS || id == BLOCK_WOOD)
+                snprintf(value, sizeof(value), "%s %02u", game_block_name(id), count);
+            else {
+                const char *mat = id == ITEM_COAL ? "COAL" :
+                    id == ITEM_STICK ? "STICK" :
+                    id == ITEM_IRON_INGOT ? "IRON" : "GOLD";
+                snprintf(value, sizeof(value), "%s %02u", mat, count);
+            }
+        } else snprintf(value, sizeof(value), "EMPTY");
+        draw_text(fb, left + width - text_width(value, 1) - 16, row_y[i],
+                  value, TEXT_WHITE, 1);
+    }
+    if (f && f->cook_ticks) {
+        const int bar_width = (width - 24) * f->cook_ticks / 200;
+        rectangle(fb, left + 12, top + 91, width - 24, 4, 0x24313a);
+        rectangle(fb, left + 12, top + 91, bar_width, 4, TEXT_GOLD);
+    }
+    draw_text_centered(fb, top + 101, "UP DOWN SELECT  A MOVE  B CLOSE",
+                       0x9fb0ba, 1);
+}
+
+/* ------------------------------------------------------------------------- */
+/* Ray casting                                                               */
+/* ------------------------------------------------------------------------- */
+
+static void uv_from_frac(float u, float v, int *tx, int *ty) {
+    u -= (float)minenano_floorf(u);
+    v -= (float)minenano_floorf(v);
+    *tx = (int)(u * (float)TILE_SIZE);
+    *ty = (int)((1.0f - v) * (float)TILE_SIZE);
+    if (*tx < 0) *tx = 0;
+    if (*tx >= TILE_SIZE) *tx = TILE_SIZE - 1;
+    if (*ty < 0) *ty = 0;
+    if (*ty >= TILE_SIZE) *ty = TILE_SIZE - 1;
+}
+
+/* Sample the face UV of an entry hit without a second DDA; used by cutout. */
+static int face_uv(const Game *game, float rx, float ry, float rz,
+                   int face_axis, float distance, int *tx, int *ty) {
+    const float hit_x = game->x + rx * distance;
+    const float hit_y = game->y + ry * distance;
+    const float hit_z = game->z + rz * distance;
+    float u, v;
+    if (face_axis == 0) { u = hit_z; v = hit_y; }
+    else if (face_axis == 1) { u = hit_x; v = hit_z; }
+    else { u = hit_x; v = hit_y; }
+    uv_from_frac(u, v, tx, ty);
+    return 1;
+}
+
+/* Cheap AO: count solid cells ringing the face the ray entered through (the
+   cell just outside the hit face, offset along the two tangent axes), then
+   bias downward faces. Four accessor lookups per hit pixel approximate
+   smooth lighting without per-corner work. UNLOADED neighbors count as
+   solid so streaming borders carry contact shadow, not a light seam. */
+/* AO probe. The four probes ring one face and stay within +/-1 of the hit, so
+   they almost always share the already-resolved column; reading it directly
+   avoids four out-of-line world_get_block calls per hit pixel. Probes that
+   cross into a neighbouring chunk fall back to the accessor.
+   `unloaded` says the column holding the face is known not to be resident —
+   every probe inside the world then reads UNLOADED, which this function counts
+   as solid, so the four lookups can only reproduce a constant. That is the
+   LOD1 horizon case, and it was the single largest avoidable per-pixel cost
+   the distant level added: about seven world lookups per distant pixel for a
+   value that never varied. See PERFORMANCE.md, "Iteration 18". */
+static int ao_probe(const Game *game, const WorldColumnView *view,
+                    int have_view, int unloaded, int x, int y, int z) {
+    if (y < 0 || y >= WORLD_HEIGHT) return 0;
+    if (x < 0 || x >= WORLD_WIDTH || z < 0 || z >= WORLD_DEPTH) return 0;
+    if (unloaded) return 1;   /* UNLOADED counts as solid */
+    if (have_view && (x >> 4) == view->chunk_x && (z >> 4) == view->chunk_z) {
+        const size_t idx = (size_t)(y & 15) * 256 + (size_t)(z & 15) * 16 +
+                           (size_t)(x & 15) +
+                           (size_t)(y >> 4) * (size_t)WORLD_SECTION_BLOCKS;
+        return view->blocks[idx] != BLOCK_AIR;
+    }
+    uint8_t value = BLOCK_AIR;
+    LOD_STAT_WORLD_LOOKUP();
+    const WorldAccess status = world_get_block(game->world, x, y, z, &value);
+    if (status == WORLD_ACCESS_OUTSIDE) return 0;
+    if (status != WORLD_ACCESS_OK) return 1;   /* UNLOADED counts as solid */
+    return value != BLOCK_AIR;
+}
+
+static float face_ao(const Game *game, int axis, int step,
+                     int bx, int by, int bz) {
+    int px = bx, py = by, pz = bz;
+    if (axis == 0) px -= step;
+    else if (axis == 1) py -= step;
+    else pz -= step;
+    WorldColumnView view;
+    LOD_STAT_WORLD_LOOKUP();
+    const WorldAccess access =
+        world_resolve_column(game->world, px >> 4, pz >> 4, &view);
+    const int have_view = access == WORLD_ACCESS_OK;
+    const int unloaded = access == WORLD_ACCESS_UNLOADED;
+    int n;
+    if (axis == 0)
+        n = ao_probe(game, &view, have_view, unloaded, px, py + 1, pz) +
+            ao_probe(game, &view, have_view, unloaded, px, py - 1, pz) +
+            ao_probe(game, &view, have_view, unloaded, px, py, pz + 1) +
+            ao_probe(game, &view, have_view, unloaded, px, py, pz - 1);
+    else if (axis == 1)
+        n = ao_probe(game, &view, have_view, unloaded, px + 1, py, pz) +
+            ao_probe(game, &view, have_view, unloaded, px - 1, py, pz) +
+            ao_probe(game, &view, have_view, unloaded, px, py, pz + 1) +
+            ao_probe(game, &view, have_view, unloaded, px, py, pz - 1);
+    else
+        n = ao_probe(game, &view, have_view, unloaded, px + 1, py, pz) +
+            ao_probe(game, &view, have_view, unloaded, px - 1, py, pz) +
+            ao_probe(game, &view, have_view, unloaded, px, py + 1, pz) +
+            ao_probe(game, &view, have_view, unloaded, px, py - 1, pz);
+    float ao = 1.0f - 0.07f * (float)n;
+    if (axis == 1 && step > 0) ao *= 0.88f; /* Y- faces sit in extra shade */
+    if (ao < 0.55f) ao = 0.55f;
+    return ao;
+}
+
+/* Voxel DDA over the chunk window. See cast() below. */
+/* Streaming sentinel: a ray that reaches an unloaded column returns this
+   pseudo-block so the pixel shades as fog/haze instead of sampling the
+   atlas at a bogus tile. */
+#define BLOCK_UNLOADED 255u
+
+/* The pre-LOD behaviour, kept as a function so the A/B switch and the
+   "no LOD cache yet" case both land on it: the ray stops in haze at the point
+   where it left the resident window. Returning "no hit" here would turn the
+   horizon into sky and make every comparison meaningless. */
+static int handoff_haze(float travelled, int entered_axis, int entered_step,
+                        int block_x, int block_y, int block_z, uint8_t *block,
+                        int *face_axis, int *face_step, float *distance,
+                        int *hit_bx, int *hit_by, int *hit_bz) {
+    *block = BLOCK_UNLOADED;
+    *face_axis = entered_axis;
+    *face_step = entered_step;
+    *distance = travelled;
+    *hit_bx = block_x;
+    *hit_by = block_y;
+    *hit_bz = block_z;
+    return 1;
+}
+
+/* Where a cast() stopped. A detailed hit reports the live state of the walk:
+   the cell it was standing in, the crossing t values it held, the distance and
+   face it entered that cell by, the iterations it had spent, the cell's index
+   into the resolved column, and the column itself. The water re-cast continues
+   from exactly this state, so the continuation visits the cells the original
+   ray would have visited next, with the same arithmetic and the same rounding:
+   the equality is structural rather than something that has to survive a
+   different float contraction on the device. Rebuilding the state from the
+   cell and the entry distance would be mathematically equivalent but would
+   also lose the budget bookkeeping `steps_used` carries.
+   A hit the distant level produced reports LOD1 cell coordinates instead and
+   carries no detailed state at all, which is what `distant` says; the re-cast
+   then walks from the camera origin exactly as it did before the continuation
+   existed. */
+typedef struct {
+    int x, y, z;          /* cell the walk stopped in */
+    float tx, ty, tz;     /* next crossing per axis, as the walk held it */
+    float travelled;      /* distance at which the ray entered the cell */
+    int axis, step;       /* face the ray entered that cell through */
+    int steps_used;       /* walk iterations spent reaching that cell */
+    size_t index;         /* cell index into the resolved column */
+    WorldColumnView view; /* the column the cell was read from */
+    int distant;          /* 1: not a detailed-walk landing */
+} CastLanding;
+
+/* Distant traversal in LOD1 space, entered where the detailed window ends.
+ *
+ * A LOD1 cell covers 2x2x2 blocks and is generated from the seed, so this can
+ * show terrain far outside the resident window without a single extra
+ * detailed column. The DDA runs in LOD units — the origin is halved, the
+ * direction is unchanged, so a t of 1 is 2 blocks — and starts from the exact
+ * cell the ray already occupies rather than re-walking from the origin.
+ *
+ * An ungenerated cell returns haze, never air: a hole in the horizon cache
+ * must not read as sky. */
+static int cast_lod1_impl(const Game *game, float rx, float ry, float rz,
+                          int pass_water, float base_t, int base_axis,
+                          int base_step, int block_x, int block_y, int block_z,
+                          uint8_t *block, int *face_axis, int *face_step,
+                          float *distance, int *hit_bx, int *hit_by,
+                          int *hit_bz) {
+    const Lod *lod = game->lod;
+    if (!lod) return 0;
+    LOD_STAT_RAY(lod1_rays);
+    /* Direct chunk view: instead of a probe call per step, hold the current
+       LOD1 chunk's cell array and index it inline. A ray crosses a chunk
+       boundary every ~16 cells, so the resolution cost amortises over the
+       walk and the per-step work drops to a bounds check and a load. The
+       pointers are valid until the next stream/window call, which cannot
+       happen mid-frame. view_chunk == -1 forces the first resolve. */
+    const uint8_t *view_cells = NULL;
+    const uint8_t *view_sections = NULL;
+    int view_chunk_x = -1, view_chunk_z = -1;
+    const int use_probe_cache = lod1_probe_cache_enabled;
+    const float ox = game->x * 0.5f, oy = game->y * 0.5f, oz = game->z * 0.5f;
+    int cx = block_x >> 1, cy = block_y >> 1, cz = block_z >> 1;
     const int sx = rx < 0.0f ? -1 : 1;
     const int sy = ry < 0.0f ? -1 : 1;
     const int sz = rz < 0.0f ? -1 : 1;
     const float ddx = rx == 0.0f ? 1.0e30f : fabsf(1.0f / rx);
     const float ddy = ry == 0.0f ? 1.0e30f : fabsf(1.0f / ry);
     const float ddz = rz == 0.0f ? 1.0e30f : fabsf(1.0f / rz);
-    float tx = rx < 0.0f ? (px - x) * ddx : (x + 1.0f - px) * ddx;
-    float ty = ry < 0.0f ? (py - y) * ddy : (y + 1.0f - py) * ddy;
-    float tz = rz < 0.0f ? (pz - z) * ddz : (z + 1.0f - pz) * ddz;
-    int entered_axis = 0, entered_step = 0;
-    float travelled = 0.0f;
-    for (int step = 0; step < 40; ++step) {
-        if (y >= WORLD_Y) { *block = BLOCK_AIR; return 0; }
-        if (y < 0 || x < 0 || x >= WORLD_X || z < 0 || z >= WORLD_Z) {
-            *block = BLOCK_BEDROCK;
-            *face_axis = entered_axis;
-            *face_step = entered_step;
-            *distance = travelled;
-            return 1;
+    float tx =
+        rx < 0.0f ? (ox - (float)cx) * ddx : ((float)cx + 1.0f - ox) * ddx;
+    float ty =
+        ry < 0.0f ? (oy - (float)cy) * ddy : ((float)cy + 1.0f - oy) * ddy;
+    float tz =
+        rz < 0.0f ? (oz - (float)cz) * ddz : ((float)cz + 1.0f - oz) * ddz;
+    int entered_axis = base_axis, entered_step = base_step;
+    /* Distance from the camera to the cell the detailed walk handed over, in
+       LOD1 cell units: the walk already measured it in blocks, so a ray that
+       hits on the very first LOD1 cell reports the handoff distance instead
+       of zero (which would place the surface behind where LOD0 stopped). */
+    float travelled = base_t;
+    const int max_cell_x = WORLD_WIDTH / LOD1_CELL;
+    const int max_cell_y = WORLD_HEIGHT / LOD1_CELL;
+    const int max_cell_z = WORLD_DEPTH / LOD1_CELL;
+    for (int step = 0; step < LOD1_MAX_STEPS; ++step) {
+        /* Post-fog cap (default ON, adopted): stop a level or descending
+           ray the moment its distance reaches the fog clamp. Checked before
+           the probe, so a capped step never probes. The predicate is the same
+           expression shade_hit evaluates, not `distance >= fog`: that is what
+           makes "the stopped pixel equals the colour the walk would have
+           reached" arithmetic instead of an approximation. */
+        if (lod1_post_fog_cap_enabled && ry <= 0.0f) {
+            const float d_blocks = travelled * (float)LOD1_CELL;
+            if (d_blocks * (1.0f / ray_fog_distance) >= MAX_FOG) {
+                LOD_STAT_RAY(lod1_cap_stops);
+                return handoff_haze(d_blocks, entered_axis, entered_step,
+                                    cx * LOD1_CELL, cy * LOD1_CELL,
+                                    cz * LOD1_CELL, block, face_axis,
+                                    face_step, distance, hit_bx, hit_by,
+                                    hit_bz);
+            }
         }
-        const uint8_t id = game_block(game, x, y, z);
-        if (id != BLOCK_AIR) {
-            *block = id;
-            *face_axis = entered_axis;
-            *face_step = entered_step;
-            *distance = travelled;
-            return 1;
+        LOD_STAT(1, 1);
+        /* Past this distance the shading has already clamped to MAX_FOG. The
+           step is still counted: with the cap OFF these counters are the pool
+           the cap could remove (lod1_fog_steps_down is 0 with the cap ON by
+           construction — those steps are stopped above), and lod1_fog_steps_up
+           is the climbing pool the cap must never touch. */
+        if (travelled * (float)LOD1_CELL >= MAX_FOG * ray_fog_distance) {
+            LOD_STAT_RAY(lod1_fog_steps);
+            if (ry > 0.0f) LOD_STAT_RAY(lod1_fog_steps_up);
+            else LOD_STAT_RAY(lod1_fog_steps_down);
         }
-        if (tx < ty && tx < tz) {
-            travelled = tx; x += sx; tx += ddx;
-            entered_axis = 1; entered_step = sx;
-        } else if (ty < tz) {
-            travelled = ty; y += sy; ty += ddy;
-            entered_axis = 0; entered_step = sy;
+        /* Occupancy skip, one level up from the detailed walk's: a section
+           whose every cell is air cannot stop this ray, so treat the cell as
+           air and advance to the plane where the ray leaves the section. The
+           flag is only ever set when the whole section is air, and the probe
+           returns the cell value from the same chunk lookup, so a skipping
+           step is byte-identical to the plain one — proven by the A/B in
+           tests/lod_benchmark.c. Most of the distant walk is the open sky
+           above the terrain, which is where its length actually was. */
+        int section_empty = 0;
+        LOD_STAT_RAY(lod_lookups);
+        uint8_t cell;
+        const int chunk_x = cx / LOD1_CHUNK_CELLS_X;
+        const int chunk_z = cz / LOD1_CHUNK_CELLS_Z;
+        if (use_probe_cache && chunk_x == view_chunk_x &&
+            chunk_z == view_chunk_z && view_cells != NULL) {
+            /* Fast path: same chunk as the last step - index the array
+               directly, no call. */
+            const int lx = cx - chunk_x * LOD1_CHUNK_CELLS_X;
+            const int lz = cz - chunk_z * LOD1_CHUNK_CELLS_Z;
+            cell = view_cells[(size_t)cy * (LOD1_CHUNK_CELLS_X *
+                                            LOD1_CHUNK_CELLS_Z) +
+                              (size_t)lz * LOD1_CHUNK_CELLS_X +
+                              (size_t)lx];
+            const int section = cy / LOD1_SECTION_CELLS;
+            section_empty =
+                section < LOD1_SECTIONS_Y ? view_sections[section] != 0 : 0;
+        } else if (use_probe_cache) {
+            /* Chunk boundary crossed (or first step): resolve once. */
+            view_cells = lod1_chunk_view(lod, chunk_x, chunk_z,
+                                         &view_sections);
+            view_chunk_x = chunk_x;
+            view_chunk_z = chunk_z;
+            if (view_cells == NULL) {
+                cell = LOD1_UNKNOWN;
+            } else {
+                const int lx = cx - chunk_x * LOD1_CHUNK_CELLS_X;
+                const int lz = cz - chunk_z * LOD1_CHUNK_CELLS_Z;
+                cell = view_cells[(size_t)cy * (LOD1_CHUNK_CELLS_X *
+                                                LOD1_CHUNK_CELLS_Z) +
+                                  (size_t)lz * LOD1_CHUNK_CELLS_X +
+                                  (size_t)lx];
+                const int section = cy / LOD1_SECTION_CELLS;
+                section_empty =
+                    section < LOD1_SECTIONS_Y ? view_sections[section] != 0
+                                              : 0;
+            }
         } else {
-            travelled = tz; z += sz; tz += ddz;
-            entered_axis = 2; entered_step = sz;
+            cell = lod1_probe(lod, cx, cy, cz, &section_empty);
         }
-        if (x < 0 || x >= WORLD_X || y < 0 || z < 0 || z >= WORLD_Z) {
+        if (cell == LOD1_UNKNOWN) LOD_STAT_RAY(lod_cache_misses);
+        else LOD_STAT_RAY(lod_cache_hits);
+        const int skipping = lod1_section_skip_enabled && section_empty;
+        if (cell == LOD1_UNKNOWN) {
+            LOD_STAT_RAY(lod1_unknown);
+            *block = BLOCK_UNLOADED;   /* haze, never air */
+            *face_axis = entered_axis;
+            *face_step = entered_step;
+            *distance = travelled * (float)LOD1_CELL;
+            *hit_bx = cx * LOD1_CELL;
+            *hit_by = cy * LOD1_CELL;
+            *hit_bz = cz * LOD1_CELL;
+            return 1;
+        }
+        if (cell != BLOCK_AIR && !(pass_water && block_is_water(cell))) {
+            *block = cell;
+            *face_axis = entered_axis;
+            *face_step = entered_step;
+            *distance = travelled * (float)LOD1_CELL;
+            *hit_bx = cx * LOD1_CELL;
+            *hit_by = cy * LOD1_CELL;
+            *hit_bz = cz * LOD1_CELL;
+#ifdef MINENANO_TESTING
+            if (lod_stats_enabled &&
+                *distance > (float)lod_stats.lod1_hit_max_blocks)
+                lod_stats.lod1_hit_max_blocks = (int32_t)*distance;
+#endif
+            return 1;
+        }
+        int jumped = 0;
+        if (skipping) {
+            /* Jump to the plane where the ray leaves the current 16^3-cell
+               section: the smallest t at which it crosses one of the box
+               faces, in cell units, measured from the same origin the tx/ty/tz
+               walk uses. Same tie-break order as the one-cell path below, and
+               the same guard against a graze that would compute the exit we
+               already sit on — jumping only on strict progress means the
+               fallback one-cell step always advances, so the walk can never
+               stall or cycle. */
+            const int sec_x = cx & ~(LOD1_SECTION_CELLS - 1);
+            const int sec_y = cy & ~(LOD1_SECTION_CELLS - 1);
+            const int sec_z = cz & ~(LOD1_SECTION_CELLS - 1);
+            float bx = 1.0e30f, by = 1.0e30f, bz = 1.0e30f;
+            if (rx > 0.0f)
+                bx = ((float)(sec_x + LOD1_SECTION_CELLS) - ox) / rx;
+            else if (rx < 0.0f)
+                bx = ((float)sec_x - ox) / rx;
+            if (ry > 0.0f)
+                by = ((float)(sec_y + LOD1_SECTION_CELLS) - oy) / ry;
+            else if (ry < 0.0f)
+                by = ((float)sec_y - oy) / ry;
+            if (rz > 0.0f)
+                bz = ((float)(sec_z + LOD1_SECTION_CELLS) - oz) / rz;
+            else if (rz < 0.0f)
+                bz = ((float)sec_z - oz) / rz;
+            int axis;
+            if (bx < by && bx < bz) axis = 0;
+            else if (by < bz) axis = 1;
+            else axis = 2;
+            const float exit_t = axis == 0 ? bx : (axis == 1 ? by : bz);
+            if (exit_t > travelled) {
+                LOD_STAT_RAY(section_skips_lod1);
+                travelled = exit_t;
+                /* The crossed axis lands exactly one cell past its face; the
+                   other two come from the exit position, because a ray climbs
+                   up to 16 cells inside the section and drifts sideways while
+                   it does. */
+                if (axis == 0) {
+                    cx = rx > 0.0f ? sec_x + LOD1_SECTION_CELLS : sec_x - 1;
+                    cy = minenano_floorf(oy + ry * travelled);
+                    cz = minenano_floorf(oz + rz * travelled);
+                } else if (axis == 1) {
+                    cy = ry > 0.0f ? sec_y + LOD1_SECTION_CELLS : sec_y - 1;
+                    cx = minenano_floorf(ox + rx * travelled);
+                    cz = minenano_floorf(oz + rz * travelled);
+                } else {
+                    cz = rz > 0.0f ? sec_z + LOD1_SECTION_CELLS : sec_z - 1;
+                    cx = minenano_floorf(ox + rx * travelled);
+                    cy = minenano_floorf(oy + ry * travelled);
+                }
+                entered_axis = axis;
+                entered_step = axis == 0 ? sx : (axis == 1 ? sy : sz);
+                /* The incremental tx/ty/tz updates assume a one-cell move, so
+                   the jump rebuilds them for the new cell. */
+                tx = rx < 0.0f ? (ox - (float)cx) * ddx
+                               : ((float)cx + 1.0f - ox) * ddx;
+                ty = ry < 0.0f ? (oy - (float)cy) * ddy
+                               : ((float)cy + 1.0f - oy) * ddy;
+                tz = rz < 0.0f ? (oz - (float)cz) * ddz
+                               : ((float)cz + 1.0f - oz) * ddz;
+                LOD_STAT_RAY(section_skips);
+                jumped = 1;
+            }
+        }
+        if (!jumped) {
+            if (tx < ty && tx < tz) {
+                travelled = tx; cx += sx; tx += ddx;
+                entered_axis = 0; entered_step = sx;
+            } else if (ty < tz) {
+                travelled = ty; cy += sy; ty += ddy;
+                entered_axis = 1; entered_step = sy;
+            } else {
+                travelled = tz; cz += sz; tz += ddz;
+                entered_axis = 2; entered_step = sz;
+            }
+        }
+        if (cx < 0 || cx >= max_cell_x || cy < 0 || cy >= max_cell_y || cz < 0 ||
+            cz >= max_cell_z) {
+            /* Left the finite world: no hit, but still report where, so a
+               caller can tell "the world ended" from "there was no data". */
+            LOD_STAT_RAY(miss_lod1);
+            *face_axis = entered_axis;
+            *face_step = entered_step;
+            *distance = travelled * (float)LOD1_CELL;
+            *hit_bx = cx * LOD1_CELL;
+            *hit_by = cy * LOD1_CELL;
+            *hit_bz = cz * LOD1_CELL;
             *block = BLOCK_AIR;
             return 0;
         }
     }
+    /* Step budget exhausted: haze, never sky. Sky would open a hole wherever
+       the budget runs out, which is exactly what the horizon must not do. */
+    LOD_STAT_RAY(lod1_budget);
+    return handoff_haze(travelled * (float)LOD1_CELL, entered_axis,
+                        entered_step, cx * LOD1_CELL, cy * LOD1_CELL,
+                        cz * LOD1_CELL, block, face_axis, face_step, distance,
+                        hit_bx, hit_by, hit_bz);
+}
+
+/* Single exit point for "the detailed window ended here": continues the ray in
+   LOD1 when the distant level is enabled, otherwise stops it in haze exactly
+   where the pre-LOD renderer did. */
+static int handoff_distant(const Game *game, float rx, float ry, float rz,
+                           int pass_water, float travelled, int entered_axis,
+                           int entered_step, int block_x, int block_y,
+                           int block_z, CastLanding *landing, uint8_t *block,
+                           int *face_axis, int *face_step, float *distance,
+                           int *hit_bx, int *hit_by, int *hit_bz) {
+    /* Nothing that comes back from here is a detailed-walk landing: the ray
+       left the resident window, so what stops it is distant-level cell data or
+       the haze standing in for "no data there". A re-cast must not resume
+       from coordinates the detailed walk never stood in. */
+    if (landing != NULL) landing->distant = 1;
+    if (lod_enabled && game->lod) {
+        PROF_ENTER_LOD1();
+        const int result = cast_lod1_impl(
+            game, rx, ry, rz, pass_water, travelled * 0.5f, entered_axis,
+            entered_step, block_x, block_y, block_z, block, face_axis,
+            face_step, distance, hit_bx, hit_by, hit_bz);
+        PROF_LEAVE_LOD1();
+        /* A real LOD1 terrain hit is a pixel the distant level actually
+           produced; BLOCK_UNLOADED is the haze that stands in for "no data
+           here", and must not be counted as horizon. */
+        if (result && *block != BLOCK_UNLOADED) LOD_STAT_RAY(lod1_hit_pixels);
+        return result;
+    }
+    return handoff_haze(travelled, entered_axis, entered_step, block_x,
+                        block_y, block_z, block, face_axis, face_step, distance,
+                        hit_bx, hit_by, hit_bz);
+}
+
+static int cast_impl(const Game *game, float rx, float ry, float rz,
+                     int pass_water, const CastLanding *resume,
+                     CastLanding *landing, uint8_t *block, int *face_axis,
+                     int *face_step, float *distance, int *hit_bx, int *hit_by,
+                     int *hit_bz) {
+    LOD_STAT_RAY(rays);
+    const float px = game->x, py = game->y, pz = game->z;
+    int x, y, z;
+    float tx, ty, tz;
+    float travelled;
+    int entered_axis, entered_step;
+    WorldColumnView view;
+    const uint8_t *blocks;
+    size_t index;
+    if (resume != NULL) {
+        /* Continuation: adopt the position, the crossing t values and the
+           resolved column the earlier cast stopped with, so the loop below
+           carries on rather than restarts. Nothing here is recomputed, which
+           is what keeps the two walks bit-identical. */
+        x = resume->x;
+        y = resume->y;
+        z = resume->z;
+        tx = resume->tx;
+        ty = resume->ty;
+        tz = resume->tz;
+        travelled = resume->travelled;
+        entered_axis = resume->axis;
+        entered_step = resume->step;
+        view = resume->view;
+        blocks = view.blocks;
+        index = resume->index;
+        if (landing != NULL) landing->distant = 0;
+    } else {
+        x = minenano_floorf(px);
+        y = minenano_floorf(py);
+        z = minenano_floorf(pz);
+        const float ddx = rx == 0.0f ? 1.0e30f : fabsf(1.0f / rx);
+        const float ddy = ry == 0.0f ? 1.0e30f : fabsf(1.0f / ry);
+        const float ddz = rz == 0.0f ? 1.0e30f : fabsf(1.0f / rz);
+        tx = rx < 0.0f ? (px - (float)x) * ddx : ((float)x + 1.0f - px) * ddx;
+        ty = ry < 0.0f ? (py - (float)y) * ddy : ((float)y + 1.0f - py) * ddy;
+        tz = rz < 0.0f ? (pz - (float)z) * ddz : ((float)z + 1.0f - pz) * ddz;
+        if (x < 0 || x >= WORLD_WIDTH || y < 0 || y >= WORLD_HEIGHT ||
+            z < 0 || z >= WORLD_DEPTH) {
+            LOD_STAT_RAY(miss_init);
+            LOD_STAT_STEPS(0);
+            *block = BLOCK_AIR;
+            return 0;
+        }
+        travelled = 0.0f;
+        entered_axis = 0;
+        entered_step = 0;
+        /* The DDA resolves the resident column once per horizontal chunk and
+           indexes cells with local coordinates; crossing a chunk boundary
+           swaps the cached pointer. UNLOADED stops the ray in haze, OUTSIDE
+           stops at the finite world border. */
+        const int chunk_x = x >> 4, chunk_z = z >> 4;
+        LOD_STAT_WORLD_LOOKUP();
+        if (frame_col_cache_enabled && frame_col_valid &&
+            game->world == frame_col_world && chunk_x == frame_col_cx &&
+            chunk_z == frame_col_cz) {
+            /* Same world, same chunk, same frame: the cached view is what the
+               resolve below would return (nothing streams mid-frame). */
+            view = frame_col_view;
+        } else if (world_resolve_column(game->world, chunk_x, chunk_z,
+                                        &view) != WORLD_ACCESS_OK) {
+            /* The detailed window ends here: continue the same ray in LOD1
+               instead of stopping in haze. */
+            LOD_STAT_STEPS(0);
+            return handoff_distant(game, rx, ry, rz, pass_water, travelled,
+                                   entered_axis, entered_step, x, y, z, landing,
+                                   block, face_axis, face_step, distance,
+                                   hit_bx, hit_by, hit_bz);
+        }
+        blocks = view.blocks;
+        index = (size_t)(y & 15) * 256 + (size_t)(z & 15) * 16 +
+                (size_t)(x & 15) +
+                (size_t)(y >> 4) * (size_t)WORLD_SECTION_BLOCKS;
+    }
+    /* The loop tracks the resolved column's chunk to know when to re-resolve.
+       Both entries arrive holding the column the current cell was read from,
+       so the tracker starts there. */
+    int chunk_x = view.chunk_x, chunk_z = view.chunk_z;
+    /* The loop's stepping arithmetic does not depend on where the walk began,
+       so both entries share it. */
+    const int sx = rx < 0.0f ? -1 : 1;
+    const int sy = ry < 0.0f ? -1 : 1;
+    const int sz = rz < 0.0f ? -1 : 1;
+    const float ddx = rx == 0.0f ? 1.0e30f : fabsf(1.0f / rx);
+    const float ddy = ry == 0.0f ? 1.0e30f : fabsf(1.0f / ry);
+    const float ddz = rz == 0.0f ? 1.0e30f : fabsf(1.0f / rz);
+    /* A continuation inherits the primary's REMAINING budget instead of a
+       fresh one. The cells before the water would have consumed iterations in
+       the walk-from-origin path, so a fresh budget would let the re-cast reach
+       a back surface the old path never had steps for — a different image
+       under the short and normal render-distance presets, where the budget
+       rather than the geometry decides what lies behind the water (measured:
+       1992 differing pixels at SHORT, 6255 at NORMAL, 0 at FAR before this
+       line existed). Budget equality is what makes the continuation a pure
+       work removal in every configuration. */
+    const int step_budget =
+        resume != NULL ? ray_max_steps - resume->steps_used : ray_max_steps;
+    /* Per-ray vertical bounds cache (FASE9: evaluate metadata on section
+       entry, not per voxel). Reloads min/max/empty only when the section or
+       column changes; inner iterations reuse registers. (Previous per-voxel
+       prototype, flag OFF, below.) */
+    int vcache_sec = -100;
+    const uint8_t *vcache_blocks = NULL;
+    int vcache_empty = 0, vcache_gmin = 0, vcache_gmax = -1;
+    /* Section-entry decision state (FASE section-entry): 0 = ray just entered
+       a new 16^3 section (or started/resumed), run the one-time vertical
+       interval test below; 1 = inside a section already decided (fallback),
+       no vertical work this voxel (single predictable branch). Invalidated on
+       Y-section crossing (Y-step branch), chunk change (new-column block) and
+       any jump landing (section-skip or entry-simulation). */
+    int ent_valid = 0;
+    for (int step = 0; step < step_budget; ++step) {
+        LOD_STAT(0, 1);
+#ifdef MINENANO_TESTING
+        const int tracing = trace_left > 0;
+        const float prev_t = travelled;
+        const int prev_x = x, prev_y = y, prev_z = z;
+        const char *branch = "none";
+#endif
+        /* Occupancy skip: a section flagged "all air" contains nothing a ray
+           can hit, so treat the cell as air (the hit tests below then fall
+           through untouched) and advance straight to the section exit. */
+        const int skipping = section_skip_enabled &&
+                             view.section_empty != NULL &&
+                             view.section_empty[y >> 4] != 0;
+#ifdef MINENANO_TESTING
+        /* What the occupancy test had to read, and what it found: every
+           iteration pays the load when the table is resolved, and only the
+           all-air ones can turn into a jump. */
+        if (section_skip_enabled && view.section_empty != NULL) {
+            LOD_STAT_RAY(skip_pool);
+            if (view.section_empty[y >> 4] != 0) LOD_STAT_RAY(skip_empty_pool);
+        }
+#endif
+        const uint8_t id = skipping ? (uint8_t)BLOCK_AIR : blocks[index];
+#ifdef MINENANO_TESTING
+        /* Material mix of the primary walk: air is the fraction a structural
+           skip could still remove, water and solid are what the walk must
+           inspect. Re-casts are excluded, like the step histogram. */
+        if (lod_stats_enabled && !water_recast_active) {
+            if (id == BLOCK_AIR) ++lod_stats.lod0_cells_air;
+            else if (block_is_water(id)) ++lod_stats.lod0_cells_water;
+            else ++lod_stats.lod0_cells_solid;
+        }
+        if (water_recast_active) {
+            LOD_STAT_RAY(water_recast_cells);
+            if (water_recast_prefix) {
+                if (block_is_water(id)) {
+                    water_recast_prefix = 0;
+                } else {
+                    LOD_STAT_RAY(water_recast_prefix_cells);
+                    ++water_recast_prefix_run;
+                }
+            }
+            /* Through-water vs behind-water split (FASE water): counted from
+               the first water cell on (prefix excluded). Water cells are
+               traversed (pass_water makes them non-solid); non-water cells
+               after that are the air gap + back-solid search, including the
+               solid hit iteration itself. */
+            if (!water_recast_prefix) {
+                if (block_is_water(id))
+                    LOD_STAT_RAY(water_recast_inside_cells);
+                else
+                    LOD_STAT_RAY(water_recast_behind_cells);
+            }
+            /* The pool the occupancy skip could have removed: a cell that sits
+               in a section flagged all-air. Counting it separates "no skip was
+               possible" from "the skip was possible and did not fire". */
+            if (skipping) LOD_STAT_RAY(water_recast_empty_cells);
+        }
+#endif
+        int solid = (id != BLOCK_AIR);
+        if (solid && pass_water && block_is_water(id)) solid = 0;
+        if (solid && atlas_loaded && atlas_is_rgba && block_is_cutout(id)) {
+            LOD_STAT_RAY(lod0_cutout_tests);            const int thin = block_is_cross(id) || block_is_torch(id) ||
+                             block_is_flat(id);
+            if (thin) {
+                const float exit_t = tx < ty ? (tx < tz ? tx : tz)
+                                              : (ty < tz ? ty : tz);
+                float best_t = -1.0f;
+                int best_axis = 0, best_step = 1;
+                /* Sample alpha at a quad hit and keep the nearest pass. */
+                #define QUAD_TRY(T, U, V, AXIS, STEP) do { \
+                    if ((T) >= travelled && (T) <= exit_t) { \
+                        int utx = 0, uty = 0; \
+                        uv_from_frac((U), (V), &utx, &uty); \
+                        if (atlas_alpha(tile_for_block(id, AXIS, STEP), \
+                                         utx, uty) >= 128 && \
+                            (best_t < 0.0f || (T) < best_t)) { \
+                            best_t = (T); best_axis = AXIS; best_step = STEP; \
+                        } \
+                    } \
+                } while (0)
+                if (block_is_flat(id)) {
+                    if (ry != 0.0f) {
+                        const float t = ((float)y - py) / ry;
+                        const float hx = px + rx * t;
+                        const float hy = py + ry * t;
+                        const float hz = pz + rz * t;
+                        if (hx >= (float)x - 0.001f &&
+                            hx <= (float)x + 1.001f &&
+                            hz >= (float)z - 0.001f &&
+                            hz <= (float)z + 1.001f &&
+                            hy >= (float)y - 0.011f && hy <= (float)y + 0.011f)
+                            QUAD_TRY(t, hx, hz, 1, ry < 0.0f ? -1 : 1);
+                    }
+                } else if (block_is_torch(id)) {
+                    /* One centre quad, oriented to whichever axis faces the ray. */
+                    if (fabsf(rz) >= fabsf(rx)) {
+                        if (rz != 0.0f) {
+                            const float t = ((float)z + 0.5f - pz) / rz;
+                            const float hx = px + rx * t;
+                            const float hy = py + ry * t;
+                            const float hz = pz + rz * t;
+                            if (hx >= (float)x - 0.001f &&
+                                hx <= (float)x + 1.001f &&
+                                hy >= (float)y - 0.001f &&
+                                hy <= (float)y + 1.001f &&
+                                hz >= (float)z - 0.001f &&
+                                hz <= (float)z + 1.001f)
+                                QUAD_TRY(t, hx, hy, 2, rz < 0.0f ? -1 : 1);
+                        }
+                    } else if (rx != 0.0f) {
+                        const float t = ((float)x + 0.5f - px) / rx;
+                        const float hx = px + rx * t;
+                        const float hy = py + ry * t;
+                        const float hz = pz + rz * t;
+                        if (hx >= (float)x - 0.001f &&
+                            hx <= (float)x + 1.001f &&
+                            hy >= (float)y - 0.001f &&
+                            hy <= (float)y + 1.001f &&
+                            hz >= (float)z - 0.001f &&
+                            hz <= (float)z + 1.001f)
+                            QUAD_TRY(t, hz, hy, 0, rx < 0.0f ? -1 : 1);
+                    }
+                } else {
+                    /* Two corner-to-corner diagonals spanning the full cell. */
+                    const float denom_a = rx - rz;
+                    if (denom_a != 0.0f) {
+                        const float t =
+                            ((float)x - (float)z - px + pz) / denom_a;
+                        const float hx = px + rx * t;
+                        const float hy = py + ry * t;
+                        const float hz = pz + rz * t;
+                        const float lx = hx - (float)x;
+                        const float lz = hz - (float)z;
+                        if (lx >= -0.001f && lx <= 1.001f && lz >= -0.001f &&
+                            lz <= 1.001f && hy >= (float)y - 0.001f &&
+                            hy <= (float)y + 1.001f)
+                            QUAD_TRY(t, hz, hy, 0, rx < 0.0f ? -1 : 1);
+                    }
+                    const float denom_b = rx + rz;
+                    if (denom_b != 0.0f) {
+                        const float t =
+                            ((float)x + (float)z + 1.0f - px - pz) / denom_b;
+                        const float hx = px + rx * t;
+                        const float hy = py + ry * t;
+                        const float hz = pz + rz * t;
+                        const float lx = hx - (float)x;
+                        const float lz = hz - (float)z;
+                        if (lx >= -0.001f && lx <= 1.001f && lz >= -0.001f &&
+                            lz <= 1.001f && hy >= (float)y - 0.001f &&
+                            hy <= (float)y + 1.001f)
+                            QUAD_TRY(t, hz, hy, 0, rx < 0.0f ? -1 : 1);
+                    }
+                }
+                #undef QUAD_TRY
+                if (best_t >= 0.0f) {
+                    *block = id;
+                    *face_axis = best_axis;
+                    *face_step = best_step;
+                    *distance = best_t;
+                    *hit_bx = x; *hit_by = y; *hit_bz = z;
+                    LOD_STAT_STEPS(step + 1);
+                    return 1;
+                }
+                solid = 0; /* missed thin geometry: keep marching */
+            } else {
+                int utx = 0, uty = 0;
+                face_uv(game, rx, ry, rz, entered_axis, travelled, &utx, &uty);
+                if (atlas_alpha(tile_for_block(id, entered_axis, entered_step),
+                                utx, uty) < 128)
+                    solid = 0;
+            }
+        }
+        if (solid) {
+            *block = id;
+            *face_axis = entered_axis;
+            *face_step = entered_step;
+            *distance = travelled;
+            *hit_bx = x; *hit_by = y; *hit_bz = z;
+            /* Hand the live walk state back for water, the only surface whose
+               shading continues the ray. Every other hit would pay twelve
+               stores for a record nothing reads. */
+            if (landing != NULL && block_is_water(id)) {
+                landing->x = x;
+                landing->y = y;
+                landing->z = z;
+                landing->tx = tx;
+                landing->ty = ty;
+                landing->tz = tz;
+                landing->travelled = travelled;
+                landing->axis = entered_axis;
+                landing->step = entered_step;
+                landing->steps_used = step;
+                landing->index = index;
+                landing->view = view;
+                landing->distant = 0;
+            }
+            LOD_STAT_RAY(lod0_hit_pixels);
+            LOD_STAT_STEPS(step + 1);
+            return 1;
+        }
+        /* Conditional section-entry vertical occupancy (FASE section-entry).
+           Runs ONCE per 16^3-section traversal, never per voxel: on entry,
+           if the ray's Y-interval through the section cannot intersect the
+           section's occupied band [gmin,gmax], the whole passage is air for
+           any X/Z, so simulate (bit-exact, no loads) straight to the section
+           exit; else fall back to normal DDA with zero further vertical work
+           until the next section (ent_valid). No divisions (only precomputed
+           ddx/ddy/ddz via mults/adds + 2 float compares for the Y interval);
+           live DDA state preserved (copies for the exit computation, adoption
+           only of bit-exact simulated steps); no ray rebuild, no floor, no
+           column resolve (landing handled by the existing outer code). Empty
+           sections fall back immediately (section skip owns them). */
+        int entry_jumped = 0;
+        if (!ent_valid && lod0_section_entry_vertical_enabled &&
+            view.section_empty != NULL && view.section_min != NULL &&
+            view.section_max != NULL) {
+            const int esec = y >> 4;
+            if (esec >= 0 && esec < WORLD_SECTIONS_PER_COLUMN) {
+#ifdef MINENANO_TESTING
+                if (lod_stats_enabled) {
+                    ++lod_stats.section_entries;
+                    ++lod_stats.vertical_pool;
+                }
+#endif
+                const int eempty = view.section_empty[esec] != 0;
+                if (eempty) {
+                    /* Owned by the section skip (per-voxel divisions,
+                       pre-existing). Count test+fallback, no vertical skip. */
+#ifdef MINENANO_TESTING
+                    if (lod_stats_enabled) ++lod_stats.entry_fallbacks;
+#endif
+                    ent_valid = 1;
+                } else {
+                    const int ebase = esec * 16;
+                    const int egmin =
+                        ebase + (int)view.section_min[esec];
+                    const int egmax =
+                        ebase + (int)view.section_max[esec];
+                    if (y >= egmin && y <= egmax) {
+                        /* Entry inside the occupied band: interval intersects
+                           by construction. Normal DDA, no more vertical work
+                           in this section. */
+#ifdef MINENANO_TESTING
+                        if (lod_stats_enabled) ++lod_stats.entry_fallbacks;
+#endif
+                        ent_valid = 1;
+                    } else {
+                        const int eabove = y > egmax;
+                        /* Away/level: Y monotonic away (or constant) from an
+                           outside entry can never re-enter the band. No exit
+                           computation needed (no floats beyond the sign). */
+                        const int eaway =
+                            (ry == 0.0f) || (eabove && ry > 0.0f) ||
+                            (!eabove && ry < 0.0f);
+                        int eskip = 0;
+                        if (eaway) {
+                            eskip = 1;
+                        } else {
+                            /* Toward the band: compute Y at the section exit
+                               with adds/mults only (copies, live preserved).
+                               t to each face via precomputed ddx/ddy/ddz;
+                               Y_exit = py + ry*t_exit. Skip only if Y_exit is
+                               still outside on the SAME side with margin
+                               (1e-4 covers the mult rounding ~2e-06); else
+                               the segment enters (or grazes) the band. */
+                            const int esx0 = x & ~15, esy0 = y & ~15,
+                                      esz0 = z & ~15;
+                            const int enx =
+                                sx > 0 ? (esx0 + 16 - x) : (x - esx0 + 1);
+                            const int eny =
+                                sy > 0 ? (esy0 + 16 - y) : (y - esy0 + 1);
+                            const int enz =
+                                sz > 0 ? (esz0 + 16 - z) : (z - esz0 + 1);
+                            float etx = 1.0e30f, ety = 1.0e30f,
+                                  etz = 1.0e30f;
+                            if (rx != 0.0f && enx > 0)
+                                etx = tx + (float)(enx - 1) * ddx;
+                            if (ry != 0.0f && eny > 0)
+                                ety = ty + (float)(eny - 1) * ddy;
+                            if (rz != 0.0f && enz > 0)
+                                etz = tz + (float)(enz - 1) * ddz;
+                            float texit = etx;
+                            if (ety < texit) texit = ety;
+                            if (etz < texit) texit = etz;
+                            if (texit > travelled) {
+                                const float yexit = py + ry * texit;
+                                if (eabove) {
+                                    const float above =
+                                        (float)(egmax + 1);
+                                    if (yexit >= above + 1.0e-4f) eskip = 1;
+                                } else {
+                                    const float below = (float)egmin;
+                                    if (yexit <= below - 1.0e-4f) eskip = 1;
+                                }
+                            }
+                        }
+                        if (!eskip) {
+#ifdef MINENANO_TESTING
+                            if (lod_stats_enabled)
+                                ++lod_stats.entry_fallbacks;
+#endif
+                            ent_valid = 1;
+                        } else {
+                            /* Whole-section passage proven outside: simulate
+                               (bit-exact DDA, section-bounds stops only, no
+                               loads, no band checks) to the exit. */
+                            const int esx0 = x & ~15, esy0 = y & ~15,
+                                      esz0 = z & ~15;
+                            int nx = x, ny = y, nz = z;
+                            float ntx = tx, nty = ty, ntz = tz,
+                                  ntrav = travelled;
+                            int naxis = entered_axis, nstep = entered_step;
+#ifdef MINENANO_TESTING
+                            int simmed = 0;
+#endif
+                            for (int vi = 0; vi < 64; ++vi) {
+                                if (ntx < nty && ntx < ntz) {
+                                    ntrav = ntx;
+                                    nx += sx;
+                                    ntx += ddx;
+                                    naxis = 0;
+                                    nstep = sx;
+                                } else if (nty < ntz) {
+                                    ntrav = nty;
+                                    ny += sy;
+                                    nty += ddy;
+                                    naxis = 1;
+                                    nstep = sy;
+                                } else {
+                                    ntrav = ntz;
+                                    nz += sz;
+                                    ntz += ddz;
+                                    naxis = 2;
+                                    nstep = sz;
+                                }
+#ifdef MINENANO_TESTING
+                                ++simmed;
+#endif
+                                if (nx < esx0 || nx >= esx0 + 16 ||
+                                    ny < esy0 || ny >= esy0 + 16 ||
+                                    nz < esz0 || nz >= esz0 + 16)
+                                    break;
+                            }
+                            x = nx;
+                            y = ny;
+                            z = nz;
+                            tx = ntx;
+                            ty = nty;
+                            tz = ntz;
+                            travelled = ntrav;
+                            entered_axis = naxis;
+                            entered_step = nstep;
+                            entry_jumped = 1;
+                            ent_valid = 0;
+#ifdef MINENANO_TESTING
+                            if (lod_stats_enabled) {
+                                if (simmed > 1) {
+                                    ++lod_stats.vertical_skips;
+                                    lod_stats.entry_cells_saved +=
+                                        (uint64_t)(simmed - 1);
+                                }
+                            }
+                            branch = simmed > 1 ? "esection" : "esection1";
+#endif
+                        }
+                    }
+                }
+            } else {
+                /* y outside [0,128)? Bounds check below ends the ray; mark
+                   valid to avoid re-testing a dying walk. */
+                ent_valid = 1;
+            }
+        }
+        int jumped = entry_jumped;
+        if (skipping) {
+            /* Jump to the plane where the ray leaves the current 16^3 section:
+               the smallest t at which it crosses one of the box faces. This is
+               the real section boundary, not a fixed count of steps. */
+            const int sec_x = x & ~15, sec_y = y & ~15, sec_z = z & ~15;
+            float bx = 1.0e30f, by = 1.0e30f, bz = 1.0e30f;
+            if (rx > 0.0f) bx = ((float)(sec_x + 16) - px) / rx;
+            else if (rx < 0.0f) bx = ((float)sec_x - px) / rx;
+            if (ry > 0.0f) by = ((float)(sec_y + 16) - py) / ry;
+            else if (ry < 0.0f) by = ((float)sec_y - py) / ry;
+            if (rz > 0.0f) bz = ((float)(sec_z + 16) - pz) / rz;
+            else if (rz < 0.0f) bz = ((float)sec_z - pz) / rz;
+            /* Same tie-break order as the single-cell path below, so a ray
+               that grazes two faces at once picks the same one in both. */
+            int axis;
+            if (bx < by && bx < bz) axis = 0;
+            else if (by < bz) axis = 1;
+            else axis = 2;
+            const float exit_t = axis == 0 ? bx : (axis == 1 ? by : bz);
+            /* The exit t is measured from the camera origin, not from where
+               the ray currently stands. When the origin sits exactly on a
+               section face (x or z a multiple of 16) the exit of the box the
+               ray merely grazes computes to the t we already have — often
+               -0.0 — and the jump lands back inside the box it just left: the
+               skip then fires again at the same t and the walk cycles forever
+               between two cells. Jump only when the exit is strictly ahead;
+               otherwise fall through to the one-cell step, which always moves
+               and never skips anything (the section is all air anyway). */
+            if (exit_t > travelled) {
+                travelled = exit_t;
+                /* The crossed axis lands exactly one cell past its face — computed
+                   directly, because adding an epsilon to t and re-flooring is not
+                   robust: at world-scale coordinates the epsilon falls below the
+                   float resolution and the ray would never leave the section.
+                   The other two axes are taken from the exit position, because a
+                   ray climbs up to 16 blocks inside the section and its cells
+                   drift sideways while it does. */
+                if (axis == 0) {
+                    x = rx > 0.0f ? sec_x + 16 : sec_x - 1;
+                    y = minenano_floorf(py + ry * travelled);
+                    z = minenano_floorf(pz + rz * travelled);
+                } else if (axis == 1) {
+                    y = ry > 0.0f ? sec_y + 16 : sec_y - 1;
+                    x = minenano_floorf(px + rx * travelled);
+                    z = minenano_floorf(pz + rz * travelled);
+                } else {
+                    z = rz > 0.0f ? sec_z + 16 : sec_z - 1;
+                    x = minenano_floorf(px + rx * travelled);
+                    y = minenano_floorf(py + ry * travelled);
+                }
+                entered_axis = axis;
+                entered_step = axis == 0 ? sx : (axis == 1 ? sy : sz);
+                /* The incremental tx/ty/tz updates assume a one-cell move, so the
+                   jump rebuilds them for the new cell instead. */
+                tx = rx < 0.0f ? (px - (float)x) * ddx
+                               : ((float)x + 1.0f - px) * ddx;
+                ty = ry < 0.0f ? (py - (float)y) * ddy
+                               : ((float)y + 1.0f - py) * ddy;
+                tz = rz < 0.0f ? (pz - (float)z) * ddz
+                               : ((float)z + 1.0f - pz) * ddz;
+                LOD_STAT_RAY(section_skips);
+#ifdef MINENANO_TESTING
+                if (water_recast_active) LOD_STAT_RAY(water_recast_skips);
+#endif
+                jumped = 1;
+                /* Section-skip jump lands one cell past the section face: the
+                   next voxel starts a new section traversal. */
+                ent_valid = 0;
+#ifdef MINENANO_TESTING
+                branch = "skip";
+#endif
+            }
+        } else if (lod0_vertical_skip_enabled && view.section_min != NULL &&
+                   view.section_max != NULL) {
+            /* Vertical empty-band skip, BIT-EXACT simulation (FASE vertical).
+               Safety: min/max are global extremes over ALL X/Z of the 16^3
+               section (world.c, conservative). Hence y above max / below min
+               is air for any X/Z. Execution: advance the DDA with the EXACT
+               same operations and tie-break as the single-cell path below
+               (tx<ty&&tx<tz / ty<tz / else, travelled=tx/ty/tz, cell+=step,
+               t+=dd), but without block loads/hit tests, until the first
+               cell that needs inspection (y inside [gmin,gmax] or outside
+               the section box). Intermediate cells are proven air, so skipping
+               their hit tests is safe; the DDA state after the loop is
+               bit-identical to N single steps (same floats, same order), so
+               travelled/tx/ty/tz/cell/face match the unskipped walk exactly
+               — no division, no floor, no tie guard, 0px by construction.
+               The outer bounds/chunk/index handling below runs unchanged. */
+#ifdef MINENANO_TESTING
+            if (lod_stats_enabled) ++lod_stats.vertical_pool;
+#endif
+            const int vsec = y >> 4;
+            if (vsec >= 0 && vsec < WORLD_SECTIONS_PER_COLUMN &&
+                view.section_empty != NULL && view.section_min != NULL &&
+                view.section_max != NULL) {
+                /* Entry-cached bounds: loads only on section/column change. */
+                if (vsec != vcache_sec || view.blocks != vcache_blocks) {
+                    vcache_sec = vsec;
+                    vcache_blocks = view.blocks;
+                    vcache_empty = view.section_empty[vsec] != 0;
+                    if (!vcache_empty) {
+                        const int vbase = vsec * 16;
+                        vcache_gmin =
+                            vbase + (int)view.section_min[vsec];
+                        vcache_gmax =
+                            vbase + (int)view.section_max[vsec];
+                    } else {
+                        vcache_gmin = 0;
+                        vcache_gmax = -1;
+                    }
+                }
+                const int vempty = vcache_empty;
+                const int vgmin = vcache_gmin, vgmax = vcache_gmax;
+                const int in_band =
+                    !vempty && y >= vgmin && y <= vgmax;
+                if (vempty || !in_band) {
+                    /* Current cell already tested air (hit would have
+                       returned); y outside the occupied band (or section
+                       empty) proves the Y layer empty for any X/Z. */
+                    const int sx0 = x & ~15, sy0 = y & ~15, sz0 = z & ~15;
+                    int nx = x, ny = y, nz = z;
+                    float ntx = tx, nty = ty, ntz = tz, ntrav = travelled;
+                    int naxis = entered_axis, nstep = entered_step;
+                    int simmed = 0;
+                    for (int vi = 0; vi < 64; ++vi) {
+                        /* One DDA step, identical to the single-cell path. */
+                        if (ntx < nty && ntx < ntz) {
+                            ntrav = ntx;
+                            nx += sx;
+                            ntx += ddx;
+                            naxis = 0;
+                            nstep = sx;
+                        } else if (nty < ntz) {
+                            ntrav = nty;
+                            ny += sy;
+                            nty += ddy;
+                            naxis = 1;
+                            nstep = sy;
+                        } else {
+                            ntrav = ntz;
+                            nz += sz;
+                            ntz += ddz;
+                            naxis = 2;
+                            nstep = sz;
+                        }
+                        ++simmed;
+                        /* Stop at the first cell needing inspection. */
+                        if (nx < sx0 || nx >= sx0 + 16 || ny < sy0 ||
+                            ny >= sy0 + 16 || nz < sz0 || nz >= sz0 + 16)
+                            break;
+                        if (!vempty && ny >= vgmin && ny <= vgmax) break;
+                    }
+                    if (simmed > 1) {
+                        /* >=2 cells in 1 outer iteration: real work removed
+                           (hit tests, block loads for simmed-1 air cells). */
+                        x = nx;
+                        y = ny;
+                        z = nz;
+                        tx = ntx;
+                        ty = nty;
+                        tz = ntz;
+                        travelled = ntrav;
+                        entered_axis = naxis;
+                        entered_step = nstep;
+#ifdef MINENANO_TESTING
+                        if (lod_stats_enabled) {
+                            ++lod_stats.vertical_skips;
+                            ++lod_stats.vertical_hits;
+                        }
+                        branch = "vsim";
+#endif
+                        jumped = 1;
+                    } else {
+                        /* simmed==1: adopt the single simulated step (identical
+                           to what the single-cell path below would do) so the
+                           outer step is skipped — no duplicate work, no skip
+                           counted (nothing saved, but nothing wasted either
+                           beyond the stop checks, which are a few integer
+                           compares). */
+                        x = nx;
+                        y = ny;
+                        z = nz;
+                        tx = ntx;
+                        ty = nty;
+                        tz = ntz;
+                        travelled = ntrav;
+                        entered_axis = naxis;
+                        entered_step = nstep;
+#ifdef MINENANO_TESTING
+                        if (lod_stats_enabled) ++lod_stats.vertical_hits;
+                        branch = "vsim1";
+#endif
+                        jumped = 1;
+                    }
+                }
+            }
+        } else if (0 && lod0_vertical_skip_enabled &&
+                   view.section_min != NULL && view.section_max != NULL) {
+            /* DIVISION PROTOTYPE DISABLED (1px texel-boundary flip in water:
+               exit_t/plane_t via origin division differs by 1 ulp from the
+               stepwise accumulation, flipping atlas texel 6->7 at frac
+               0.4375). Kept for the record; the bit-exact simulation above
+               is the tested path. */
+            /* Vertical empty-band skip (FASE vertical skip).
+               Safety proof: section_min/max are the global extremes over ALL
+               X/Z of this 16^3 section (world.c, conservative: expanded on
+               placement, never shrunk on removal). Hence:
+                 y > global_max  =>  every cell (x',y',z') with y' > max in
+                                      this section is air, for ANY x'/z';
+                 y < global_min  =>  every cell below min is air.
+               The ray is 3D, so the jump target is min(section_exit_t,
+               y_plane_t):
+                 - level/ascending above max, or level/descending below min:
+                   the whole rest of the section passage is empty -> section
+                   exit (same arithmetic as the section skip);
+                 - descending above max: plane y=gmax+1 (entry to the max
+                   cell) vs section exit;
+                 - ascending below min: plane y=gmin vs section exit.
+               Tie guard: a ray grazing two faces (or the Y plane and a
+               section face) within 1e-4 picks its entry face by ulps, and the
+               jump's division-based t differs from the stepwise accumulation
+               by ulps (the pre-existing 1px section-skip divergence). Near
+               ties fall back to the one-cell step, which always moves and
+               keeps the walk bit-identical. Far ties jump, which is the
+               common case and where the gain lives. */
+#ifdef MINENANO_TESTING
+            if (lod_stats_enabled) ++lod_stats.vertical_pool;
+#endif
+            const int sec = y >> 4;
+            if (sec >= 0 && sec < WORLD_SECTIONS_PER_COLUMN) {
+                const int is_empty =
+                    view.section_empty != NULL && view.section_empty[sec] != 0;
+                if (is_empty) {
+                    /* Isolated mode (section skip off): same exit jump the
+                       section skip would have taken. In B mode (both on) this
+                       branch never fires (empty sections go via `skipping`). */
+                    const int sec_x = x & ~15, sec_y = y & ~15,
+                              sec_z = z & ~15;
+                    float bx = 1.0e30f, by = 1.0e30f, bz = 1.0e30f;
+                    if (rx > 0.0f) bx = ((float)(sec_x + 16) - px) / rx;
+                    else if (rx < 0.0f) bx = ((float)sec_x - px) / rx;
+                    if (ry > 0.0f) by = ((float)(sec_y + 16) - py) / ry;
+                    else if (ry < 0.0f) by = ((float)sec_y - py) / ry;
+                    if (rz > 0.0f) bz = ((float)(sec_z + 16) - pz) / rz;
+                    else if (rz < 0.0f) bz = ((float)sec_z - pz) / rz;
+                    int axis;
+                    if (bx < by && bx < bz) axis = 0;
+                    else if (by < bz) axis = 1;
+                    else axis = 2;
+                    const float exit_t =
+                        axis == 0 ? bx : (axis == 1 ? by : bz);
+                    const float second =
+                        axis == 0 ? (by < bz ? by : bz)
+                                  : (axis == 1 ? (bx < bz ? bx : bz)
+                                               : (bx < by ? bx : by));
+                    if (exit_t > travelled && (second - exit_t) > 1.0e-4f) {
+                        travelled = exit_t;
+                        if (axis == 0) {
+                            x = rx > 0.0f ? sec_x + 16 : sec_x - 1;
+                            y = minenano_floorf(py + ry * travelled);
+                            z = minenano_floorf(pz + rz * travelled);
+                        } else if (axis == 1) {
+                            y = ry > 0.0f ? sec_y + 16 : sec_y - 1;
+                            x = minenano_floorf(px + rx * travelled);
+                            z = minenano_floorf(pz + rz * travelled);
+                        } else {
+                            z = rz > 0.0f ? sec_z + 16 : sec_z - 1;
+                            x = minenano_floorf(px + rx * travelled);
+                            y = minenano_floorf(py + ry * travelled);
+                        }
+                        entered_axis = axis;
+                        entered_step =
+                            axis == 0 ? sx : (axis == 1 ? sy : sz);
+                        tx = rx < 0.0f ? (px - (float)x) * ddx
+                                       : ((float)x + 1.0f - px) * ddx;
+                        ty = ry < 0.0f ? (py - (float)y) * ddy
+                                       : ((float)y + 1.0f - py) * ddy;
+                        tz = rz < 0.0f ? (pz - (float)z) * ddz
+                                       : ((float)z + 1.0f - pz) * ddz;
+#ifdef MINENANO_TESTING
+                        if (lod_stats_enabled) ++lod_stats.vertical_skips;
+                        branch = "vskip-empty";
+#endif
+                        jumped = 1;
+                    }
+                } else {
+                    const int sec_base = sec * 16;
+                    const int gmin =
+                        sec_base + (int)view.section_min[sec];
+                    const int gmax =
+                        sec_base + (int)view.section_max[sec];
+                    if (y > gmax || y < gmin) {
+#ifdef MINENANO_TESTING
+                        if (lod_stats_enabled) ++lod_stats.vertical_hits;
+#endif
+                        const int sec_x = x & ~15, sec_y = y & ~15,
+                                  sec_z = z & ~15;
+                        float bx = 1.0e30f, by = 1.0e30f, bz = 1.0e30f;
+                        if (rx > 0.0f) bx = ((float)(sec_x + 16) - px) / rx;
+                        else if (rx < 0.0f) bx = ((float)sec_x - px) / rx;
+                        if (ry > 0.0f) by = ((float)(sec_y + 16) - py) / ry;
+                        else if (ry < 0.0f) by = ((float)sec_y - py) / ry;
+                        if (rz > 0.0f) bz = ((float)(sec_z + 16) - pz) / rz;
+                        else if (rz < 0.0f) bz = ((float)sec_z - pz) / rz;
+                        int exit_axis;
+                        if (bx < by && bx < bz) exit_axis = 0;
+                        else if (by < bz) exit_axis = 1;
+                        else exit_axis = 2;
+                        const float exit_t = exit_axis == 0
+                                                 ? bx
+                                                 : (exit_axis == 1 ? by : bz);
+                        const float exit_second =
+                            exit_axis == 0
+                                ? (by < bz ? by : bz)
+                                : (exit_axis == 1 ? (bx < bz ? bx : bz)
+                                                  : (bx < by ? bx : by));
+                        const int above = y > gmax;
+                        /* Whole rest empty: level, or climbing away above,
+                           or sinking away below. */
+                        const int whole =
+                            above ? (ry >= 0.0f) : (ry <= 0.0f);
+                        if (whole) {
+                            if (exit_t > travelled &&
+                                (exit_second - exit_t) > 1.0e-4f) {
+                                travelled = exit_t;
+                                if (exit_axis == 0) {
+                                    x = rx > 0.0f ? sec_x + 16 : sec_x - 1;
+                                    y = minenano_floorf(py + ry * travelled);
+                                    z = minenano_floorf(pz + rz * travelled);
+                                } else if (exit_axis == 1) {
+                                    y = ry > 0.0f ? sec_y + 16 : sec_y - 1;
+                                    x = minenano_floorf(px + rx * travelled);
+                                    z = minenano_floorf(pz + rz * travelled);
+                                } else {
+                                    z = rz > 0.0f ? sec_z + 16 : sec_z - 1;
+                                    x = minenano_floorf(px + rx * travelled);
+                                    y = minenano_floorf(py + ry * travelled);
+                                }
+                                entered_axis = exit_axis;
+                                entered_step = exit_axis == 0
+                                                   ? sx
+                                                   : (exit_axis == 1 ? sy
+                                                                     : sz);
+                                tx = rx < 0.0f ? (px - (float)x) * ddx
+                                               : ((float)x + 1.0f - px) * ddx;
+                                ty = ry < 0.0f ? (py - (float)y) * ddy
+                                               : ((float)y + 1.0f - py) * ddy;
+                                tz = rz < 0.0f ? (pz - (float)z) * ddz
+                                               : ((float)z + 1.0f - pz) * ddz;
+#ifdef MINENANO_TESTING
+                                if (lod_stats_enabled)
+                                    ++lod_stats.vertical_skips;
+                                branch = "vskip-exit";
+#endif
+                                jumped = 1;
+                            }
+                        } else {
+                            /* Descending toward max, or ascending toward min:
+                               plane vs section exit, nearer wins. */
+                            float plane_t = 1.0e30f;
+                            int plane_y = y;
+                            if (above) {
+                                /* ry < 0 here. */
+                                plane_t = ((float)(gmax + 1) - py) / ry;
+                                plane_y = gmax;
+                            } else {
+                                /* ry > 0 here. */
+                                plane_t = ((float)gmin - py) / ry;
+                                plane_y = gmin;
+                            }
+                            if (plane_t > travelled && exit_t > travelled) {
+                                const float gap =
+                                    exit_t < plane_t
+                                        ? plane_t - exit_t
+                                        : exit_t - plane_t;
+                                if (gap > 1.0e-4f) {
+                                    if (plane_t < exit_t) {
+                                        const int nx = minenano_floorf(
+                                            px + rx * plane_t);
+                                        const int nz = minenano_floorf(
+                                            pz + rz * plane_t);
+                                        if (nx >= sec_x && nx < sec_x + 16 &&
+                                            nz >= sec_z && nz < sec_z + 16) {
+                                            travelled = plane_t;
+                                            x = nx;
+                                            y = plane_y;
+                                            z = nz;
+                                            entered_axis = 1;
+                                            entered_step = sy;
+                                            tx = rx < 0.0f
+                                                     ? (px - (float)x) * ddx
+                                                     : ((float)x + 1.0f - px) *
+                                                           ddx;
+                                            ty = ry < 0.0f
+                                                     ? (py - (float)y) * ddy
+                                                     : ((float)y + 1.0f - py) *
+                                                           ddy;
+                                            tz = rz < 0.0f
+                                                     ? (pz - (float)z) * ddz
+                                                     : ((float)z + 1.0f - pz) *
+                                                           ddz;
+#ifdef MINENANO_TESTING
+                                            if (lod_stats_enabled)
+                                                ++lod_stats.vertical_skips;
+                                            branch = "vskip-plane";
+#endif
+                                            jumped = 1;
+                                        }
+                                    } else if ((exit_second - exit_t) >
+                                               1.0e-4f) {
+                                        travelled = exit_t;
+                                        if (exit_axis == 0) {
+                                            x = rx > 0.0f ? sec_x + 16
+                                                          : sec_x - 1;
+                                            y = minenano_floorf(py +
+                                                                ry *
+                                                                    travelled);
+                                            z = minenano_floorf(pz +
+                                                                rz *
+                                                                    travelled);
+                                        } else if (exit_axis == 1) {
+                                            y = ry > 0.0f ? sec_y + 16
+                                                          : sec_y - 1;
+                                            x = minenano_floorf(px +
+                                                                rx *
+                                                                    travelled);
+                                            z = minenano_floorf(pz +
+                                                                rz *
+                                                                    travelled);
+                                        } else {
+                                            z = rz > 0.0f ? sec_z + 16
+                                                          : sec_z - 1;
+                                            x = minenano_floorf(px +
+                                                                rx *
+                                                                    travelled);
+                                            y = minenano_floorf(py +
+                                                                ry *
+                                                                    travelled);
+                                        }
+                                        entered_axis = exit_axis;
+                                        entered_step =
+                                            exit_axis == 0
+                                                ? sx
+                                                : (exit_axis == 1 ? sy : sz);
+                                        tx = rx < 0.0f
+                                                 ? (px - (float)x) * ddx
+                                                 : ((float)x + 1.0f - px) *
+                                                       ddx;
+                                        ty = ry < 0.0f
+                                                 ? (py - (float)y) * ddy
+                                                 : ((float)y + 1.0f - py) *
+                                                       ddy;
+                                        tz = rz < 0.0f
+                                                 ? (pz - (float)z) * ddz
+                                                 : ((float)z + 1.0f - pz) *
+                                                       ddz;
+#ifdef MINENANO_TESTING
+                                        if (lod_stats_enabled)
+                                            ++lod_stats.vertical_skips;
+                                        branch = "vskip-exit2";
+#endif
+                                        jumped = 1;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        /* The absolute rebuild is off the hot path only for the plain
+           single-axis step inside one chunk column; a jump (three axes at
+           once) and a chunk re-resolve (new base pointer) force it below. */
+        int rebuild = jumped;
+        if (!jumped) {
+            if (tx < ty && tx < tz) {
+#ifdef MINENANO_TESTING
+                branch = "x";
+#endif
+                travelled = tx; x += sx; tx += ddx;
+                entered_axis = 0; entered_step = sx;
+            } else if (ty < tz) {
+#ifdef MINENANO_TESTING
+                branch = "y";
+#endif
+                travelled = ty; y += sy; ty += ddy;
+                entered_axis = 1; entered_step = sy;
+                /* Y-section crossing (16-block boundary) starts a new 16^3
+                   section traversal: force the one-time entry test. X/Z steps
+                   cannot change the Y section, and X/Z-section changes ride
+                   on the chunk check below (section X/Z == chunk). One
+                   mask+compare, Y steps only. */
+                if (((y & 15) == 0 && sy > 0) ||
+                    ((y & 15) == 15 && sy < 0))
+                    ent_valid = 0;
+            } else {
+#ifdef MINENANO_TESTING
+                branch = "z";
+#endif
+                travelled = tz; z += sz; tz += ddz;
+                entered_axis = 2; entered_step = sz;
+            }
+            /* One cell along x, one row along z, one layer along y. The
+               subtraction wraps in size_t and lands on the right cell for a
+               negative step; the index is never read once the bounds test
+               below ends the ray. */
+            if (index_incremental_enabled)
+                index += entered_axis == 0
+                             ? (size_t)sx
+                             : (entered_axis == 1 ? (size_t)(sy * 256)
+                                                  : (size_t)(sz * 16));
+        }
+#ifdef MINENANO_TESTING
+        if (tracing) {
+            --trace_left;
+            fprintf(stderr,
+                    "  step %-3d t %.4f -> %.4f  cell (%d,%d,%d)->(%d,%d,%d)"
+                    "  sec (%d,%d,%d)  branch=%s  tmax=(%.3f,%.3f,%.3f)%s\n",
+                    step, prev_t, travelled, prev_x, prev_y, prev_z, x, y, z,
+                    x & ~15, y & ~15, z & ~15, branch, tx, ty, tz,
+                    travelled < prev_t ? "  !! BACKWARDS"
+                                       : (travelled == prev_t ? "  !! STALLED"
+                                                              : ""));
+        }
+#endif
+        if (x < 0 || x >= WORLD_WIDTH || y < 0 || y >= WORLD_HEIGHT ||
+            z < 0 || z >= WORLD_DEPTH) {
+            LOD_STAT_RAY(miss_world);
+            LOD_STAT_STEPS(step + 1);
+            *block = BLOCK_AIR;
+            return 0;
+        }
+        const int new_chunk_x = x >> 4, new_chunk_z = z >> 4;
+        if (new_chunk_x != chunk_x || new_chunk_z != chunk_z) {
+            chunk_x = new_chunk_x;
+            chunk_z = new_chunk_z;
+            /* New column == new X/Z section (16x16 X/Z == chunk): the next
+               voxel starts a new section traversal. Reuses this flag, zero
+               extra detection cost. */
+            ent_valid = 0;
+            LOD_STAT_WORLD_LOOKUP();
+            if (world_resolve_column(game->world, chunk_x, chunk_z, &view) !=
+                WORLD_ACCESS_OK) {
+                /* Walked out of the detailed window: hand the ray to LOD1
+                   from this exact cell rather than stopping in haze. */
+                LOD_STAT_STEPS(step + 1);
+                return handoff_distant(game, rx, ry, rz, pass_water, travelled,
+                                       entered_axis, entered_step, x, y, z,
+                                       landing, block, face_axis, face_step,
+                                       distance, hit_bx, hit_by, hit_bz);
+            }
+            blocks = view.blocks;
+            rebuild = 1;
+        }
+        if (rebuild || !index_incremental_enabled)
+            index = (size_t)(y & 15) * 256 + (size_t)(z & 15) * 16 +
+                    (size_t)(x & 15) +
+                    (size_t)(y >> 4) * (size_t)WORLD_SECTION_BLOCKS;
+    }
+    LOD_STAT_RAY(miss_budget);
+    LOD_STAT_STEPS(step_budget);
+#ifdef MINENANO_TESTING
+    lod_stats.budget_x = x;
+    lod_stats.budget_y = y;
+    lod_stats.budget_z = z;
+#endif
     *block = BLOCK_AIR;
     return 0;
 }
 
-void voxel_renderer_draw(Fbdev *fb, const Game *game) {
-    const int w = RENDER_WIDTH, h = RENDER_HEIGHT;
-    const float dx = sinf(game->yaw), dz = cosf(game->yaw);
-    const float plane_x = cosf(game->yaw) * 0.68f;
-    const float plane_z = -sinf(game->yaw) * 0.68f;
-    for (int y = 0; y < h; ++y) {
-        const float screen_y = ((float)h * 0.5f - ((float)y + 0.5f)) /
-                               ((float)h * 0.5f);
-        const float ry = screen_y * 0.68f + game->pitch;
-        for (int x = 0; x < w; ++x) {
-            const float screen_x = (((float)x + 0.5f) - (float)w * 0.5f) /
-                                  ((float)w * 0.5f);
-            const float rx = dx + plane_x * screen_x;
-            const float rz = dz + plane_z * screen_x;
-            uint8_t id;
-            int face_axis, face_step;
-            float distance = 0.0f;
-            uint32_t color;
-            const int hit = cast(game, rx, ry, rz, &id, &face_axis, &face_step,
-                                 &distance);
-            if (hit) {
-                const float hit_x = game->x + rx * distance;
-                const float hit_y = game->y + ry * distance;
-                const float hit_z = game->z + rz * distance;
-                const Color base = atlas_loaded ?
-                    sample_texture(id, face_axis, face_step, hit_x, hit_y, hit_z) :
-                    block_color(id);
-                const float light = face_axis == 0 ?
-                    (face_step < 0 ? 1.12f : 0.62f) :
-                    (face_axis == 1 ? (face_step > 0 ? 0.88f : 0.79f) :
-                                      (face_step < 0 ? 0.74f : 0.83f));
-                const float fog = distance > 17.0f ? 0.78f : distance / 22.0f;
-                color = shade(base, light, fog);
-            } else {
-                const float horizon = (float)h * 0.53f;
-                if ((float)y < horizon) color = 0x4c7ca8;
-                else {
-                    const int g = 83 + (int)((float)(y - (int)horizon) * 25.0f / (float)h);
-                    color = (uint32_t)(g << 16) | (uint32_t)((g + 24) << 8) | 36u;
-                }
+/* Timing wrapper: the body above has several exits, and a single funnel keeps
+   the per-stage wall-clock honest without touching the hot path's structure.
+   In a release build both macros are empty and the compiler removes it. */
+static int cast(const Game *game, float rx, float ry, float rz, int pass_water,
+                CastLanding *landing, uint8_t *block, int *face_axis,
+                int *face_step, float *distance, int *hit_bx, int *hit_by,
+                int *hit_bz) {
+    PROF_ENTER_CAST();
+    const int result = cast_impl(game, rx, ry, rz, pass_water, NULL, landing,
+                                 block, face_axis, face_step, distance, hit_bx,
+                                 hit_by, hit_bz);
+    PROF_LEAVE_CAST();
+    return result;
+}
+
+/* Continue a ray from where a detailed cast stopped, at no cost for the cells
+   already walked. Only the water re-cast does this: every other caller wants a
+   fresh ray from the camera, and a distant-level landing has no detailed cell
+   to resume from. pass_water is fixed for the same reason — the whole point of
+   the continuation is to look past the water surface the primary stopped on. */
+static int cast_resume(const Game *game, float rx, float ry, float rz,
+                       const CastLanding *start, uint8_t *block,
+                       int *face_axis, int *face_step, float *distance,
+                       int *hit_bx, int *hit_by, int *hit_bz) {
+    PROF_ENTER_CAST();
+    const int result = cast_impl(game, rx, ry, rz, 1, start, NULL, block,
+                                 face_axis, face_step, distance, hit_bx, hit_by,
+                                 hit_bz);
+    PROF_LEAVE_CAST();
+    return result;
+}
+
+/* Shade one solid hit: face light, cheap AO, fog, texture with mining cracks
+   and the target outline. `distance` is measured from the camera origin. */
+/* Biome tint for grass and leaves only. Reads the column's cached biome mask
+   with an O(1) lookup; no noise runs in the per-pixel loop. `resident` says
+   the hit is inside the detailed window: when it is not (the LOD1 horizon)
+   there is no mask to read and the answer is the plains tint, which is what
+   the accessor would have fallen back to — so the lookup is skipped rather
+   than repeated. */
+static uint32_t biome_tint(const Game *game, uint8_t id, int bx, int bz,
+                           int resident) {
+    const int is_leaf = id == BLOCK_LEAVES || id == BLOCK_BIRCH_LEAVES ||
+                        id == BLOCK_SPRUCE_LEAVES;
+    if (id != BLOCK_GRASS && !is_leaf) return 0u;
+    uint8_t biome = (uint8_t)BIOME_PLAINS;
+    if (resident && game->world) LOD_STAT_WORLD_LOOKUP();
+    if (resident && game->world &&
+        world_get_biome(game->world, bx, bz, &biome) != WORLD_ACCESS_OK)
+        biome = (uint8_t)BIOME_PLAINS;
+    return is_leaf ? worldgen_leaf_tint(biome) : worldgen_grass_tint(biome);
+}
+
+/* Functional lighting, per face: the level of the cell the ray came through.
+   Sampling the space in front of the face (not the solid cell itself) is what
+   makes a wall seen from a lit room lit, and the same wall seen from inside
+   solid rock black. Returns -1 when lighting is off or the cell is not
+   resident, which the caller reads as "flat ambient, as before". */
+static int face_light_level(const Game *game, const WorldColumnView *view,
+                            int resident, int axis, int step, int bx, int by,
+                            int bz) {
+    if (!game->world || !world_lighting_enabled(game->world)) return -1;
+    int px = bx, py = by, pz = bz;
+    if (axis == 0) px -= step;
+    else if (axis == 1) py -= step;
+    else pz -= step;
+    if (py < 0 || py >= WORLD_HEIGHT) return -1;
+    if (resident && view && view->light && (px >> 4) == view->chunk_x &&
+        (pz >> 4) == view->chunk_z) {
+        const size_t index = (size_t)(py & 15) * 256 +
+                             (size_t)(pz & 15) * 16 + (size_t)(px & 15) +
+                             (size_t)(py >> 4) * (size_t)WORLD_SECTION_BLOCKS;
+        return (int)view->light[index];
+    }
+    uint8_t value = 0;
+    if (world_get_light(game->world, px, py, pz, &value) != WORLD_ACCESS_OK)
+        return -1;
+    return (int)value;
+}
+
+/* How much of a face's own brightness survives the light level in front of
+   it. A torch is absolute (it lights a cave at noon and at midnight alike);
+   daylight only counts where the sky reaches, and never drops to zero, so a
+   night surface stays walkable on a 240x240 panel. */
+#define LIGHT_AMBIENT_MIN 0.10f
+#define LIGHT_NIGHT_FLOOR 0.26f
+
+static float light_scale(int level, float daylight) {
+    if (level < 0) return 1.0f;
+    const float sky = (float)((level & (int)WORLD_LIGHT_SKY_MASK) >>
+                              WORLD_LIGHT_SKY_SHIFT) * (1.0f / 15.0f);
+    const float block = (float)(level & (int)WORLD_LIGHT_BLOCK_MASK) *
+                        (1.0f / 15.0f);
+    if (daylight < LIGHT_NIGHT_FLOOR) daylight = LIGHT_NIGHT_FLOOR;
+    const float sky_lit = sky * daylight;
+    const float combined = block > sky_lit ? block : sky_lit;
+    return LIGHT_AMBIENT_MIN + (1.0f - LIGHT_AMBIENT_MIN) * combined;
+}
+
+/* Shifts a sampled colour toward the biome tint without losing texture
+   detail: a fixed-weight blend, no division-heavy per-channel scaling. */
+static Color apply_tint(Color base, uint32_t tint) {
+    const int w = 96;   /* 0..255 blend weight toward the tint. */
+    const int tr = (int)((tint >> 16) & 0xffu);
+    const int tg = (int)((tint >> 8) & 0xffu);
+    const int tb = (int)(tint & 0xffu);
+    Color out;
+    out.r = (uint8_t)(((int)base.r * (255 - w) + tr * w) / 255);
+    out.g = (uint8_t)(((int)base.g * (255 - w) + tg * w) / 255);
+    out.b = (uint8_t)(((int)base.b * (255 - w) + tb * w) / 255);
+    return out;
+}
+
+static uint32_t shade_hit(const Game *game, const VoxelSkyFrame *sky,
+                          int use_texture, uint8_t id, int face_axis,
+                          int face_step, float distance, int hit_bx, int hit_by,
+                          int hit_bz, float rx, float ry, float rz) {
+    float light = sky->face_light[face_axis][face_step + 1];
+    if (id == BLOCK_BEDROCK) light *= 0.55f;
+    if (id == BLOCK_UNLOADED) light = 1.0f;
+    /* Resolve the hit's own column once. A hit the detailed walk produced is
+       always inside the resident window, so it always resolves; a hit the LOD1
+       level produced never does. That one fact decides whether contact shading
+       and the biome tint can be consulted at all.
+       It also settles a visual bug the captures exposed: probing an aggregated
+       distant cell reports every neighbour as UNLOADED, and the probe counts
+       UNLOADED as solid, so the whole horizon came out 28% darker than the
+       field in front of it — a flat, uniformly dark band with a straight edge,
+       which is exactly the "rectangular barrier" the device photo shows. With
+       no neighbours to consult, the honest answer is no contact shading, which
+       is also what a surface standing in the open has. Measured on the FAR
+       relief view, the distant pixels were 47 luminance units below the field
+       in front of them before this and within a couple of units after. */
+    WorldColumnView hit_view;
+    if (game->world) LOD_STAT_WORLD_LOOKUP();
+    const int resident =
+        game->world != NULL &&
+        world_resolve_column(game->world, hit_bx >> 4, hit_bz >> 4, &hit_view) ==
+            WORLD_ACCESS_OK;
+    if (resident)
+        light *= face_ao(game, face_axis, face_step, hit_bx, hit_by, hit_bz);
+    /* Functional lighting: darken by the space the face looks into. One table
+       lookup per pixel, and exactly zero per pixel when the setting is off. */
+    const int face_level = face_light_level(game, &hit_view, resident,
+                                            face_axis, face_step, hit_bx,
+                                            hit_by, hit_bz);
+    if (face_level >= 0) light *= light_scale(face_level, sky->daylight);
+    float fog = distance * (1.0f / ray_fog_distance);
+    if (fog > MAX_FOG) fog = MAX_FOG;
+    Color base;
+    int tx = 0, ty = 0;
+    if (id == BLOCK_UNLOADED) {
+        /* The ray ran out of data before it ran out of world: the detailed
+           window ended, or the distant cache has not reached this cell. What
+           stands there is unknown, and the two hypotheses are not equally
+           cheap to get wrong.
+
+           ABOVE the horizon the question is "terrain or sky", and the answer
+           must be the sky for this ray. A flat fill in the horizon colour is a
+           full-width, perfectly straight band where the sky should be a
+           gradient: measured on the host over the phase matrix, the old fill
+           produced bands 240 px wide and up to 229 (L1, RGB) away from the sky
+           behind them, with their top edge exactly at the elevation where
+           "climb to the world ceiling" stops fitting inside the data radius.
+           Painting the fog colour for every such pixel also contradicts the
+           rule the sky is supposed to obey: it must be a function of the ray
+           direction, not of where the cache ends. Above the horizon there is
+           no seam at the change-over either, because the sky at the horizon IS
+           the fog colour, so both branches meet at the same value.
+
+           AT OR BELOW the horizon the question is "terrain or nothing", and
+           there the haze stays: a fill in the fog colour reads as distance
+           instead of as a hole in the ground. It is faded by the fog law at
+           the distance the ray actually reached, so a stop before the fog has
+           saturated still shows how far the ray got instead of pretending to
+           be at the fog limit. */
+        const uint32_t would_be = voxel_sky_sample(
+            sky, game->seed, game->x, game->y, game->z, rx, ry, rz);
+        if (ry > 0.0f) return would_be;
+        base.r = (uint8_t)((would_be >> 16) & 0xffu);
+        base.g = (uint8_t)((would_be >> 8) & 0xffu);
+        base.b = (uint8_t)(would_be & 0xffu);
+        float haze = distance * (1.0f / ray_fog_distance);
+        if (haze > MAX_FOG) haze = MAX_FOG;
+        return shade(base, 1.0f, haze, sky->fog_color);
+    }
+    if (use_texture && distance < ray_lod_distance) {
+        face_uv(game, rx, ry, rz, face_axis, distance, &tx, &ty);
+        const unsigned face_tile = tile_for_block(id, face_axis, face_step);
+        base = atlas_sample(face_tile, tx, ty);
+        /* Progressive mining cracks: one extra atlas lookup on the
+           targeted face, blended as a dark overlay. */
+        if (game->mining_progress > 0.0f &&
+            hit_bx == game->mining_x && hit_by == game->mining_y &&
+            hit_bz == game->mining_z && id == game->mining_block) {
+            int stage = (int)(game->mining_progress * 10.0f);
+            if (stage < 0) stage = 0;
+            if (stage > 9) stage = 9;
+            const unsigned crack_tile = CRACK_TILE_BASE + (unsigned)stage;
+            if (atlas_alpha(crack_tile, tx, ty) >= 128) {
+                const Color crack = atlas_sample(crack_tile, tx, ty);
+                const int avg = ((int)crack.r + (int)crack.g +
+                                 (int)crack.b) / 3;
+                base.r = (uint8_t)(((int)base.r * avg) / 255);
+                base.g = (uint8_t)(((int)base.g * avg) / 255);
+                base.b = (uint8_t)(((int)base.b * avg) / 255);
             }
-            internal_pixels[(size_t)y * w + x] = color;
+        }
+    } else {
+        base = block_color(id);
+    }
+    const uint32_t tint = biome_tint(game, id, hit_bx, hit_bz, resident);
+    if (tint != 0u) base = apply_tint(base, tint);
+    uint32_t color = shade(base, light, fog, sky->fog_color);
+    /* Target block outline: darken the sampled border pixels. */
+    if (game->target_x >= 0 && hit_bx == game->target_x &&
+        hit_by == game->target_y && hit_bz == game->target_z &&
+        use_texture && distance < ray_lod_distance &&
+        (tx <= 0 || tx >= TILE_SIZE - 1 || ty <= 0 || ty >= TILE_SIZE - 1))
+        color = lerp_rgb(color, OUTLINE, 141);
+    return color;
+}
+
+/* Projects one cosmetic fragment through the same camera basis as the world,
+   casts a single occlusion ray, and stamps a 1-2 px square sampled from the
+   source block's tile. Hidden behind geometry, not blended. */
+static void draw_break_particles(uint32_t *target, int w, int h,
+                                 const Game *game) {
+    const float cos_p = cosf(game->pitch);
+    const float sin_p = sinf(game->pitch);
+    const float sin_y = sinf(game->yaw);
+    const float cos_y = cosf(game->yaw);
+    const float fw_x = sin_y * cos_p;
+    const float fw_y = sin_p;
+    const float fw_z = cos_y * cos_p;
+    const float rt_x = cos_y * 0.68f;
+    const float rt_z = -sin_y * 0.68f;
+    const float up_x = -sin_y * sin_p * 0.68f;
+    const float up_y = cos_p * 0.68f;
+    const float up_z = -cos_y * sin_p * 0.68f;
+    const float half_w = (float)w * 0.5f;
+    const float half_h = (float)h * 0.5f;
+
+    for (int i = 0; i < BREAK_PARTICLE_LIMIT; ++i) {
+        const BreakParticle *const p = &game->break_particles[i];
+        if (!p->alive) continue;
+        const float dx = p->x - game->x;
+        const float dy = p->y - game->y;
+        const float dz = p->z - game->z;
+        /* Camera-space depth along the view direction; positive means ahead. */
+        const float depth = dx * fw_x + dy * fw_y + dz * fw_z;
+        if (depth <= 0.05f || depth > ray_fog_distance) continue;
+        const float right = dx * rt_x + dz * rt_z;
+        const float up = dx * up_x + dy * up_y + dz * up_z;
+        /* Project at the same focal scale as the world ray grid. */
+        const int sx = (int)(half_w + (right / depth) * half_w);
+        const int sy = (int)(half_h - (up / depth) * half_h);
+        if (sx < 0 || sx >= w || sy < 0 || sy >= h) continue;
+
+        /* One visibility ray: hide the fragment when solid geometry is hit
+           before reaching the particle distance. */
+        const float inv_depth = 1.0f / depth;
+        const float rx = dx * inv_depth;
+        const float ry = dy * inv_depth;
+        const float rz = dz * inv_depth;
+        uint8_t occluder;
+        int axis = 0, step = 0;
+        float distance = 0.0f;
+        int bx = 0, by = 0, bz = 0;
+        if (cast(game, rx, ry, rz, 1, NULL, &occluder, &axis, &step, &distance,
+                 &bx, &by, &bz) &&
+            distance < depth - 0.05f)
+            continue;
+
+        /* Deterministic texel from the break-time hash so the fragment color
+           belongs to the block it came from. */
+        const unsigned tile = tile_for_block(p->block_id, 2, 1);
+        const uint32_t salt = game->seed ^ (uint32_t)(i * 0x9e3779b1u);
+        const int tx = (int)((salt >> 8) & 15u);
+        const int ty = (int)((salt >> 12) & 15u);
+        Color sample = atlas_sample(tile, tx, ty);
+        /* Fade the fragment over the last third of its life. */
+        const float life = p->age / (p->lifetime > 0.0f ? p->lifetime : 1.0f);
+        int weight = 256;
+        if (life > 0.66f)
+            weight = (int)(256.0f * (1.0f - (life - 0.66f) / 0.34f));
+        const uint32_t background = target[(size_t)sy * w + sx];
+        const uint32_t color = lerp_rgb(pack(sample), background, weight);
+        const int size = ((salt >> 20) & 1u) ? 2 : 1;
+        for (int oy = 0; oy < size; ++oy) {
+            const int py = sy + oy;
+            if (py < 0 || py >= h) continue;
+            for (int ox = 0; ox < size; ++ox) {
+                const int px = sx + ox;
+                if (px < 0 || px >= w) continue;
+                target[(size_t)py * w + px] = color;
+            }
+        }
+    }
+}
+
+/* Draws the held block as a scaled tile with a lit top edge and a shaded
+   right face. The shading is applied per texel, so the world behind the
+   transparent cutout texels is never touched. */
+static void draw_held_cube(uint32_t *target, int w, int h, int x, int y,
+                           int size, unsigned tile) {
+    if (size <= 0 || !atlas_loaded) return;
+    for (int py = 0; py < size; ++py) {
+        const int dy = y + py;
+        if (dy < 0 || dy >= h) continue;
+        const int sy = py * TILE_SIZE / size;
+        uint32_t *const row = target + (size_t)dy * w;
+        const int lit = py < size / 6;
+        for (int px = 0; px < size; ++px) {
+            const int dx = x + px;
+            if (dx < 0 || dx >= w) continue;
+            const int sx = px * TILE_SIZE / size;
+            if (atlas_alpha(tile, sx, sy) < 128) continue;
+            const Color sample = atlas_sample(tile, sx, sy);
+            int r = sample.r, g = sample.g, b = sample.b;
+            if (lit) {
+                r = r * 118 / 100;
+                g = g * 118 / 100;
+                b = b * 118 / 100;
+            }
+            if (px >= size - size / 3) {
+                r = r * 72 / 100;
+                g = g * 72 / 100;
+                b = b * 72 / 100;
+            }
+            Color shaded;
+            shaded.r = (uint8_t)(r > 255 ? 255 : r);
+            shaded.g = (uint8_t)(g > 255 ? 255 : g);
+            shaded.b = (uint8_t)(b > 255 ? 255 : b);
+            row[dx] = pack(shaded);
+        }
+    }
+}
+
+/* First-person view model: the selected block drawn large in the lower right,
+   offset by a walk bob and a mining/placing swing. This is what makes the
+   camera feel attached to a body instead of floating through the world. */
+static void draw_held_item(uint32_t *target, int w, int h, const Game *game) {
+    const uint8_t id = game->selected_block;
+    if (!atlas_loaded || id == BLOCK_AIR) return;
+    const int size = 44;
+    const int bob_x = (int)(sinf(game->walk_phase) * 3.0f);
+    const int bob_y = (int)(fabsf(cosf(game->walk_phase)) * 3.0f);
+    /* One swing pulse pushes the hand down and forward, then eases back. */
+    const int swing_x = (int)(game->held_swing * 12.0f);
+    const int swing_y = (int)(game->held_swing * 9.0f);
+    const int x = w - size - 2 + bob_x - swing_x;
+    const int y = h - size - 24 + bob_y + swing_y;
+    draw_held_cube(target, w, h, x, y, size, tile_for_block(id, 1, 1));
+}
+
+void voxel_renderer_draw(Fbdev *fb, const Game *game) {
+    /* The startup menu is a full-screen title: no world is resident yet, so
+       rendering it would only show haze and waste a frame. */
+    if (game->main_menu) {
+        draw_main_menu(fb, game);
+        return;
+    }
+    if (game->calibrating) {
+        draw_calibration(fb, game);
+        return;
+    }
+    const int w = render_width, h = render_height;
+    apply_render_dist(game->settings.render_dist);
+    /* Prime the camera-column cache for this frame: one resolve serves the
+       initial column of every ray (primary and water re-cast alike). */
+    frame_col_valid = 0;
+    frame_col_world = game->world;
+    if (game->world) {
+        const int ccx = minenano_floorf(game->x) >> 4;
+        const int ccz = minenano_floorf(game->z) >> 4;
+        if (world_resolve_column(game->world, ccx, ccz, &frame_col_view) ==
+            WORLD_ACCESS_OK) {
+            frame_col_cx = ccx;
+            frame_col_cz = ccz;
+            frame_col_valid = 1;
+        }
+    }
+    /* Native resolution renders straight into the framebuffer, which removes
+       one full-screen copy per frame. */
+    const int native = (w == fb->width && h == fb->height);
+    uint32_t *const target = native ? fb->pixels : render_buffer;
+    VoxelSkyFrame sky;
+    voxel_sky_prepare(game->day_phase, &sky);
+
+    const float cos_p = cosf(game->pitch);
+    const float sin_p = sinf(game->pitch);
+    const float sin_y = sinf(game->yaw);
+    const float cos_y = cosf(game->yaw);
+
+    const float fw_x = sin_y * cos_p;
+    const float fw_y = sin_p;
+    const float fw_z = cos_y * cos_p;
+
+    const float rt_x = cos_y * 0.68f;
+    const float rt_z = -sin_y * 0.68f;
+
+    const float up_x = -sin_y * sin_p * 0.68f;
+    const float up_y = cos_p * 0.68f;
+    const float up_z = -cos_y * sin_p * 0.68f;
+
+    /* Ray direction is affine in the screen coordinate, so the per-pixel cost
+       drops to one add per axis instead of two multiplies. */
+    const float inv_half_w = 2.0f / (float)w;
+    const float inv_half_h = 2.0f / (float)h;
+    const float base_screen_x = -((float)w * 0.5f - 0.5f) * inv_half_w;
+    const float rt_step_x = rt_x * inv_half_w;
+    const float rt_step_z = rt_z * inv_half_w;
+
+    const int16_t tgt_x = game->target_x;
+    const int underwater = game->head_in_water != 0;
+    const int use_texture = atlas_loaded;
+
+    for (int y = 0; y < h; ++y) {
+        const float screen_y = ((float)h * 0.5f - ((float)y + 0.5f)) * inv_half_h;
+        const float ry = fw_y + up_y * screen_y;
+        float rx = fw_x + rt_x * base_screen_x + up_x * screen_y;
+        float rz = fw_z + rt_z * base_screen_x + up_z * screen_y;
+        uint32_t *const row = target + (size_t)y * w;
+        for (int x = 0; x < w; ++x) {
+            uint8_t id;
+            int face_axis = 0, face_step = 0;
+            int hit_bx = 0, hit_by = 0, hit_bz = 0;
+            float distance = 0.0f;
+            /* Where this ray stopped in the detailed world, if it did: the
+               water branch below continues from it rather than re-walking the
+               ray from the camera. */
+            CastLanding landing;
+            uint32_t color;
+            /* Diagnostic only: in release builds this is a constant 0 and the
+               call below is exactly the old one; only a test build can flip
+               the primary cast into water-passthrough. */
+            int primary_pass_water = 0;
+#ifdef MINENANO_TESTING
+            primary_pass_water = water_passthrough;
+#endif
+            const int hit = cast(game, rx, ry, rz, primary_pass_water,
+                                 &landing, &id, &face_axis, &face_step,
+                                 &distance, &hit_bx, &hit_by, &hit_bz);
+#ifdef MINENANO_TESTING
+            if (lod_source_enabled) {
+                uint8_t code = LOD_SOURCE_MISS;
+                if (hit) {
+                    if (id == BLOCK_UNLOADED) {
+                        code = LOD_SOURCE_HAZE;
+                    } else if (block_is_water(id)) {
+                        code = LOD_SOURCE_WATER;
+                    } else {
+                        /* A hit the detailed walk produced is always inside the
+                           resident window; a hit the distant level produced
+                           never is. Same test `shade_hit` uses. */
+                        WorldColumnView src_view;
+                        LOD_STAT_WORLD_LOOKUP();
+                        code = (game->world &&
+                                world_resolve_column(game->world,
+                                                     hit_bx >> 4,
+                                                     hit_bz >> 4,
+                                                     &src_view) ==
+                                    WORLD_ACCESS_OK)
+                                   ? LOD_SOURCE_LOD0
+                                   : LOD_SOURCE_LOD1;
+                    }
+                }
+                lod_source_map[(size_t)y * (size_t)w + (size_t)x] = code;
+            }
+#endif
+            PROF_ENTER_SHADE();
+            if (hit) {
+                color = shade_hit(game, &sky, use_texture, id, face_axis,
+                                  face_step, distance, hit_bx, hit_by, hit_bz,
+                                  rx, ry, rz);
+                /* Exactly one re-cast behind translucent water; pass_water
+                   walks through any further water from the same camera origin
+                   so deep pools still show the floor/sky, without recursing. */
+                if (block_is_water(id)) {
+                    uint8_t back_id;
+                    int back_axis = 0, back_step = 0;
+                    int bx = 0, by = 0, bz = 0;
+                    float back_dist = 0.0f;
+                    uint32_t back;
+#ifdef MINENANO_TESTING
+                    LOD_STAT_RAY(water_pixels);
+                    water_recast_active = 1;
+                    water_recast_prefix = 1;
+                    uint64_t wr_start = 0;
+                    uint64_t wr_cells_before = 0;
+                    int back_found = 0;
+                    if (lod_stats_enabled) {
+                        wr_start = prof_now_ns();
+                        wr_cells_before = lod_stats.water_recast_cells;
+                        water_recast_prefix_run = 0;
+                    }
+#endif
+                    /* Resume at the water cell the primary cast stopped in:
+                       the cells before the surface were already walked, and
+                       re-walking them is exactly the prefix the audit
+                       measured. A water hit the distant level produced has no
+                       detailed cell to resume from — its coordinates are LOD1
+                       cells — so those pixels keep the walk from the camera
+                       origin, byte for byte as before. */
+                    const CastLanding *const resume =
+                        (landing.distant || !water_resume_enabled) ? NULL
+                                                                   : &landing;
+                    if (cast_resume(game, rx, ry, rz, resume, &back_id,
+                                    &back_axis, &back_step, &back_dist, &bx, &by,
+                                    &bz)) {
+                        back = shade_hit(game, &sky, use_texture, back_id,
+                                         back_axis, back_step, back_dist,
+                                         bx, by, bz, rx, ry, rz);
+#ifdef MINENANO_TESTING
+                        back_found = 1;
+#endif
+                    } else {
+#ifdef MINENANO_TESTING
+                        LOD_STAT_RAY(water_back_sky);
+#endif
+                        back = voxel_sky_sample(&sky, game->seed, game->x,
+                                                game->y, game->z, rx, ry, rz);
+                    }
+#ifdef MINENANO_TESTING
+                    water_recast_active = 0;
+                    if (lod_stats_enabled && wr_start) {
+                        lod_stats.ns_water_recast += prof_now_ns() - wr_start;
+                        /* Depth class of this re-cast: how many cells the back
+                           walk stepped from the water surface inclusive, with
+                           the prefix subtracted so a walk that started at the
+                           camera and one that resumed at the surface are
+                           classified by the same quantity. Only a re-cast
+                           that found a back surface is classified; the ones
+                           that sampled the sky are counted separately. */
+                        const uint64_t back_cells =
+                            lod_stats.water_recast_cells - wr_cells_before -
+                            water_recast_prefix_run;
+                        if (back_found) {
+                            if (back_cells <= 2) LOD_STAT_RAY(water_back_near);
+                            else if (back_cells >= 16)
+                                LOD_STAT_RAY(water_back_deep);
+                        }
+                    }
+#endif
+                    color = lerp_rgb(color, back, WATER_BLEND);
+                }
+            } else {
+                color = voxel_sky_sample(&sky, game->seed, game->x, game->y,
+                                         game->z, rx, ry, rz);
+            }
+            PROF_LEAVE_SHADE();
+            if (underwater) color = lerp_rgb(color, UNDERWATER, 107);
+            row[x] = color;
+            rx += rt_step_x;
+            rz += rt_step_z;
         }
     }
 
-    for (int y = 0; y < fb->height; ++y) {
-        const int source_y = y * RENDER_HEIGHT / fb->height;
-        for (int x = 0; x < fb->width; ++x) {
-            const int source_x = x * RENDER_WIDTH / fb->width;
-            fb->pixels[(size_t)y * fb->width + x] =
-                internal_pixels[(size_t)source_y * RENDER_WIDTH + source_x];
+    /* Debris sits between the world and the HUD overlays. */
+    if (hud_enabled) draw_break_particles(target, w, h, game);
+
+    /* The first-person view model sits above the world and the debris but
+       below the panels, so an open menu never shows a hand behind it. */
+    if (hud_enabled && !game->paused && !game->inventory_open &&
+        !game->furnace_open && !game->crafting_open)
+        draw_held_item(target, w, h, game);
+
+    if (!native) {
+        ensure_scale_lut(fb->width, fb->height);
+        for (int y = 0; y < fb->height; ++y) {
+            const int source_y = scale_lut_y ? scale_lut_y[y] : y * h / fb->height;
+            const uint32_t *const source = render_buffer + (size_t)source_y * w;
+            uint32_t *const row = fb->pixels + (size_t)y * fb->width;
+            for (int x = 0; x < fb->width; ++x) {
+                int source_x = scale_lut_x ? scale_lut_x[x] : x * w / fb->width;
+                if (source_x >= w) source_x = w - 1;
+                row[x] = source[source_x];
+            }
         }
     }
 
-    const uint32_t white = pack((Color){238, 236, 216});
-    for (int i = -3; i <= 3; ++i) {
+    /* In-game HUD */
+    if (hud_enabled && !game->paused && !game->inventory_open &&
+        !game->furnace_open && !game->crafting_open) {
+        const uint32_t reticle_color = tgt_x >= 0 ? TEXT_GOLD : TEXT_WHITE;
         const int cross_x = fb->width / 2;
         const int cross_y = fb->height / 2;
-        fb->pixels[(size_t)cross_y * fb->width + cross_x + i] = white;
-        fb->pixels[(size_t)(cross_y + i) * fb->width + cross_x] = white;
+        for (int i = -3; i <= 3; ++i) {
+            if (i == 0) continue;
+            rectangle(fb, cross_x + i, cross_y, 1, 1, reticle_color);
+            rectangle(fb, cross_x, cross_y + i, 1, 1, reticle_color);
+        }
+        rectangle(fb, cross_x, cross_y, 1, 1, reticle_color);
+        /* Every HUD label sits on a dark bar: at 240x240 the sky and terrain
+           behind it can be any brightness, and unbacked 5x7 text vanished
+           against grass, sand or snow. */
+        /* Modifier feedback. L is only the modifier once a chord partner has
+           been pressed during the L press, so the hint changes with it: while
+           the chord is live the panel shows the [L] marker and the chord list,
+           and otherwise the player is told that L places the block. That is
+           the whole point of the split — at 240x240 the player has to be able
+           to see which of the two a press is going to be. */
+        if (game->modifier_held) draw_text_bar(fb, 8, 8, "[L]", TEXT_GOLD, 2);
+        else draw_text_bar(fb, 6, 8, "SEL USE/CRAFT", 0xc7d0d5, 1);
+        const char *const hints = game->modifier_held
+                                      ? "A JUMP  B RUN  X PLACE  Y ITEMS"
+                                      : "R MINE  L PLACE  START";
+        draw_text_bar(fb, fb->width - text_width(hints, 1) - 6, 8, hints,
+                      0xc7d0d5, 1);
+        /* Status feedback is the one line the player must not miss, so it is
+           drawn a size up from the reference hints. */
+        if (game->loading_window) {
+            draw_text_bar_centered(fb, 20, "LOADING", TEXT_WHITE, 2);
+        } else if (game->status_message != STATUS_NONE) {
+            const uint32_t color = game->status_message == STATUS_SAVE_FAILED ||
+                                   game->status_message == STATUS_LOAD_FAILED ||
+                                   game->status_message == STATUS_INVENTORY_FULL ||
+                                   game->status_message == STATUS_NEED_MATERIALS
+                                       ? TEXT_BAD : TEXT_GOOD;
+            draw_text_bar_centered(fb, 20, game_status_text(game->status_message),
+                                   color, 2);
+        }
+        draw_perf_overlay(fb, game);
+        draw_hotbar(fb, game);
+    } else if (hud_enabled && game->furnace_open) {
+        draw_furnace(fb, game);
+    } else if (hud_enabled && game->crafting_open) {
+        draw_crafting(fb, game);
+    } else if (hud_enabled && game->inventory_open) {
+        draw_inventory(fb, game);
+    } else if (hud_enabled) {
+        draw_menu(fb, game);
     }
-    draw_hotbar(fb, game);
 }
+
+void voxel_renderer_draw_boot(Fbdev *fb, const char *title, const char *subtitle) {
+    rectangle(fb, 0, 0, fb->width, fb->height, 0x0b1218);
+    draw_text_centered(fb, fb->height / 2 - 14, title, TEXT_GOLD, 3);
+    draw_text_centered(fb, fb->height / 2 + 14, subtitle, TEXT_WHITE, 1);
+}
+
+/* ------------------------------------------------------------------------- */
+/* Runtime self-calibration                                                  */
+/* ------------------------------------------------------------------------- */
+
+/* Chunk sizes: the work one `voxel_renderer_calibrate` call does before the
+   caller gets to look at the clock, redraw the panel and decide whether to
+   keep going. Sized so a chunk stays well below a frame on the slowest target
+   — a chunk that overruns the budget would make the screen stop responding,
+   which is the one thing a self-measuring screen must not do. */
+#define CALIB_PIXEL_CHUNK 8192u
+#define CALIB_SHADE_CHUNK 8192u
+#define CALIB_TEXEL_CHUNK 4096u
+#define CALIB_LOOKUP_CHUNK 4096u
+#define CALIB_PROBE_CHUNK 2048u
+#define CALIB_DDA_CHUNK 2048u
+#define CALIB_DDA_RAY_STEPS 64u
+#define CALIB_CAST_CHUNK 32u
+#define CALIB_SECTION_CHUNK 512u
+#define CALIB_ENTRY_CHUNK 1024u
+#define CALIB_BLEND_CHUNK 8192u
+
+/* Advances the direction used by the walk stages, one chunk at a time. It is
+   never reset: what matters is that the mean is taken over many directions,
+   not which one a given chunk happened to start on. */
+static uint32_t calib_cursor;
+/* Keeps the measured computations observable so the compiler cannot delete
+   them, which is how a microbenchmark reports an impossible number. */
+static volatile uint32_t calib_hud_sink;
+/* The stage whose setup has been run, or -1. `voxel_renderer_calibrate`
+   refuses to measure a stage that was not prepared for it, so "no setup inside
+   the timed region" is enforced by the call graph and not by a comment. */
+static int calib_prepared = -1;
+/* Resident column the entry-test stage reads its tables from, resolved once
+   in prepare (outside the clock) rather than per chunk. Invalid without a
+   world, which is what makes the stage unavailable instead of free. */
+static WorldColumnView calib_entry_view;
+static int calib_entry_view_ok = 0;
+
+static const char *const calib_renderer_names[VOXEL_CALIB_RENDERER_COUNT] = {
+    "PIXEL FILL", "SHADE PIXEL", "TEXTURE", "WORLD LOOKUP", "LOD PROBE",
+    "DDA STEP", "CAST RAY", "SECTION SKIP", "ENTRY TEST", "WATER BLEND",
+    "FRAME LOD OFF", "FRAME LOD ON"
+};
+static const char *const calib_renderer_units[VOXEL_CALIB_RENDERER_COUNT] = {
+    "PIXEL", "PIXEL", "TEXEL", "LOOKUP", "PROBE", "CELL", "RAY", "JUMP",
+    "TEST", "BLEND", "FRAME", "FRAME"
+};
+static const char *const calib_renderer_keys[VOXEL_CALIB_RENDERER_COUNT] = {
+    "pixel_ns", "shade_ns", "texture_ns", "world_lookup_ns", "lod_probe_ns",
+    "dda_ns", "cast_ns", "section_skip_ns", "entry_test_ns", "water_blend_ns",
+    "frame_lod0_ns", "frame_lod1_ns"
+};
+
+const char *voxel_renderer_calibrate_name(int stage) {
+    if (stage < 0 || stage >= VOXEL_CALIB_RENDERER_COUNT) return "?";
+    return calib_renderer_names[stage];
+}
+
+const char *voxel_renderer_calibrate_unit(int stage) {
+    if (stage < 0 || stage >= VOXEL_CALIB_RENDERER_COUNT) return "";
+    return calib_renderer_units[stage];
+}
+
+const char *voxel_renderer_calibrate_key(int stage) {
+    if (stage < 0 || stage >= VOXEL_CALIB_RENDERER_COUNT) return "unknown_ns";
+    return calib_renderer_keys[stage];
+}
+
+/* One pixel written through the buffer the frame pass writes to. */
+static int calib_pixel_chunk(Fbdev *fb, uint32_t *units) {
+    if (!fb || !fb->pixels || fb->width <= 0 || fb->height <= 0) return 0;
+    const uint32_t total = (uint32_t)(fb->width * fb->height);
+    uint32_t index = calib_cursor % total;
+    for (uint32_t i = 0; i < CALIB_PIXEL_CHUNK; ++i) {
+        fb->pixels[index] = calib_mix32(index + 0x9e37u) & 0x00ffffffu;
+        if (++index == total) index = 0;
+    }
+    calib_cursor = index;
+    *units = CALIB_PIXEL_CHUNK;
+    return 1;
+}
+
+/* One shaded pixel: the light/fog/clamp arithmetic `shade()` performs on every
+   pixel of every frame, textured or not. Measured on its own because it is
+   hidden inside `shade_hit` and cannot be seen from the cell counts — and
+   because leaving it out is what made the first version of the calibrated
+   model land 40% under the frame it was predicting. */
+static int calib_shade_chunk(uint32_t *units) {
+    uint32_t acc = 0;
+    for (uint32_t i = 0; i < CALIB_SHADE_CHUNK; ++i) {
+        const uint32_t r = calib_mix32(calib_cursor + i);
+        const Color base = {(uint8_t)r, (uint8_t)(r >> 8), (uint8_t)(r >> 16)};
+        const float light = 0.55f + (float)(r & 63u) * 0.007f;
+        const float fog = (float)((r >> 6) & 127u) * 0.0078f;
+        acc += shade(base, light, fog, 0x93b4d6u);
+    }
+    calib_cursor += CALIB_SHADE_CHUNK;
+    calib_hud_sink = acc;
+    *units = CALIB_SHADE_CHUNK;
+    return 1;
+}
+
+/* One atlas fetch plus the cutout alpha read that every cutout face pays.
+   Tile, texel and alpha all come from the mix, so the sample cannot be hoisted
+   out of the loop and the cache does not see one hot tile. */
+_Static_assert(((ATLAS_COLUMNS * ATLAS_ROWS) & (ATLAS_COLUMNS * ATLAS_ROWS - 1)) == 0,
+               "the calibration texture walk masks the tile index, so the tile "
+               "count must be a power of two");
+
+static int calib_texture_chunk(uint32_t *units) {
+    if (!atlas_loaded) return 0;
+    /* The tile index is masked rather than divided, which only holds while the
+       atlas grid is a power of two. The assert above this function is what
+       keeps that a checked fact instead of a comment. */
+    const unsigned tiles = (unsigned)(ATLAS_COLUMNS * ATLAS_ROWS);
+    uint32_t acc = 0;
+    for (uint32_t i = 0; i < CALIB_TEXEL_CHUNK; ++i) {
+        const uint32_t r = calib_mix32(calib_cursor + i);
+        const unsigned tile = r & (tiles - 1u);
+        const int tx = (int)((r >> 9) & 15u);
+        const int ty = (int)((r >> 17) & 15u);
+        const Color sample = atlas_sample(tile, tx, ty);
+        acc += (uint32_t)sample.r + (uint32_t)atlas_alpha(tile, tx, ty);
+    }
+    calib_cursor += CALIB_TEXEL_CHUNK;
+    calib_hud_sink = acc;
+    *units = CALIB_TEXEL_CHUNK;
+    return 1;
+}
+
+/* One block read through the world layer. The coordinates stay inside the
+   resident window so the number describes the hit path and not the miss path,
+   which costs a different amount and only happens at the border. */
+static int calib_lookup_chunk(const Game *game, uint32_t *units) {
+    if (!game->world) return 0;
+    const int base_x = minenano_floorf(game->x);
+    const int base_z = minenano_floorf(game->z);
+    uint32_t acc = 0;
+    for (uint32_t i = 0; i < CALIB_LOOKUP_CHUNK; ++i) {
+        const uint32_t r = calib_mix32(calib_cursor + i);
+        const int x = base_x + (int)(r & 31u) - 16;
+        const int z = base_z + (int)((r >> 8) & 31u) - 16;
+        const int y = (int)((r >> 16) & 127u);
+        uint8_t block = BLOCK_AIR;
+        if (world_get_block(game->world, x, y, z, &block) == WORLD_ACCESS_OK)
+            acc += block;
+    }
+    calib_cursor += CALIB_LOOKUP_CHUNK;
+    calib_hud_sink = acc;
+    *units = CALIB_LOOKUP_CHUNK;
+    return 1;
+}
+
+/* One distant probe, resolved with the same single chunk lookup the LOD1 walk
+   uses so the occupancy flag is part of the measured cost. */
+static int calib_probe_chunk(const Game *game, uint32_t *units) {
+    if (!game->lod) return 0;
+    const int base_x = minenano_floorf(game->x) / LOD1_CELL;
+    const int base_z = minenano_floorf(game->z) / LOD1_CELL;
+    uint32_t acc = 0;
+    for (uint32_t i = 0; i < CALIB_PROBE_CHUNK; ++i) {
+        const uint32_t r = calib_mix32(calib_cursor + i);
+        const int cx = base_x + (int)(r & 31u) - 16;
+        const int cz = base_z + (int)((r >> 8) & 31u) - 16;
+        const int cy = (int)((r >> 16) & 63u);
+        int section_empty = 0;
+        const uint8_t cell = lod1_probe(game->lod, cx, cy, cz, &section_empty);
+        acc += (uint32_t)cell + (uint32_t)section_empty;
+    }
+    calib_cursor += CALIB_PROBE_CHUNK;
+    calib_hud_sink = acc;
+    *units = CALIB_PROBE_CHUNK;
+    return 1;
+}
+
+/* Advances `steps` cells of the detailed DDA and returns how many steps stayed
+   inside the finite world. The arithmetic is the inner loop of `cast_impl`
+   step for step — incremental t, the same axis tie-break, the same
+   section-local index rebuild — because the unit being measured is the
+   per-cell cost of that loop. It is a standalone walk rather than a call into
+   `cast_impl` because a chunk has to be a fixed number of steps; the cast
+   stage beside it measures the real entry point, and the two together are the
+   cross-check that this loop has not drifted away from it. */
+static uint32_t calib_dda_walk(int x, int y, int z, float px, float py, float pz,
+                               float rx, float ry, float rz, uint32_t steps,
+                               uint32_t *index_sink) {
+    const int sx = rx < 0.0f ? -1 : 1;
+    const int sy = ry < 0.0f ? -1 : 1;
+    const int sz = rz < 0.0f ? -1 : 1;
+    const float ddx = rx == 0.0f ? 1.0e30f : fabsf(1.0f / rx);
+    const float ddy = ry == 0.0f ? 1.0e30f : fabsf(1.0f / ry);
+    const float ddz = rz == 0.0f ? 1.0e30f : fabsf(1.0f / rz);
+    float tx = rx < 0.0f ? (px - (float)x) * ddx : ((float)x + 1.0f - px) * ddx;
+    float ty = ry < 0.0f ? (py - (float)y) * ddy : ((float)y + 1.0f - py) * ddy;
+    float tz = rz < 0.0f ? (pz - (float)z) * ddz : ((float)z + 1.0f - pz) * ddz;
+    uint32_t advanced = 0;
+    for (uint32_t step = 0; step < steps; ++step) {
+        if (tx < ty && tx < tz) {
+            x += sx; tx += ddx;
+        } else if (ty < tz) {
+            y += sy; ty += ddy;
+        } else {
+            z += sz; tz += ddz;
+        }
+        if (x < 0 || x >= WORLD_WIDTH || y < 0 || y >= WORLD_HEIGHT ||
+            z < 0 || z >= WORLD_DEPTH)
+            break;
+        *index_sink += (uint32_t)((size_t)(y & 15) * 256 +
+                                  (size_t)(z & 15) * 16 + (size_t)(x & 15) +
+                                  (size_t)(y >> 4) *
+                                      (size_t)WORLD_SECTION_BLOCKS);
+        ++advanced;
+    }
+    return advanced;
+}
+
+/* A small fan of directions around the camera's forward axis, so all three
+   axes and both signs are exercised instead of one axis taking every step.
+
+   **The fan is built in `voxel_renderer_calibrate_prepare`, and this file
+   refuses to measure a stage that was not prepared.** That rule took two
+   attempts, and the first real device profile is what exposed the need for the
+   second: it reported 569 ns for one empty-section jump on a Cortex-A7, which
+   is not the cost of the handful of multiplies and divides the jump performs.
+   The original harness called `sinf`/`cosf` four times per measured *ray* — and
+   once per measured *jump* — inside the timed region. Moving the fan to the top
+   of the chunk only narrowed it to once per 32 rays, because the timer belongs
+   to the caller: whatever a stage does first is counted as the stage. The frame
+   loop computes four transcendentals per *frame*. */
+#define CALIB_DIRECTIONS 8
+static float calib_dirs[CALIB_DIRECTIONS][3];
+
+/* The Game the frame stages draw. Built by prepare, untimed, so that neither
+   the calibration panel nor the copy that suppresses it is part of the frame
+   being measured. It is 4,208 bytes — about 2.9 us on the RG Nano, which is
+   0.005% of a 57.8 ms frame. Small, but small is not the same as outside the
+   clock, and the rule has to hold without an argument about magnitude. */
+static Game calib_frame_probe;
+
+void voxel_renderer_calibrate_prepare(int stage, const Game *game, Fbdev *fb) {
+    (void)fb;
+    calib_prepared = stage;
+    if (!game) return;
+    if (stage == VOXEL_CALIB_DDA || stage == VOXEL_CALIB_CAST ||
+        stage == VOXEL_CALIB_SECTION_SKIP || stage == VOXEL_CALIB_ENTRY_TEST) {
+        for (int i = 0; i < CALIB_DIRECTIONS; ++i) {
+            const float spread = ((float)i - 3.5f) * 0.09f;
+            const float pitch = game->pitch + (float)((i * 5) % 7 - 3) * 0.05f;
+            const float cos_p = cosf(pitch);
+            calib_dirs[i][0] = sinf(game->yaw + spread) * cos_p;
+            calib_dirs[i][1] = sinf(pitch);
+            calib_dirs[i][2] = cosf(game->yaw + spread) * cos_p;
+        }
+        /* The entry-test stage reads live section tables, so its column is
+           resolved here — outside the clock — and the chunk refuses to run
+           when there is no resident world rather than timing lookups. */
+        calib_entry_view_ok = 0;
+        if (stage == VOXEL_CALIB_ENTRY_TEST && game->world) {
+            if (world_resolve_column(game->world,
+                                     minenano_floorf(game->x) >> 4,
+                                     minenano_floorf(game->z) >> 4,
+                                     &calib_entry_view) == WORLD_ACCESS_OK)
+                calib_entry_view_ok = 1;
+        }
+        return;
+    }
+    if (stage == VOXEL_CALIB_FRAME_LOD0 || stage == VOXEL_CALIB_FRAME_LOD1) {
+        calib_frame_probe = *game;
+        calib_frame_probe.calibrating = 0;
+        calib_frame_probe.main_menu = 0;
+        calib_frame_probe.paused = 0;
+        calib_frame_probe.inventory_open = 0;
+        calib_frame_probe.furnace_open = 0;
+        calib_frame_probe.crafting_open = 0;
+        voxel_renderer_set_lod_enabled(stage == VOXEL_CALIB_FRAME_LOD1);
+    }
+}
+
+/* The renderer configuration the frame stages are measuring under. Published so
+   the profile can record it: a frame time without the ray budget, the fog, the
+   distant distance and the skip setting is not interpretable, and on the device
+   SHORT and FAR differ by more than a factor of two. */
+void voxel_renderer_calibrate_config(int *steps, float *fog,
+                                     float *lod_distance, int *section_skip) {
+    if (steps) *steps = ray_max_steps;
+    if (fog) *fog = ray_fog_distance;
+    if (lod_distance) *lod_distance = ray_lod_distance;
+    if (section_skip) *section_skip = section_skip_enabled ? 1 : 0;
+}
+
+static const float *calib_next_direction(void) {
+    return calib_dirs[calib_cursor++ % CALIB_DIRECTIONS];
+}
+
+static int calib_dda_chunk(const Game *game, uint32_t *units) {
+    const float px = game->x, py = game->y, pz = game->z;
+    const int start_x = minenano_floorf(px);
+    const int start_y = minenano_floorf(py);
+    const int start_z = minenano_floorf(pz);
+    if (start_x < 0 || start_x >= WORLD_WIDTH || start_y < 0 ||
+        start_y >= WORLD_HEIGHT || start_z < 0 || start_z >= WORLD_DEPTH)
+        return 0;
+    uint32_t index_sink = 0;
+    uint32_t done = 0;
+    /* A ray that leaves the finite world contributes nothing, so the walk is
+       retried from the camera with the next direction rather than reported as
+       an unavailable stage: standing on a border is a position, not a fault. */
+    for (uint32_t attempt = 0; attempt < 256 && done < CALIB_DDA_CHUNK;
+         ++attempt) {
+        const float *dir = calib_next_direction();
+        done += calib_dda_walk(start_x, start_y, start_z, px, py, pz, dir[0],
+                               dir[1], dir[2], CALIB_DDA_RAY_STEPS,
+                               &index_sink);
+    }
+    calib_hud_sink = index_sink;
+    if (done == 0) return 0;
+    *units = done;
+    return 1;
+}
+
+/* One real cast(): the detailed walk, the LOD1 handoff and the distant walk,
+   exactly as the frame runs them, without the shading. Measured per ray, so
+   it is a cross-check on the per-cell figure and not a model input. */
+static int calib_cast_chunk(const Game *game, uint32_t *units) {
+    uint32_t hits = 0;
+    for (uint32_t i = 0; i < CALIB_CAST_CHUNK; ++i) {
+        const float *direction = calib_next_direction();
+        uint8_t block = BLOCK_AIR;
+        int axis = 0, dir = 1, bx = 0, by = 0, bz = 0;
+        float distance = 0.0f;
+        hits += (uint32_t)cast(game, direction[0], direction[1], direction[2], 1,
+                               NULL, &block, &axis, &dir, &distance, &bx, &by,
+                               &bz);
+    }
+    calib_hud_sink = hits;
+    *units = CALIB_CAST_CHUNK;
+    return 1;
+}
+
+/* One empty-section jump, which is the arithmetic the detailed walk runs when
+   it lands in a section flagged all-air: three exit-plane solves, the
+   tie-break, the strict-progress guard, the three re-floors and the
+   incremental-t rebuild. The host measured the whole optimisation as worth
+   -3.46 ms on `relief`; whether it is worth its own cost on a Cortex-A7 is a
+   question only this figure can answer. */
+static int calib_section_chunk(const Game *game, uint32_t *units) {
+    const float px = game->x, py = game->y, pz = game->z;
+    float acc = 0.0f;
+    for (uint32_t i = 0; i < CALIB_SECTION_CHUNK; ++i) {
+        const float *direction = calib_next_direction();
+        const float rx = direction[0], ry = direction[1], rz = direction[2];
+        const int x = minenano_floorf(px) & ~15;
+        const int y = minenano_floorf(py) & ~15;
+        const int z = minenano_floorf(pz) & ~15;
+        float bx = 1.0e30f, by = 1.0e30f, bz = 1.0e30f;
+        if (rx > 0.0f) bx = ((float)(x + 16) - px) / rx;
+        else if (rx < 0.0f) bx = ((float)x - px) / rx;
+        if (ry > 0.0f) by = ((float)(y + 16) - py) / ry;
+        else if (ry < 0.0f) by = ((float)y - py) / ry;
+        if (rz > 0.0f) bz = ((float)(z + 16) - pz) / rz;
+        else if (rz < 0.0f) bz = ((float)z - pz) / rz;
+        int axis;
+        if (bx < by && bx < bz) axis = 0;
+        else if (by < bz) axis = 1;
+        else axis = 2;
+        const float exit_t = axis == 0 ? bx : (axis == 1 ? by : bz);
+        if (!(exit_t > 0.0f)) continue;
+        int nx, ny, nz;
+        if (axis == 0) {
+            nx = rx > 0.0f ? x + 16 : x - 1;
+            ny = minenano_floorf(py + ry * exit_t);
+            nz = minenano_floorf(pz + rz * exit_t);
+        } else if (axis == 1) {
+            ny = ry > 0.0f ? y + 16 : y - 1;
+            nx = minenano_floorf(px + rx * exit_t);
+            nz = minenano_floorf(pz + rz * exit_t);
+        } else {
+            nz = rz > 0.0f ? z + 16 : z - 1;
+            nx = minenano_floorf(px + rx * exit_t);
+            ny = minenano_floorf(py + ry * exit_t);
+        }
+        const float ttx = rx < 0.0f ? (px - (float)nx) / rx
+                                    : ((float)nx + 1.0f - px) / rx;
+        const float tty = ry < 0.0f ? (py - (float)ny) / ry
+                                    : ((float)ny + 1.0f - py) / ry;
+        const float ttz = rz < 0.0f ? (pz - (float)nz) / rz
+                                    : ((float)nz + 1.0f - pz) / rz;
+        acc += exit_t + ttx + tty + ttz + (float)(nx + ny + nz);
+    }
+        calib_hud_sink = (uint32_t)acc;
+    *units = CALIB_SECTION_CHUNK;
+    return 1;
+}
+
+/* One section-entry vertical interval test, mirroring the decision in
+   `cast_impl`: the three occupancy loads, the band compares, the away/level
+   fast path, and — on the toward path only — the exit-time mults off the
+   precomputed step reciprocals plus the Y-at-exit margin check. No divisions,
+   no floors, no column resolve (the column was resolved in prepare); what is
+   timed is the decision the walk runs once per section traversal. The
+   simulation that follows a skip is priced by the DDA stage instead, and
+   `entry_cells_saved` in the host counters says how many steps it covered. */
+static int calib_entry_chunk(const Game *game, uint32_t *units) {
+    if (!calib_entry_view_ok || !game) return 0;
+    const WorldColumnView *view = &calib_entry_view;
+    if (!view->section_empty || !view->section_min || !view->section_max)
+        return 0;
+    const float py = game->y;
+    uint32_t acc = 0;
+    for (uint32_t i = 0; i < CALIB_ENTRY_CHUNK; ++i) {
+        const float *direction = calib_next_direction();
+        const float rx = direction[0], ry = direction[1],
+                    rz = direction[2];
+        const uint32_t m = calib_mix32(calib_cursor + i * 3u);
+        const int sec = (int)(m & 7u);
+        const int y = sec * 16 + (int)((m >> 8) & 15u);
+        const int empty = view->section_empty[sec] != 0;
+        int skip = 0;
+        float yexit = (float)y;
+        if (!empty) {
+            const int gmin = sec * 16 + (int)view->section_min[sec];
+            const int gmax = sec * 16 + (int)view->section_max[sec];
+            if (y < gmin || y > gmax) {
+                const int above = y > gmax;
+                if (ry == 0.0f || (above && ry > 0.0f) ||
+                    (!above && ry < 0.0f)) {
+                    skip = 1;
+                } else {
+                    /* Representative live DDA state: normal-range floats, so
+                       the mults cost what the walk's mults cost (no
+                       denormals, no zeros that would skip lanes). */
+                    const float tx = 12.5f, ty = 3.25f, tz = 7.75f;
+                    const float ddx = 0.8f, ddy = 2.1f, ddz = 1.2f;
+                    const int x = view->chunk_x * 16 + (int)(m & 15u);
+                    const int z = view->chunk_z * 16 +
+                                  (int)((m >> 16) & 15u);
+                    const int sx0 = x & ~15, sy0 = y & ~15, sz0 = z & ~15;
+                    const int enx = rx > 0.0f ? (sx0 + 16 - x) : (x - sx0 + 1);
+                    const int eny = ry > 0.0f ? (sy0 + 16 - y) : (y - sy0 + 1);
+                    const int enz = rz > 0.0f ? (sz0 + 16 - z) : (z - sz0 + 1);
+                    float etx = 1.0e30f, ety = 1.0e30f, etz = 1.0e30f;
+                    if (rx != 0.0f && enx > 0)
+                        etx = tx + (float)(enx - 1) * ddx;
+                    if (ry != 0.0f && eny > 0)
+                        ety = ty + (float)(eny - 1) * ddy;
+                    if (rz != 0.0f && enz > 0)
+                        etz = tz + (float)(enz - 1) * ddz;
+                    float texit = etx;
+                    if (ety < texit) texit = ety;
+                    if (etz < texit) texit = etz;
+                    yexit = py + ry * texit;
+                    if (above) {
+                        if (yexit >= (float)(gmax + 1) + 1.0e-4f) skip = 1;
+                    } else {
+                        if (yexit <= (float)gmin - 1.0e-4f) skip = 1;
+                    }
+                }
+            }
+        }
+        acc += (uint32_t)skip + (uint32_t)(yexit * 8.0f) + (uint32_t)m;
+    }
+    calib_hud_sink = acc;
+    *units = CALIB_ENTRY_CHUNK;
+    return 1;
+}
+
+/* One water back-surface blend: the `lerp_rgb` body with the shipping
+   `WATER_BLEND` weight, over scattered color pairs. Pure CPU (no world), so
+   this stage runs on a bare machine where the walk stages report
+   unavailable. Priced against the host's `water_pixels` counter. */
+static int calib_blend_chunk(uint32_t *units) {
+    uint32_t acc = 0;
+    for (uint32_t i = 0; i < CALIB_BLEND_CHUNK; ++i) {
+        const uint32_t r0 = calib_mix32(calib_cursor + i);
+        const uint32_t r1 = calib_mix32(calib_cursor + i * 5u + 1u);
+        const int back = 256 - WATER_BLEND;
+        const int rr = ((((int)((r0 >> 16) & 0xffu)) * back) +
+                        (((int)((r1 >> 16) & 0xffu)) * WATER_BLEND)) >> 8;
+        const int gg = ((((int)((r0 >> 8) & 0xffu)) * back) +
+                        (((int)((r1 >> 8) & 0xffu)) * WATER_BLEND)) >> 8;
+        const int bb = ((((int)(r0 & 0xffu)) * back) +
+                        (((int)(r1 & 0xffu)) * WATER_BLEND)) >> 8;
+        acc += (uint32_t)(rr + gg + bb);
+    }
+    calib_cursor += CALIB_BLEND_CHUNK;
+    calib_hud_sink = acc;
+    *units = CALIB_BLEND_CHUNK;
+    return 1;
+}
+
+/* One whole frame through the real draw path, at the shipping render
+   distance, with the distant level forced off or on.
+
+   Nothing in here is setup. The probe Game, the panel suppression and the LOD
+   switch are all built by `voxel_renderer_calibrate_prepare` before the caller
+   starts its clock, so the number this returns is the draw path and not the
+   draw path plus the bookkeeping around it. */
+static int calib_frame_chunk(const Game *game, Fbdev *fb, int lod_on,
+                             uint32_t *units) {
+    if (!fb || !fb->pixels) return 0;
+    /* The frame being measured is the frame the game draws, and that needs a
+       resident world; without one there is nothing to report but a shrug. */
+    if (!game->world) return 0;
+    if (lod_on && !game->lod) return 0;
+    voxel_renderer_draw(fb, &calib_frame_probe);
+    *units = 1;
+    return 1;
+}
+
+int voxel_renderer_calibrate(int stage, const Game *game, Fbdev *fb,
+                             uint32_t *units_done) {
+    if (!game || !units_done) return 0;
+    *units_done = 0;
+    /* The caller must have run this stage's setup before it started its clock,
+       or the per-unit figure would include that setup. Returning 0 marks the
+       stage unavailable, which the profile writes as a named gap — a visible
+       failure instead of a quiet one. */
+    if (stage != calib_prepared) return 0;
+    switch (stage) {
+        case VOXEL_CALIB_PIXEL:
+            return calib_pixel_chunk(fb, units_done);
+        case VOXEL_CALIB_SHADE:
+            return calib_shade_chunk(units_done);
+        case VOXEL_CALIB_TEXTURE:
+            return calib_texture_chunk(units_done);
+        case VOXEL_CALIB_WORLD_LOOKUP:
+            return calib_lookup_chunk(game, units_done);
+        case VOXEL_CALIB_LOD_PROBE:
+            return calib_probe_chunk(game, units_done);
+        case VOXEL_CALIB_DDA:
+            return calib_dda_chunk(game, units_done);
+        case VOXEL_CALIB_CAST:
+            return calib_cast_chunk(game, units_done);
+        case VOXEL_CALIB_SECTION_SKIP:
+            return calib_section_chunk(game, units_done);
+        case VOXEL_CALIB_ENTRY_TEST:
+            return calib_entry_chunk(game, units_done);
+        case VOXEL_CALIB_WATER_BLEND:
+            return calib_blend_chunk(units_done);
+        case VOXEL_CALIB_FRAME_LOD0:
+            return calib_frame_chunk(game, fb, 0, units_done);
+        case VOXEL_CALIB_FRAME_LOD1:
+            return calib_frame_chunk(game, fb, 1, units_done);
+        default:
+            return 0;
+    }
+}
+
+#ifdef MINENANO_TESTING
+/* One real ray — detailed window, handoff, LOD1 traversal, all of it — without
+   rendering a frame, so a test can assert on the exact landing cell. */
+int voxel_renderer_debug_cast(const Game *game, float rx, float ry, float rz,
+                              int pass_water, uint8_t *block, int *face_axis,
+                              int *face_step, float *distance, int *hit_bx,
+                              int *hit_by, int *hit_bz) {
+    return cast(game, rx, ry, rz, pass_water, NULL, block, face_axis, face_step,
+                distance, hit_bx, hit_by, hit_bz);
+}
+#endif

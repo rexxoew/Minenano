@@ -3,7 +3,11 @@ set -euo pipefail
 root="$(cd "$(dirname "$0")/.." && pwd)"
 opk="$root/dist/minenano.opk"
 test -f "$opk"
-unsquashfs -s "$opk"
+superblock="$(unsquashfs -s "$opk")"
+grep -q '^Compression gzip$' <<<"$superblock" || {
+  echo "OPK must use gzip-compressed SquashFS" >&2
+  exit 1
+}
 verify="$root/build/verify-opk"
 rm -rf "$verify"
 mkdir -p "$verify"
@@ -27,7 +31,10 @@ for i in range(phnum):
     assert off + 4 <= len(b), 'truncated program headers'
     assert struct.unpack_from('<I', b, off)[0] != 3, 'unexpected PT_INTERP dynamic loader'
 atlas = pathlib.Path(sys.argv[2]).read_bytes()
-assert atlas.startswith(b'P6\n64 32\n255\n') and len(atlas) == 6157, 'invalid 16x16-tile atlas'
+assert atlas.startswith(
+    b'P7\nWIDTH 128\nHEIGHT 256\nDEPTH 4\nMAXVAL 255\nTUPLTYPE RGB_ALPHA\nENDHDR\n'
+), 'invalid PAM P7 atlas header'
+assert len(atlas) == 69 + 128 * 256 * 4, 'invalid 16-row RGBA atlas size'
 desktop = pathlib.Path(sys.argv[3]).read_text()
 assert 'Exec=minenano\n' in desktop and 'Icon=minenano\n' in desktop
 PY

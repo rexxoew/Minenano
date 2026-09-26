@@ -1,55 +1,641 @@
 #ifndef MINENANO_GAME_H
 #define MINENANO_GAME_H
 
+#include <stddef.h>
 #include <stdint.h>
 
-#define WORLD_X 64
-#define WORLD_Y 16
-#define WORLD_Z 64
+#include "calib.h"
+#include "lod.h"
+#include "world.h"
+
+/* The legacy 128x48x128 aliases (WORLD_X/WORLD_Y/WORLD_Z/WORLD_VOLUME) were
+   removed on 2026-09-24. Nothing referenced them any more, and the stale
+   WORLD_Y=48 had already caused one real bug: clear_player_at clamped the
+   player body to the old 48-block ceiling instead of WORLD_HEIGHT, which
+   froze movement and jumping at every normal spawn. Use the WORLD_WIDTH /
+   WORLD_HEIGHT / WORLD_DEPTH geometry from world.h. */
+
+/* Version 5 introduced chunked RLE, version 6 world time, version 7 the
+   expanded stable block registry, version 8 materials, version 9 pickaxes,
+   version 10 sparse furnaces, version 11 flint, and version 12 adds parallel
+   block metadata, player health/food, and dropped-item entities. */
+#define SAVE_FORMAT_VERSION 12
+#define SAVE_FORMAT_LEGACY_VERSION 5
+#define SAVE_FORMAT_PREVIOUS_VERSION 6
+#define SAVE_FORMAT_BLOCK_CATALOG_VERSION 7
+#define SAVE_FORMAT_MATERIALS_VERSION 8
+#define SAVE_FORMAT_PICKAXE_VERSION 9
+#define SAVE_FORMAT_FURNACE_VERSION 10
+#define SAVE_FORMAT_FLINT_VERSION 11
+#define SAVE_FORMAT_V12_VERSION 12
+#define SAVE_FORMAT_LEGACY_BLOCK_COUNT 12
+#define SAVE_FORMAT_V8_MATERIAL_COUNT 6
+#define SAVE_FORMAT_V9_MATERIAL_COUNT 7
+
+/* Dropped block/material entities. Fixed pool so a full inventory never loses
+   a break and the RG Nano never allocates per-pickup. */
+#define ITEM_ENTITY_LIMIT 64
+#define ITEM_ENTITY_PICKUP_RADIUS 1.5f
+#define ITEM_ENTITY_PICKUP_DELAY 0.4f
+#define ITEM_ENTITY_LIFETIME 300.0f
+#define MAX_PLAYER_HEALTH 20
+#define MAX_PLAYER_FOOD 20
+#define DROWNING_AIR_SECONDS 15.0f
+#define FALL_DAMAGE_THRESHOLD 3.0f
+
+/* Stable non-placeable survival items. Keep IDs append-only for save files. */
+enum {
+    ITEM_COAL = 0,
+    ITEM_DIAMOND,
+    ITEM_REDSTONE_DUST,
+    ITEM_LAPIS_LAZULI,
+    ITEM_IRON_INGOT,
+    ITEM_GOLD_INGOT,
+    ITEM_STICK,
+    ITEM_FLINT,
+    ITEM_COUNT
+};
+
+enum { RECIPE_BLOCK = 0, RECIPE_MATERIAL = 1, RECIPE_PICKAXE = 2 };
+enum {
+    CRAFT_RECIPE_FURNACE = 0,
+    CRAFT_RECIPE_CHEST,
+    CRAFT_RECIPE_TORCH,
+    CRAFT_RECIPE_WOOD_STAIRS,
+    CRAFT_RECIPE_COBBLE_STAIRS,
+    CRAFT_RECIPE_FENCE,
+    CRAFT_RECIPE_LADDER,
+    CRAFT_RECIPE_TRAPDOOR,
+    CRAFT_RECIPE_WOOD_DOOR,
+    CRAFT_RECIPE_WOOD_PICK,
+    CRAFT_RECIPE_STONE_PICK,
+    CRAFT_RECIPE_IRON_PICK,
+    CRAFT_RECIPE_DIAMOND_PICK,
+    CRAFT_RECIPE_IRON_BLOCK,
+    CRAFT_RECIPE_GOLD_BLOCK,
+    CRAFT_RECIPE_DIAMOND_BLOCK,
+    CRAFT_RECIPE_LAPIS_BLOCK,
+    CRAFT_RECIPE_JUKEBOX,
+    CRAFT_RECIPE_NOTE_BLOCK,
+    CRAFT_RECIPE_COUNT
+};
+typedef struct {
+    uint8_t kind;
+    uint8_t id;
+    uint8_t count;
+} RecipeIngredient;
+typedef struct {
+    const char *name;
+    uint8_t output_kind;
+    uint8_t output_id;
+    uint8_t output_count;
+    uint8_t ingredient_count;
+    RecipeIngredient ingredients[3];
+    uint8_t pattern[9]; /* 1-based indices into ingredients; zero is empty. */
+} CraftRecipe;
+extern const CraftRecipe MINENANO_CRAFT_RECIPES[];
+extern const int MINENANO_CRAFT_RECIPE_COUNT;
+#define MATERIAL_STACK_LIMIT 64
+
+enum {
+    PICKAXE_NONE = 0,
+    PICKAXE_WOOD = 1,
+    PICKAXE_STONE = 2,
+    PICKAXE_IRON = 3,
+    PICKAXE_DIAMOND = 4,
+    PICKAXE_TIER_COUNT = 5
+};
+#define PICKAXE_WOOD_DURABILITY 60
+#define PICKAXE_STONE_DURABILITY 132
+#define PICKAXE_IRON_DURABILITY 251
+#define PICKAXE_DIAMOND_DURABILITY 1562
+#define FURNACE_ENTITY_LIMIT 16
+
+/* Standard Minecraft Beta 1.7.3 player dimensions:
+   Height is 1.80 blocks, eyes are at 1.62 blocks above the feet,
+   and horizontal collision half-width is 0.22 blocks. */
+#define PLAYER_HEIGHT 1.80f
+#define PLAYER_EYE_HEIGHT 1.62f
+#define PLAYER_RADIUS 0.22f
+
+/* floorf() stays an out-of-line libm call on ARMv7 unless fast-math is enabled,
+   and the raycaster needs three of them per ray. An explicit conversion keeps
+   the whole hot path in hardware instructions and is bit-exact for the small
+   coordinate values used here. */
+static inline int minenano_floorf(float value) {
+    const int truncated = (int)value;
+    return value < (float)truncated ? truncated - 1 : truncated;
+}
 
 enum {
     BLOCK_AIR = 0,
-    BLOCK_GRASS,
-    BLOCK_DIRT,
-    BLOCK_STONE,
-    BLOCK_WOOD,
-    BLOCK_LEAVES,
-    BLOCK_PLANKS,
-    BLOCK_BEDROCK,
-    BLOCK_COUNT
+    BLOCK_GRASS = 1,
+    BLOCK_DIRT = 2,
+    BLOCK_STONE = 3,
+    BLOCK_WOOD = 4,
+    BLOCK_LEAVES = 5,
+    BLOCK_PLANKS = 6,
+    BLOCK_SAND = 7,
+    BLOCK_WATER = 8, /* Existing internal water maps to Beta stationary water. */
+    BLOCK_BEDROCK = 9,
+    BLOCK_COBBLESTONE = 10,
+    BLOCK_COAL_ORE = 11,
+
+    /* Remaining Beta 1.7.3 block types, appended without renumbering saves. */
+    BLOCK_SAPLING = 12,
+    BLOCK_FLOWING_WATER = 13,
+    BLOCK_FLOWING_LAVA = 14,
+    BLOCK_STATIONARY_LAVA = 15,
+    BLOCK_GRAVEL = 16,
+    BLOCK_GOLD_ORE = 17,
+    BLOCK_IRON_ORE = 18,
+    BLOCK_SPONGE = 19,
+    BLOCK_GLASS = 20,
+    BLOCK_LAPIS_ORE = 21,
+    BLOCK_LAPIS_BLOCK = 22,
+    BLOCK_DISPENSER = 23,
+    BLOCK_SANDSTONE = 24,
+    BLOCK_NOTE_BLOCK = 25,
+    BLOCK_BED = 26,
+    BLOCK_POWERED_RAIL = 27,
+    BLOCK_DETECTOR_RAIL = 28,
+    BLOCK_STICKY_PISTON = 29,
+    BLOCK_COBWEB = 30,
+    BLOCK_TALL_GRASS = 31,
+    BLOCK_DEAD_BUSH = 32,
+    BLOCK_PISTON = 33,
+    BLOCK_PISTON_HEAD = 34,
+    BLOCK_WOOL = 35,
+    BLOCK_MOVING_BLOCK = 36,
+    BLOCK_DANDELION = 37,
+    BLOCK_ROSE = 38,
+    BLOCK_BROWN_MUSHROOM = 39,
+    BLOCK_RED_MUSHROOM = 40,
+    BLOCK_GOLD_BLOCK = 41,
+    BLOCK_IRON_BLOCK = 42,
+    BLOCK_DOUBLE_SLAB = 43,
+    BLOCK_SLAB = 44,
+    BLOCK_BRICKS = 45,
+    BLOCK_TNT = 46,
+    BLOCK_BOOKSHELF = 47,
+    BLOCK_MOSSY_COBBLESTONE = 48,
+    BLOCK_OBSIDIAN = 49,
+    BLOCK_TORCH = 50,
+    BLOCK_FIRE = 51,
+    BLOCK_MONSTER_SPAWNER = 52,
+    BLOCK_WOOD_STAIRS = 53,
+    BLOCK_CHEST = 54,
+    BLOCK_REDSTONE_WIRE = 55,
+    BLOCK_DIAMOND_ORE = 56,
+    BLOCK_DIAMOND_BLOCK = 57,
+    BLOCK_CRAFTING_TABLE = 58,
+    BLOCK_CROPS = 59,
+    BLOCK_FARMLAND = 60,
+    BLOCK_FURNACE = 61,
+    BLOCK_LIT_FURNACE = 62,
+    BLOCK_STANDING_SIGN = 63,
+    BLOCK_WOOD_DOOR = 64,
+    BLOCK_LADDER = 65,
+    BLOCK_RAIL = 66,
+    BLOCK_COBBLESTONE_STAIRS = 67,
+    BLOCK_WALL_SIGN = 68,
+    BLOCK_LEVER = 69,
+    BLOCK_STONE_PRESSURE_PLATE = 70,
+    BLOCK_IRON_DOOR = 71,
+    BLOCK_WOOD_PRESSURE_PLATE = 72,
+    BLOCK_REDSTONE_ORE = 73,
+    BLOCK_LIT_REDSTONE_ORE = 74,
+    BLOCK_REDSTONE_TORCH_OFF = 75,
+    BLOCK_REDSTONE_TORCH_ON = 76,
+    BLOCK_STONE_BUTTON = 77,
+    BLOCK_SNOW_LAYER = 78,
+    BLOCK_ICE = 79,
+    BLOCK_SNOW_BLOCK = 80,
+    BLOCK_CACTUS = 81,
+    BLOCK_CLAY = 82,
+    BLOCK_SUGAR_CANE = 83,
+    BLOCK_JUKEBOX = 84,
+    BLOCK_FENCE = 85,
+    BLOCK_PUMPKIN = 86,
+    BLOCK_NETHERRACK = 87,
+    BLOCK_SOUL_SAND = 88,
+    BLOCK_GLOWSTONE = 89,
+    BLOCK_NETHER_PORTAL = 90,
+    BLOCK_JACK_O_LANTERN = 91,
+    BLOCK_CAKE = 92,
+    BLOCK_REDSTONE_REPEATER_OFF = 93,
+    BLOCK_REDSTONE_REPEATER_ON = 94,
+    BLOCK_LOCKED_CHEST = 95,
+    BLOCK_TRAPDOOR = 96,
+
+    /* Generator version 2 species. Beta carried these in block metadata; the
+       raycaster maps an id straight to an atlas tile, so each species gets
+       its own stable id instead. */
+    BLOCK_BIRCH_WOOD = 97,
+    BLOCK_BIRCH_LEAVES = 98,
+    BLOCK_SPRUCE_WOOD = 99,
+    BLOCK_SPRUCE_LEAVES = 100,
+    BLOCK_COUNT = 101
 };
+
+/* Beta registry IDs are separate from the stable internal IDs above. */
+int game_block_beta_id(uint8_t id);
+
+/* Single source of truth for the hotbar: simulation cycling, inventory
+   overlay and on-screen hotbar all read this list. */
+extern const uint8_t MINENANO_HOTBAR[];
+extern const int MINENANO_HOTBAR_SLOTS;
+extern const uint8_t MINENANO_BLOCK_LIST[];
+extern const int MINENANO_BLOCK_COUNT;
 
 enum {
     INPUT_FORWARD = 1u << 0,
     INPUT_BACK = 1u << 1,
-    INPUT_LEFT = 1u << 2,
-    INPUT_RIGHT = 1u << 3,
+    INPUT_STRAFE_LEFT = 1u << 2,
+    INPUT_STRAFE_RIGHT = 1u << 3,
     INPUT_BREAK = 1u << 4,
     INPUT_PLACE = 1u << 5,
-    INPUT_NEXT_BLOCK = 1u << 6,
-    INPUT_SAVE = 1u << 7,
-    INPUT_LOAD = 1u << 8,
-    INPUT_CRAFT = 1u << 9,
-    INPUT_EXIT = 1u << 10,
-    INPUT_LOOK_UP = 1u << 11,
-    INPUT_LOOK_DOWN = 1u << 12
+    INPUT_HOTBAR_PREV = 1u << 6,
+    INPUT_HOTBAR_NEXT = 1u << 7,
+    INPUT_SAVE = 1u << 8,
+    INPUT_LOAD = 1u << 9,
+    INPUT_CRAFT = 1u << 10,
+    INPUT_EXIT = 1u << 11,
+    INPUT_LOOK_UP = 1u << 12,
+    INPUT_LOOK_DOWN = 1u << 13,
+    INPUT_LOOK_LEFT = 1u << 14,
+    INPUT_LOOK_RIGHT = 1u << 15,
+    INPUT_JUMP = 1u << 16,
+    INPUT_SPRINT = 1u << 17,
+    INPUT_INVENTORY = 1u << 18,
+    INPUT_MENU = 1u << 19,
+    INPUT_MENU_CANCEL = 1u << 20,
+    INPUT_MENU_CONFIRM = 1u << 21,
+    INPUT_MODIFIER = 1u << 22,
+    INPUT_TOGGLE_INVERT = 1u << 23
+};
+
+/* Internal render resolution. AUTO lets main.c adapt to the measured frame
+   time so a slower device still holds its frame budget. */
+enum {
+    RENDER_AUTO = 0,
+    RENDER_240,
+    RENDER_200,
+    RENDER_176,
+    RENDER_160,
+    RENDER_SIZE_COUNT
+};
+
+enum {
+    FPS_30 = 0,
+    FPS_60,
+    FPS_UNCAPPED,
+    FPS_LIMIT_COUNT
+};
+
+enum {
+    SENS_LOW = 0,
+    SENS_NORMAL,
+    SENS_HIGH,
+    SENS_COUNT
+};
+
+/* Ray budget / fog / LOD presets shared by the renderer. */
+enum {
+    RENDER_DIST_SHORT = 0,
+    RENDER_DIST_NORMAL,
+    RENDER_DIST_FAR,
+    RENDER_DIST_COUNT
+};
+
+/* Pause-menu entries. Order matters: the renderer walks it top to bottom and
+   game_update maps the cursor to these values. */
+enum {
+    MENU_RESUME = 0,
+    MENU_SAVE,
+    MENU_LOAD,
+    MENU_NEW_WORLD,
+    MENU_INVERT_Y,
+    MENU_INVERT_X,
+    MENU_SENSITIVITY,
+    MENU_RENDER_SIZE,
+    MENU_FPS_LIMIT,
+    MENU_RENDER_DIST,
+    MENU_LIGHTING,
+    MENU_GAME_MODE,
+    /* Runtime-only: FPS, frame time and resident memory on the panel, so a
+       physical RG Nano session can be measured without a shell. Not persisted
+       (it is a measuring instrument, not a preference). */
+    MENU_PERF_OVERLAY,
+    /* Runtime-only: runs the deterministic device calibration and writes
+       nano_profile.txt. The screen is the only way to get device numbers on a
+       handheld with no shell. Never persisted. */
+    MENU_CALIBRATE,
+    MENU_QUIT,
+    MENU_COUNT
+};
+
+/* Startup menu. CONTINUE is shown even with no save so the player can see why
+   it is unavailable; selecting it then reports the probe result. */
+enum {
+    MAIN_CONTINUE = 0,
+    MAIN_NEW_WORLD,
+    MAIN_GAME_MODE,
+    MAIN_SETTINGS,
+    MAIN_QUIT,
+    MAIN_COUNT
+};
+
+/* Survival is the default: damage, drops, tool wear and finite stock.
+   Creative makes the player invincible, breaks any block instantly and places
+   without consuming inventory. */
+enum {
+    GAME_MODE_SURVIVAL = 0,
+    GAME_MODE_CREATIVE,
+    GAME_MODE_COUNT
+};
+
+/* Settings entries shown by the startup menu's SETTINGS page, in menu order. */
+extern const uint8_t MAIN_SETTINGS_ITEMS[];
+extern const int MAIN_SETTINGS_ITEM_COUNT;
+
+/* Transient on-screen feedback. Text must stay within the 5x7 bitmap font
+   (A-Z, 0-9, space and a few symbols). */
+enum {
+    STATUS_NONE = 0,
+    STATUS_SAVED,
+    STATUS_SAVE_FAILED,
+    STATUS_LOADED,
+    STATUS_LOAD_FAILED,
+    STATUS_NEW_WORLD,
+    STATUS_CRAFTED,
+    STATUS_NEED_MATERIALS,
+    STATUS_INVENTORY_FULL,
+    STATUS_NO_WORLD,
+    STATUS_LEGACY_KEPT,
+    STATUS_LOADING,
+    STATUS_SAVING,
+    STATUS_SURVIVAL_MODE,
+    STATUS_CREATIVE_MODE,
+    STATUS_COUNT
 };
 
 typedef struct {
+    uint8_t invert_pitch;
+    uint8_t invert_x;
+    uint8_t sensitivity;
+    uint8_t render_size;
+    uint8_t fps_limit;
+    uint8_t render_dist;
+    /* Functional lighting: sky occlusion (caves go dark) plus propagated
+       torch/lava light. Off restores the flat ambient shading of earlier
+       builds, which is also the escape hatch if the device cannot afford
+       the light volume. */
+    uint8_t lighting;
+} Settings;
+
+/* Furnaces hang off global block coordinates instead of a flat index into
+   the old full-map array; region records persist them beside their blocks. */
+typedef struct {
+    int16_t x, y, z;
+    uint16_t burn_ticks;
+    uint16_t cook_ticks;
+    uint8_t input_id, input_count;
+    uint8_t fuel_id, fuel_count;
+    uint8_t output_id, output_count;
+} FurnaceEntity;
+
+/* kind: RECIPE_BLOCK-style 0 for placeable blocks, 1 for material items. */
+typedef struct {
+    float x, y, z;
+    float vx, vy, vz;
+    float age;
+    float pickup_delay;
+    uint8_t kind;
+    uint8_t id;
+    uint8_t count;
+    uint8_t alive;
+} ItemEntity;
+
+/* Cosmetic break debris. A fixed pool with no heap traffic: successful block
+   removal emits fragments whose color the renderer samples from the block's
+   own atlas tile. Particles never collide, drop, or persist in saves. */
+#define BREAK_PARTICLE_LIMIT 16
+typedef struct {
+    float x, y, z;
+    float vx, vy, vz;
+    float age;
+    float lifetime;
+    uint8_t block_id;
+    uint8_t alive;
+} BreakParticle;
+
+typedef struct Game {
     float x, y, z;
     float yaw;
     float pitch;
-    uint8_t blocks[WORLD_X * WORLD_Y * WORLD_Z];
+    float vertical_velocity;
+    float break_cooldown;
+    float place_cooldown;
+    /* First-person view model: `walk_phase` advances while walking on the
+       ground (drives the hand bob) and `held_swing` decays from 1 to 0 after a
+       break or a placement. Purely cosmetic, never serialized. */
+    float walk_phase;
+    float held_swing;
+    /* Delay/repeat timing for held D-pad navigation in small-screen menus. */
+    float nav_repeat_timer;
+    uint32_t seed;
+    /* Normalized day/night phase: 0 = midnight, 0.25 = sunrise,
+       0.5 = noon, 0.75 = sunset. A full cycle takes 1200 seconds. */
+    float day_phase;
+    /* Chunked world: a bounded 5x5 column window lives in RAM and region
+       files hold the rest. The full map is never allocated. */
+    World *world;
+    /* Distant LOD1 representation, generated from the seed and global
+       coordinates alone so it can show terrain far outside `world`'s window
+       without adding a single detailed column. May be NULL when disabled. */
+    Lod *lod;
+    /* Streaming state for the boot overlay / pause HUD. */
+    uint8_t loading_window;
+    uint8_t saving_window;
+    /* Set by game_load: run game_recover_player_pose once the requested
+       window finishes streaming. Cleared by game_load_progress. */
+    uint8_t needs_pose_recovery;
     uint8_t inventory[BLOCK_COUNT];
+    uint8_t material_inventory[ITEM_COUNT];
+    /* Progressive mining: progress is 0..1 against the hardness table. */
+    float mining_progress;
+    int16_t mining_x, mining_y, mining_z;
+    uint8_t mining_block;
+    uint8_t health;
+    uint8_t food;
+    float fall_start_y;
+    float air_timer;
+    float regen_timer;
+    ItemEntity items[ITEM_ENTITY_LIMIT];
+    uint8_t item_count;
+    BreakParticle break_particles[BREAK_PARTICLE_LIMIT];
+    /* The currently equipped pickaxe. Crafting a stone pickaxe upgrades a
+       wooden one; a crafted pickaxe is equipped automatically. */
+    uint8_t pickaxe_tier;
+    uint16_t pickaxe_durability;
+    FurnaceEntity furnaces[FURNACE_ENTITY_LIMIT];
+    uint8_t furnace_count;
+    uint8_t furnace_open;
+    uint8_t furnace_selection;
+    float furnace_tick_fraction;
+    uint8_t crafting_open;
+    uint8_t crafting_selection;
     uint8_t selected_block;
+    Settings settings;
+    uint8_t grounded;
+    /* Game mode, plus the startup menu state. `world_ready` is 0 while the
+       requested window is still streaming, so physics is frozen instead of
+       running against unloaded cells (which read as bedrock). */
+    uint8_t game_mode;
+    uint8_t world_ready;
+    uint8_t main_menu;
+    uint8_t main_menu_index;
+    uint8_t main_menu_settings;
+    uint8_t main_menu_has_save;
+    uint8_t paused;
+    uint8_t inventory_open;
+    uint8_t exit_requested;
+    uint8_t modifier_held;
+    uint8_t head_in_water;
+    uint8_t in_water;
+    uint8_t menu_index;
+    uint8_t menu_confirm;
+    uint8_t status_message;
+    float status_timer;
+    float autosave_timer;
+    /* Performance overlay (pause menu, MENU_PERF_OVERLAY). Never serialized:
+       the numbers describe the session, not the world. `perf_rss_kib` is 0
+       when the platform cannot report it, which the HUD shows as "--". */
+    uint8_t perf_overlay;
+    /* PERFORMANCE CALIBRATION (pause menu, MENU_CALIBRATE). `calibrating` is
+       set here and cleared by the frame loop, which owns the state machine in
+       calib.c; nothing in this file links against that module, so every test
+       that links game.c stays free of the renderer. Never serialized. */
+    uint8_t calibrating;
+    Calib calib;
+    float perf_fps;
+    float perf_frame_ms;
+    uint32_t perf_rss_kib;
+    float perf_accum_seconds;
+    int perf_accum_frames;
+    /* Frames dropped by the fixed-step loop because a frame overran
+       MAX_SUBSTEPS: a stall counter the average FPS hides. */
+    uint32_t perf_stall_frames;
+    /* int16_t: a 128-wide world would overflow the old int8_t and wrap the
+       block highlight onto the wrong cell. */
+    int16_t target_x, target_y, target_z;
     uint32_t changed_blocks;
+    uint32_t saved_changed_blocks;
+    uint32_t state_revision;
+    uint32_t saved_state_revision;
 } Game;
 
-void game_init(Game *game);
+/* `game` must be zeroed before the first game_init (e.g. memset). */
+int game_alloc(Game *game);
+int game_init(Game *game, uint32_t seed);
+void game_free(Game *game);
+int game_new_world(Game *game, uint32_t seed);
 void game_update(Game *game, uint32_t held, uint32_t pressed, float dt);
+/* Block reads return BLOCK_BEDROCK for UNLOADED cells so an unstreamed
+   chunk can never behave like air; setters reject writes there. */
 uint8_t game_block(const Game *game, int x, int y, int z);
-int game_save(const Game *game);
+WorldAccess game_set_block(Game *game, int x, int y, int z, uint8_t id);
+WorldAccess game_set_meta(Game *game, int x, int y, int z, uint8_t value);
+int game_block_is_solid(uint8_t id);
+int game_block_is_placeable(uint8_t id);
+int game_ray_target(const Game *game, int *hit_x, int *hit_y, int *hit_z,
+                    int *last_x, int *last_y, int *last_z);
+/* One bounded streaming unit for the frame loop (boot, play and save drains). */
+WorldStepResult game_world_stream_step(Game *game);
+/* Accumulates one frame into the performance overlay. Called from the frame
+   loop for every frame, including menus, so the numbers describe the frame
+   rate the player actually sees. `dt` is the measured frame time. */
+void game_perf_sample(Game *game, float dt, int stalled);
+/* Runs the safe-pose recovery once the loaded window is resident; returns
+   WORLD_STEP_READY when gameplay may resume. */
+WorldStepResult game_load_progress(Game *game);
+
+/* MNR2 persistence: world.dat plus region files in the save directory. */
+typedef enum {
+    SAVE_PROBE_MISSING = 0,
+    SAVE_PROBE_VALID,
+    SAVE_PROBE_CORRUPT,
+    SAVE_PROBE_IO_ERROR
+} GameSaveProbe;
+typedef enum {
+    SAVE_IDLE = 0,
+    SAVE_PENDING,
+    SAVE_COMPLETE,
+    SAVE_ERROR
+} SaveProgress;
+GameSaveProbe game_probe_save(void);
+/* 1 when a legacy v12 minenano-save.dat is present (never imported). */
+int game_legacy_save_exists(void);
+int game_save(Game *game);
 int game_load(Game *game);
+SaveProgress game_save_progress(const Game *game);
+int game_save_settings(const Game *game);
+int game_load_settings(Game *game);
+/* Applies the lighting setting to the resident world: enabling allocates the
+   per-column light volumes (32 KiB per column) and queues a relight of every
+   ready column, disabling frees them. Called on world creation, after reading
+   the settings file and whenever the setting is toggled. */
+void game_apply_lighting(Game *game);
+
+/* Game mode. Creative makes the player invincible, breaks any block in one
+   hit and places blocks without consuming inventory. */
+int game_is_creative(const Game *game);
+void game_set_game_mode(Game *game, uint8_t mode);
+/* 1 while the startup menu owns input; the renderer draws the title screen. */
+int game_main_menu_active(const Game *game);
+
 int game_craft(Game *game);
+int game_can_craft_recipe(const Game *game, uint8_t recipe_id);
+int game_craft_recipe(Game *game, uint8_t recipe_id);
+const FurnaceEntity *game_furnace_at(const Game *game, int x, int y, int z);
+
+/* Progressive mining helpers shared with the HUD. */
+float game_block_hardness(uint8_t id);
+float game_mining_seconds(const Game *game, uint8_t id);
+/* Seconds needed to break the currently targeted block, or < 0 if none. */
+float game_mining_target_seconds(const Game *game);
+/* Drops a stack into the world as an item entity; returns 0 when full. */
+int game_spawn_item(Game *game, uint8_t kind, uint8_t id, uint8_t count,
+                    float x, float y, float z);
+void game_damage(Game *game, int amount);
+
+/* Validates the full player body against the world and relocates an embedded
+   or unsupported pose to the nearest safe surface. Used after loading a save
+   and by respawn; seed, blocks, inventory, drops and time are untouched. */
+void game_recover_player_pose(Game *game);
+
+/* Presentational helpers shared by the renderer and the frame loop. */
+int game_render_size_pixels(uint8_t mode);
+float game_frame_seconds(uint8_t fps_mode);
+float game_sensitivity_scale(uint8_t mode);
+const char *game_block_name(uint8_t id);
+const char *game_status_text(uint8_t message);
+
+/* Lets save.c look next to the executable before falling back to $HOME. */
+void game_set_program_path(const char *program_path);
+/* Resolved save directory (world.dat, r.*.mnr, minenano.cfg); empty string
+   before the first resolve. Used as the region-store root. */
+const char *game_save_dir(void);
+/* Connects the world layer's section read/write hooks to the region files
+   under the resolved save directory. Called by game_alloc once. */
+int game_attach_storage(Game *game);
+/* Closes the cached open region handle (used before process exit). */
+void game_close_storage(void);
+/* Tells the region layer which (seed, generator version) the resident world
+   belongs to; records stamped with another key read back as missing so they
+   regenerate instead of rendering another world's terrain. Called on load
+   and on new world. */
+void game_note_region_key(uint32_t seed, uint32_t version);
 
 #endif

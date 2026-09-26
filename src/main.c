@@ -1,19 +1,96 @@
 #include "fbdev.h"
 #include "game.h"
+#include "input_events.h"
+#include "input_map.h"
 #include "voxel_renderer.h"
 
 #include <errno.h>
 #include <fcntl.h>
 #include <linux/input.h>
 #include <poll.h>
+#include <sys/ioctl.h>
+#include <signal.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <time.h>
 #include <unistd.h>
 
 #define MAX_INPUTS 8
+_Static_assert(MAX_INPUTS == RG_NANO_MAX_INPUTS,
+               "main and input-state device counts must match");
 #define ATLAS_NAME "minenano-atlas.ppm"
+/* Physics runs on a fixed step so a slow frame never turns into slow motion. */
+#define FIXED_STEP (1.0f / 60.0f)
+#define MAX_SUBSTEPS 5
+/* Adaptive resolution: the ladder goes from sharpest to lightest and is only
+   used when the player selects RENDER SIZE: AUTO. */
+#define ADAPT_UP_SECONDS 0.032
+#define ADAPT_DOWN_SECONDS 0.017
+#define ADAPT_INTERVAL 30
+#define ADAPT_REFERENCE_FPS (1.0 / 30.0)
+/* PERFORMANCE CALIBRATION: work per frame. The screen has to stay responsive
+   while it measures the device, so each frame gets a bounded slice and the
+   panel redraws in between. 12 ms keeps the screen above 30 FPS even when a
+   single measured chunk is slow. */
+#define CALIB_FRAME_BUDGET_NS 12000000ull
+static const int adapt_ladder[] = {240, 200, 176, 160};
+#define ADAPT_STEPS ((int)(sizeof(adapt_ladder) / sizeof(adapt_ladder[0])))
+
+_Static_assert(KEY_MAX == RG_NANO_INPUT_KEY_MAX,
+               "mapper key array must cover Linux KEY_MAX");
+_Static_assert(EV_SYN == RG_EV_SYN && EV_KEY == RG_EV_KEY &&
+               SYN_REPORT == RG_SYN_REPORT && SYN_DROPPED == RG_SYN_DROPPED,
+               "event parser values must match Linux");
+_Static_assert(KEY_A == RG_KEY_A && KEY_B == RG_KEY_B && KEY_C == RG_KEY_C &&
+               KEY_D == RG_KEY_D && KEY_E == RG_KEY_E && KEY_K == RG_KEY_K &&
+               KEY_L == RG_KEY_L && KEY_M == RG_KEY_M && KEY_N == RG_KEY_N &&
+               KEY_P == RG_KEY_P && KEY_R == RG_KEY_R && KEY_S == RG_KEY_S &&
+               KEY_U == RG_KEY_U && KEY_X == RG_KEY_X && KEY_Y == RG_KEY_Y &&
+               KEY_Z == RG_KEY_Z, "mapper keyboard codes must match Linux");
+_Static_assert(KEY_UP == RG_KEY_UP && KEY_DOWN == RG_KEY_DOWN &&
+               KEY_LEFT == RG_KEY_LEFT && KEY_RIGHT == RG_KEY_RIGHT &&
+               KEY_PAGEUP == RG_KEY_PAGEUP && KEY_PAGEDOWN == RG_KEY_PAGEDOWN &&
+               KEY_HOME == RG_KEY_HOME && KEY_END == RG_KEY_END &&
+               KEY_MINUS == RG_KEY_MINUS && KEY_EQUAL == RG_KEY_EQUAL &&
+               KEY_ENTER == RG_KEY_ENTER && KEY_BACKSPACE == RG_KEY_BACKSPACE &&
+               KEY_SPACE == RG_KEY_SPACE && KEY_LEFTSHIFT == RG_KEY_LEFTSHIFT &&
+               KEY_ESC == RG_KEY_ESC && KEY_F5 == RG_KEY_F5 &&
+               KEY_F9 == RG_KEY_F9 && KEY_F10 == RG_KEY_F10,
+               "mapper keyboard shortcuts must match Linux");
+_Static_assert(BTN_SOUTH == RG_BTN_SOUTH && BTN_EAST == RG_BTN_EAST &&
+               BTN_NORTH == RG_BTN_NORTH && BTN_WEST == RG_BTN_WEST &&
+               BTN_TL == RG_BTN_TL && BTN_TR == RG_BTN_TR &&
+               BTN_SELECT == RG_BTN_SELECT && BTN_START == RG_BTN_START &&
+               BTN_MODE == RG_BTN_MODE && BTN_DPAD_UP == RG_BTN_DPAD_UP &&
+               BTN_DPAD_DOWN == RG_BTN_DPAD_DOWN &&
+               BTN_DPAD_LEFT == RG_BTN_DPAD_LEFT &&
+               BTN_DPAD_RIGHT == RG_BTN_DPAD_RIGHT,
+               "mapper gamepad codes must match Linux");
+
+static volatile sig_atomic_t terminate_requested = 0;
+
+/* FunKey OS/the launcher can shut the process down; saving here means a power
+   event does not cost the player their world. */
+static void handle_terminate(int signal_number) {
+    (void)signal_number;
+    terminate_requested = 1;
+}
+
+static double now_seconds(void) {
+    struct timespec value;
+    if (clock_gettime(CLOCK_MONOTONIC, &value) != 0) return 0.0;
+    return (double)value.tv_sec + (double)value.tv_nsec / 1000000000.0;
+}
+
+static void sleep_seconds(double seconds) {
+    if (seconds <= 0.0) return;
+    struct timespec request;
+    request.tv_sec = (time_t)seconds;
+    request.tv_nsec = (long)((seconds - (double)request.tv_sec) * 1000000000.0);
+    nanosleep(&request, NULL);
+}
 
 static int load_atlas_near(const char *program_path) {
     char path[512];
@@ -41,23 +118,17 @@ static int load_atlas(const char *program_path) {
     return voxel_renderer_load_atlas("assets/" ATLAS_NAME);
 }
 
-static uint32_t key_action(unsigned short code) {
-    switch (code) {
-        case KEY_UP: case BTN_DPAD_UP: return INPUT_FORWARD;
-        case KEY_DOWN: case BTN_DPAD_DOWN: return INPUT_BACK;
-        case KEY_LEFT: case BTN_DPAD_LEFT: return INPUT_LEFT;
-        case KEY_RIGHT: case BTN_DPAD_RIGHT: return INPUT_RIGHT;
-        case BTN_SOUTH: case KEY_Z: case KEY_SPACE: return INPUT_BREAK;
-        case BTN_EAST: case KEY_X: return INPUT_PLACE;
-        case BTN_NORTH: case KEY_PAGEUP: return INPUT_LOOK_UP;
-        case BTN_WEST: case KEY_PAGEDOWN: return INPUT_LOOK_DOWN;
-        case BTN_SELECT: case KEY_C: return INPUT_NEXT_BLOCK;
-        case BTN_MODE: case KEY_F5: return INPUT_SAVE;
-        case BTN_THUMBR: case KEY_F9: return INPUT_LOAD;
-        case BTN_THUMBL: case KEY_E: return INPUT_CRAFT;
-        case BTN_START: case KEY_ESC: return INPUT_EXIT;
-        default: return 0;
+/* Prefers the real executable path so the save game can live next to the OPK
+   when it was unpacked onto writable storage. */
+static const char *self_path(const char *program_path) {
+    static char executable[512];
+    const ssize_t length = readlink("/proc/self/exe", executable,
+                                    sizeof(executable) - 1);
+    if (length > 0) {
+        executable[length] = '\0';
+        return executable;
     }
+    return program_path;
 }
 
 static int open_inputs(int fds[MAX_INPUTS]) {
@@ -71,25 +142,52 @@ static int open_inputs(int fds[MAX_INPUTS]) {
     return count;
 }
 
-static void consume_events(const struct pollfd *poll_fds, const int fds[],
-                           int count, uint32_t *held, uint32_t *pressed) {
+static int read_device_keys(int fd, uint8_t *snapshot) {
+    const int bits_per_word = (int)(sizeof(unsigned long) * 8u);
+    unsigned long key_bits[(KEY_MAX + bits_per_word) / bits_per_word];
+    memset(key_bits, 0, sizeof(key_bits));
+    if (fd >= 0 && ioctl(fd, EVIOCGKEY(sizeof(key_bits)), key_bits) == 0) {
+        for (int key = 0; key <= KEY_MAX; ++key)
+            snapshot[key] =
+                (uint8_t)((key_bits[key / bits_per_word] >>
+                           (key % bits_per_word)) & 1ul);
+        return 1;
+    }
+    return 0;
+}
+
+static void consume_events(const struct pollfd *poll_fds, int fds[],
+                           int count, RgNanoInputState *state, float dt,
+                           uint32_t *held, uint32_t *pressed) {
+    rg_nano_input_begin_frame(state);
     for (int i = 0; i < count; ++i) {
+        if (fds[i] < 0) continue;
+        if (poll_fds[i].revents & (POLLERR | POLLHUP | POLLNVAL)) {
+            close(fds[i]);
+            fds[i] = -1;
+            rg_nano_input_disconnect(state, i);
+            continue;
+        }
         if (!(poll_fds[i].revents & POLLIN)) continue;
         struct input_event event;
         while (read(fds[i], &event, sizeof(event)) == (ssize_t)sizeof(event)) {
-            if (event.type != EV_KEY) continue;
-            const uint32_t action = key_action(event.code);
-            if (event.value == 0) *held &= ~action;
-            else {
-                *held |= action;
-                if (event.value == 1) *pressed |= action;
+            const int needs_resync = rg_nano_input_event(
+                state, i, event.type, event.code, event.value);
+            if (needs_resync) {
+                uint8_t snapshot[KEY_MAX + 1];
+                if (read_device_keys(fds[i], snapshot))
+                    rg_nano_input_resync(state, i, snapshot);
             }
         }
     }
+    /* dt drives the L tap/hold threshold; the machine is a plain accumulator
+       with no polling of its own. */
+    rg_nano_input_map(state, dt, held, pressed);
 }
 
 int main(int argc, char **argv) {
-    (void)argc;
+    const char *program = self_path(argc > 0 ? argv[0] : NULL);
+    game_set_program_path(program);
     if (!load_atlas(argv[0])) {
         (void)fprintf(stderr, "minenano: could not load %s\n", ATLAS_NAME);
         return 1;
@@ -101,51 +199,229 @@ int main(int argc, char **argv) {
         return 1;
     }
 
-    Game game;
-    game_init(&game);
+    voxel_renderer_draw_boot(&fb, "MINENANO", "PREPARING WORLD");
+    fbdev_present(&fb);
+
     int input_fds[MAX_INPUTS];
     const int input_count = open_inputs(input_fds);
     if (input_count == 0) {
-        (void)fprintf(stderr, "minenano: no readable /dev/input/event* devices found\n");
+        /* Visible on the device where stderr goes nowhere. */
+        voxel_renderer_draw_boot(&fb, "MINENANO", "NO INPUT DEVICES FOUND");
+        fbdev_present(&fb);
+        sleep_seconds(4.0);
         fbdev_close(&fb);
-        return 1;
-    }
-    uint32_t held = 0;
-    int done = 0;
-    struct timespec previous;
-    if (clock_gettime(CLOCK_MONOTONIC, &previous) != 0) {
-        fbdev_close(&fb);
-        for (int i = 0; i < input_count; ++i) close(input_fds[i]);
+        voxel_renderer_shutdown();
         return 1;
     }
 
+    Game game;
+    memset(&game, 0, sizeof(game));
+    if (!game_alloc(&game)) {
+        (void)fprintf(stderr, "minenano: out of memory for the world\n");
+        fbdev_close(&fb);
+        return 1;
+    }
+    (void)game_load_settings(&game);
+    /* The startup menu owns the first input: Continue (only when a valid MNR2
+       manifest exists), New World, Game Mode, Settings and Quit. Nothing is
+       generated or loaded until the player chooses, so a legacy
+       minenano-save.dat is never touched by simply reaching the title screen. */
+    const GameSaveProbe probe = game_probe_save();
+    game.game_mode = GAME_MODE_SURVIVAL;
+    game.main_menu_has_save = (probe == SAVE_PROBE_VALID) ? 1 : 0;
+    game.main_menu_index = MAIN_CONTINUE;
+    game.main_menu = 1;
+    game.world_ready = 0;
+    if (probe == SAVE_PROBE_CORRUPT || probe == SAVE_PROBE_IO_ERROR) {
+        game.status_message = STATUS_LOAD_FAILED;
+        game.status_timer = 4.0f;
+    } else if (probe == SAVE_PROBE_MISSING && game_legacy_save_exists()) {
+        game.status_message = STATUS_LEGACY_KEPT;
+        game.status_timer = 4.0f;
+    }
+    if (game.settings.render_size != RENDER_AUTO) {
+        const int pixels = game_render_size_pixels(game.settings.render_size);
+        voxel_renderer_set_size(pixels, pixels);
+    }
+    int adapt_index = 0;
+    while (adapt_index < ADAPT_STEPS - 1 &&
+           adapt_ladder[adapt_index] > voxel_renderer_width()) ++adapt_index;
+
+    RgNanoInputState input;
+    rg_nano_input_init(&input);
+    uint32_t held = 0;
+    int done = 0;
+    float accumulator = 0.0f;
+    double previous = now_seconds();
+    double frame_budget = (double)game_frame_seconds(game.settings.fps_limit);
+    uint8_t fps_mode = game.settings.fps_limit;
+    double adapt_total = 0.0;
+    int adapt_samples = 0;
+    /* Keep 30 FPS behavior at the existing 32/17 ms thresholds. For 60 FPS,
+       scale the same hysteresis to its shorter frame budget. Uncapped mode
+       retains the existing 30 FPS reference so AUTO does not thrash upward. */
+    double adapt_scale = frame_budget > 0.0
+                             ? frame_budget / ADAPT_REFERENCE_FPS : 1.0;
+    double adapt_up_seconds = ADAPT_UP_SECONDS * adapt_scale;
+    double adapt_down_seconds = ADAPT_DOWN_SECONDS * adapt_scale;
+
+    signal(SIGTERM, handle_terminate);
+    signal(SIGINT, handle_terminate);
+    signal(SIGQUIT, handle_terminate);
+
     while (!done) {
+        if (terminate_requested) {
+            (void)game_save(&game);
+            done = 1;
+        }
+        const double frame_start = now_seconds();
+        const double elapsed = frame_start - previous;
+        double timeout = 0.016;
+        if (frame_budget > 0.0) {
+            const double remaining = frame_budget - elapsed;
+            timeout = remaining > 0.0 ? remaining : 0.0;
+        }
+        if (timeout > 0.05) timeout = 0.05;
+
         struct pollfd poll_fds[MAX_INPUTS];
         for (int i = 0; i < input_count; ++i) {
             poll_fds[i].fd = input_fds[i];
             poll_fds[i].events = POLLIN;
             poll_fds[i].revents = 0;
         }
-        (void)poll(poll_fds, (nfds_t)input_count, 16);
+        (void)poll(poll_fds, (nfds_t)input_count, (int)(timeout * 1000.0));
 
         uint32_t pressed = 0;
-        consume_events(poll_fds, input_fds, input_count, &held, &pressed);
-        struct timespec now;
-        (void)clock_gettime(CLOCK_MONOTONIC, &now);
-        const float dt = (float)(now.tv_sec - previous.tv_sec) +
-                         (float)(now.tv_nsec - previous.tv_nsec) / 1000000000.0f;
+        /* Measure the frame before consuming input: the L tap/hold machine
+           needs this frame's dt, and it must be the same interval the rest of
+           the loop uses. */
+        const double now = now_seconds();
+        float frame_dt = (float)(now - previous);
         previous = now;
+        if (frame_dt > 0.25f) frame_dt = 0.25f;
+        consume_events(poll_fds, input_fds, input_count, &input, frame_dt, &held,
+                       &pressed);
         if (pressed & INPUT_EXIT) done = 1;
-        game_update(&game, held, pressed, dt);
-        if ((pressed & INPUT_SAVE) && !game_save(&game))
-            (void)fprintf(stderr, "minenano: save failed\n");
-        if ((pressed & INPUT_LOAD) && !game_load(&game))
-            (void)fprintf(stderr, "minenano: no valid save found\n");
+
+        /* Fixed-step simulation: a heavy frame loses frames, never physics. */
+        uint32_t edge = pressed;
+        int substeps = 0;
+        accumulator += frame_dt;
+        while (accumulator >= FIXED_STEP && substeps < MAX_SUBSTEPS) {
+            game_update(&game, held, edge, FIXED_STEP);
+            edge = 0;
+            accumulator -= FIXED_STEP;
+            ++substeps;
+            /* One bounded streaming unit per simulation step: a section
+               generation, read, or write — never a whole ring. */
+            if (game_load_progress(&game) == WORLD_STEP_ERROR) {
+                game.status_message = STATUS_LOAD_FAILED;
+                game.status_timer = 2.0f;
+            }
+            if (game.exit_requested) break;
+        }
+        if (substeps == 0 && !game.exit_requested) {
+            /* Faster than the fixed step: feed the remainder so menu input and
+               button edges stay responsive. */
+            const float step = accumulator;
+            accumulator = 0.0f;
+            game_update(&game, held, edge, step);
+            (void)game_load_progress(&game);
+        } else if (substeps >= MAX_SUBSTEPS) {
+            accumulator = 0.0f;
+        }
+
+        /* Performance overlay sample. `substeps` hitting the cap means the
+           loop had to drop simulation work to keep up, which is the kind of
+           stall an average frame time hides. */
+        game_perf_sample(&game, frame_dt, substeps >= MAX_SUBSTEPS);
+
+        if (fps_mode != game.settings.fps_limit) {
+            fps_mode = game.settings.fps_limit;
+            frame_budget = (double)game_frame_seconds(fps_mode);
+            adapt_scale = frame_budget > 0.0
+                              ? frame_budget / ADAPT_REFERENCE_FPS : 1.0;
+            adapt_up_seconds = ADAPT_UP_SECONDS * adapt_scale;
+            adapt_down_seconds = ADAPT_DOWN_SECONDS * adapt_scale;
+            adapt_total = 0.0;
+            adapt_samples = 0;
+        }
+
+        if (pressed & INPUT_SAVE) {
+            game.status_message = game_save(&game) ? STATUS_SAVED : STATUS_SAVE_FAILED;
+            game.status_timer = 2.0f;
+        }
+        if (pressed & INPUT_LOAD) {
+            int load_ok = game_load(&game);
+            if (load_ok) {
+                for (int i = 0; i < 300000; ++i) {
+                    if (game_load_progress(&game) == WORLD_STEP_READY) break;
+                }
+            }
+            game.status_message = load_ok ? STATUS_LOADED : STATUS_LOAD_FAILED;
+            game.status_timer = 2.0f;
+        }
+        if (game.exit_requested) {
+            (void)game_save(&game);   /* drains dirty columns first */
+            game_close_storage();
+            done = 1;
+        }
+
+        if (game.settings.render_size != RENDER_AUTO) {
+            const int pixels = game_render_size_pixels(game.settings.render_size);
+            voxel_renderer_set_size(pixels, pixels);
+        } else {
+            /* Coming back from a fixed size: resync the ladder with whatever is
+               active so AUTO adapts from there instead of snapping. */
+            while (adapt_index < ADAPT_STEPS - 1 &&
+                   adapt_ladder[adapt_index] > voxel_renderer_width()) ++adapt_index;
+            while (adapt_index > 0 &&
+                   adapt_ladder[adapt_index] < voxel_renderer_width()) --adapt_index;
+        }
+
+        /* PERFORMANCE CALIBRATION. The pause menu raises `calibrating`; this
+           loop owns the run from there: begin it once, service it in bounded
+           slices so the panel keeps redrawing, and let game_update clear the
+           flag when the player leaves. The measured numbers are device
+           nanoseconds per unit of work; see src/game/calib.h. */
+        if (game.calibrating) {
+            if (!game.calib.active && !game.calib.finished)
+                calib_begin(&game.calib, game.seed);
+            if (game.calib.active)
+                calib_service(&game.calib, &game, &fb, CALIB_FRAME_BUDGET_NS);
+        }
+
+        const double render_start = now_seconds();
         voxel_renderer_draw(&fb, &game);
         fbdev_present(&fb);
+        const double render_seconds = now_seconds() - render_start;
+
+        if (game.settings.render_size == RENDER_AUTO) {
+            adapt_total += render_seconds;
+            ++adapt_samples;
+            if (adapt_samples >= ADAPT_INTERVAL) {
+                const double average = adapt_total / (double)adapt_samples;
+                if (average > adapt_up_seconds && adapt_index < ADAPT_STEPS - 1)
+                    ++adapt_index;
+                else if (average < adapt_down_seconds && adapt_index > 0)
+                    --adapt_index;
+                voxel_renderer_set_size(adapt_ladder[adapt_index],
+                                        adapt_ladder[adapt_index]);
+                adapt_total = 0.0;
+                adapt_samples = 0;
+            }
+        }
+
+        if (frame_budget > 0.0)
+            sleep_seconds(frame_budget - (now_seconds() - frame_start));
     }
 
+    (void)game_save(&game);
+    (void)game_save_settings(&game);
+    game_close_storage();
     for (int i = 0; i < input_count; ++i) close(input_fds[i]);
+    game_free(&game);
     fbdev_close(&fb);
+    voxel_renderer_shutdown();
     return 0;
 }

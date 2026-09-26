@@ -6,5 +6,315 @@
 
 int voxel_renderer_load_atlas(const char *path);
 void voxel_renderer_draw(Fbdev *fb, const Game *game);
+/* Internal render resolution, clamped to the supported range. */
+void voxel_renderer_set_size(int width, int height);
+int voxel_renderer_width(void);
+int voxel_renderer_height(void);
+void voxel_renderer_draw_boot(Fbdev *fb, const char *title, const char *subtitle);
+/* Profiling hook: pins the ray budget so a harness can sweep step / fog / LOD
+   values without rebuilding. Pass steps <= 0 to hand control back to the
+   render-distance presets. The game never calls this. */
+void voxel_renderer_set_ray_budget(int steps, float fog, float lod);
+/* Correctness guard for the empty-section skip: disabling it must produce a
+   byte-identical frame. The game never calls this. */
+void voxel_renderer_set_section_skip(int enabled);
+/* LOD1 occupancy skip. On in every shipping build. Off exists so a test can
+   render the same view both ways and require byte-identical frames, which is
+   the correctness argument for the flag it reads. The game never calls this. */
+void voxel_renderer_set_lod1_section_skip(int enabled);
+/* LOD1 chunk-resolution cache. On in every shipping build; the off path runs
+   the plain lod1_probe so a test can require a byte-identical frame. The game
+   never calls this. */
+void voxel_renderer_set_lod1_probe_cache(int enabled);
+/* LOD1 post-fog cap. DEFAULT ON (adopted: 0 differing pixels over the twelve
+   preview scenes, work removed in every terrain scene). Stops a LEVEL OR
+   DESCENDING distant ray once its distance
+   has reached the point where shade_hit clamps the fog to MAX_FOG — from
+   there on any solid hit paints exactly the fog colour, which is what the
+   stopped ray reports instead. Climbing rays (ry > 0) are never capped: for
+   them BLOCK_UNLOADED samples the sky, and a distant terrain hit would have
+   painted the fog colour, so exempting them is the difference between "same
+   colour" and "sky instead of horizon". The game never calls this. */
+void voxel_renderer_set_lod1_post_fog_cap(int enabled);
+/* Distant-traversal switch. The game leaves it on; a benchmark flips it to
+   compare the horizon with and without LOD1. Off reproduces the pre-LOD
+   behaviour exactly: a ray that leaves the detailed window stops in haze,
+   never in sky — otherwise the A/B would compare two different questions. */
+void voxel_renderer_set_lod_enabled(int enabled);
+
+/* ------------------------------------------------------------------------- */
+/* Runtime self-calibration                                                  */
+/* ------------------------------------------------------------------------- */
+
+/* The in-game PERFORMANCE CALIBRATION screen measures the device's own cost
+   per unit of work with these. One call runs one bounded chunk of `stage` and
+   writes how many units it completed to `units_done`; it returns 0 when the
+   stage cannot run here (no world, no atlas, no LOD cache), which the caller
+   reports as unavailable instead of as a free primitive. The results go into
+   nano_profile.txt as DEVICE nanoseconds per unit; the automated benchmark's
+   --target=nano mode multiplies them by a host run's work counters, which is
+   a calibrated model and not a measurement. See docs/NANO_PERFORMANCE_PROFILE.md. */
+/* The per-unit stages compose into the model terms:
+
+       pixels x (pixel + shade)  +  cells x dda  +  texels x texture
+
+   which is why they are measured separately and in this order: the three
+   per-pixel terms are what a shaded pixel costs, the per-cell term is what
+   the traversal costs, and the frame stages at the end are the end-to-end
+   check on all of them together. src/game/calib.h mirrors this list, and the
+   static assert there is what keeps the two the same length. */
+enum {
+    VOXEL_CALIB_PIXEL = 0,    /* one pixel stored */
+    VOXEL_CALIB_SHADE,        /* one pixel shaded (light, fog, clamps) */
+    VOXEL_CALIB_TEXTURE,      /* one atlas texel sampled, cutout alpha included */
+    VOXEL_CALIB_WORLD_LOOKUP, /* one detailed block read */
+    VOXEL_CALIB_LOD_PROBE,    /* one distant cell probe */
+    VOXEL_CALIB_DDA,          /* one detailed DDA cell step */
+    VOXEL_CALIB_CAST,         /* one real cast() call, traversal only */
+    VOXEL_CALIB_SECTION_SKIP, /* one empty-section jump's arithmetic */
+    VOXEL_CALIB_ENTRY_TEST,  /* one section-entry vertical interval test */
+    VOXEL_CALIB_WATER_BLEND, /* one water back-surface blend (lerp) */
+    VOXEL_CALIB_FRAME_LOD0,   /* one whole frame, distant level off */
+    VOXEL_CALIB_FRAME_LOD1,   /* one whole frame, distant level on */
+    VOXEL_CALIB_RENDERER_COUNT
+};
+/* Runs the setup `stage` needs — the direction fan for the walk stages, the
+   frame probe for the frame stages — and the CALLER must invoke it BEFORE it
+   reads its clock. `voxel_renderer_calibrate` refuses to measure a stage that
+   was not prepared for it, so "no setup inside the timed region" is enforced
+   by the call graph rather than by a comment. The first real device profile
+   was produced without that enforcement and its per-jump figure was wrong by
+   an order of magnitude. */
+void voxel_renderer_calibrate_prepare(int stage, const Game *game, Fbdev *fb);
+int voxel_renderer_calibrate(int stage, const Game *game, Fbdev *fb,
+                             uint32_t *units_done);
+/* The renderer configuration the frame stages are measuring under: ray budget,
+   fog distance, distant distance, empty-section skip. Recorded in the profile,
+   because a frame time without it cannot be compared to anything. */
+void voxel_renderer_calibrate_config(int *steps, float *fog,
+                                     float *lod_distance, int *section_skip);
+const char *voxel_renderer_calibrate_name(int stage);
+const char *voxel_renderer_calibrate_unit(int stage);
+/* Key the profile writer uses for the stage, e.g. "texture_ns". */
+const char *voxel_renderer_calibrate_key(int stage);
+
+#ifdef MINENANO_TESTING
+#include <stdint.h>
+/* Cell-by-cell accounting plus a direct line to the caster. Test builds only:
+   build.ps1 and scripts/build.sh never define MINENANO_TESTING, so none of
+   this reaches the device binary or the OPK. */
+typedef struct {
+    uint64_t rays;         /* cast() calls — denominator for cells per ray */
+    uint64_t cells[2];     /* [0] LOD0 block steps, [1] LOD1 cell steps */
+    uint64_t lod1_rays;    /* rays handed off into LOD1 space */
+    uint64_t lod1_unknown; /* rays stopped by an ungenerated cell (haze) */
+    uint64_t lod1_budget;  /* rays stopped by the per-ray cell budget (haze) */
+    /* Cost accounting for the distant walk. `lod1_fog_steps` counts steps
+       taken after fog had already saturated the pixel — pure waste, because
+       nothing past that point can change the colour. `lod1_hit_max_blocks`
+       is the farthest real terrain hit the LOD1 walk resolved, which is what
+       the horizon figure in the benchmark is supposed to describe. */
+    uint64_t lod1_fog_steps;
+    uint64_t lod1_hit_pixels;   /* pixels shaded from an LOD1 (non-resident) hit */
+    uint64_t lod0_hit_pixels;   /* pixels shaded from a resident detailed hit */
+    int32_t lod1_hit_max_blocks;
+    /* Access and skip accounting, so a scenario can be attributed to a
+       mechanism rather than to "the raycast". `world_lookups` counts every
+       world-layer access the renderer makes (column resolves, block reads and
+       biome reads); `lod_lookups` every distant cell probe. `section_skips`
+       counts jumps actually taken, at both levels, and `lod_cache_hits` /
+       `lod_cache_misses` split the distant probes into resident and
+       not-yet-generated. */
+    uint64_t world_lookups;
+    uint64_t lod_lookups;
+    uint64_t section_skips;
+    uint64_t lod_cache_hits;
+    uint64_t lod_cache_misses;
+    /* Wall-clock split, so the regression can be attributed to a stage
+       instead of inferred from the frame total. Nanoseconds, host only. */
+    uint64_t ns_cast;      /* whole cast() incl. the LOD1 handoff */
+    uint64_t ns_cast_lod1; /* the cast_lod1() part of it */
+    uint64_t ns_shade;     /* shade_hit() + sky sampling for every pixel */
+    /* Which end-of-ray path produced "no hit": the three detailed-walk exits
+       and the LOD1 walk leaving the finite world. Sky must only ever come
+       from the last of those (or the first two, on a world border). */
+    uint64_t miss_init;   /* camera cell outside the world */
+    uint64_t miss_world;  /* detailed walk crossed the world border */
+    uint64_t miss_budget; /* detailed walk ran out of steps */
+    uint64_t miss_lod1;   /* LOD1 walk crossed the world border */
+    /* Cell the detailed walk was standing in when it exhausted its budget —
+       a budget stop should be impossible, so this says where it happened. */
+    int32_t budget_x, budget_y, budget_z;
+    /* The distant walk's share of section_skips, so a cost audit can split
+       the jump arithmetic between the two levels instead of guessing from
+       the combined counter. Appended last: existing CSV consumers read the
+       columns by position and the earlier ones never move. */
+    uint64_t section_skips_lod1;
+    /* Post-fog accounting. The two `lod1_fog_steps_*` counters split the
+       beyond-saturation iterations by ray direction, which is exactly the
+       pool a post-fog cap could remove and the reason the cap exempts
+       climbing rays (for those the stopped pixel is sky, not fog).
+       `lod1_cap_stops` counts rays the experimental cap stopped. Appended
+       last for the same CSV-column reason as section_skips_lod1. */
+    uint64_t lod1_fog_steps_up;
+    uint64_t lod1_fog_steps_down;
+    uint64_t lod1_cap_stops;
+    /* LOD0 audit. `lod0_cutout_tests` counts detailed-walk iterations that
+       entered the cutout/alpha path (the only per-cell work beyond the
+       fetch-and-classify). Testing builds only; the macro compiles away
+       everywhere else. Appended last. */
+    uint64_t lod0_cutout_tests;
+    /* Water re-cast audit. Every primary hit on translucent water issues one
+       re-cast (unless the diagnostic passthrough is on). `water_recast_cells`
+       counts detailed-walk iterations inside that re-cast,
+       `water_recast_prefix_cells` the iterations before the first water cell
+       is reached — the part a resume from the water surface would skip —
+       `water_recast_skips` the section skips it took, and `water_back_sky`
+       the re-casts that found no solid behind (they sample the sky).
+       `ns_water_recast` is the wall time for the whole water re-cast block,
+       which is also counted inside `ns_cast`/`ns_shade`. Appended last, for
+       the same CSV-column reason as the counters above. */
+    uint64_t water_pixels;
+    uint64_t water_recast_cells;
+    uint64_t water_recast_prefix_cells;
+    uint64_t water_recast_skips;
+    uint64_t water_back_sky;
+    uint64_t ns_water_recast;
+    /* Appended after the first water audit. `water_recast_empty_cells` counts
+       re-cast iterations whose cell sat in a section flagged all-air — the
+       pool the occupancy skip reads. Zero skips over a zero pool is a fact
+       about the scene; zero skips over a large pool would be a bug.
+       `water_back_near`/`water_back_deep` classify each re-cast by how many
+       cells past the water surface the back hit sat (<=2: solid immediately
+       behind the surface; >=16: deep water), because "the cost of water" is
+       only actionable once it is known which kind of water pays it. */
+    uint64_t water_recast_empty_cells;
+    uint64_t water_back_near;
+    uint64_t water_back_deep;
+    /* Primary LOD0 cast audit. `ray_steps_hist` is an exact histogram of the
+       detailed-walk iterations each cast used: index 0..63 is the exact
+       iteration count, index 64 collects 64 or more. Re-casts are excluded,
+       so the shape describes the primary cast the pixels come from (the ray
+       population still includes the few casts that are not pixels: the debug
+       and particulate-occluder rays, same as `rays`). `ray_steps_max` is the
+       longest single walk seen.
+       `skip_pool` counts iterations where the occupancy skip had a resolved
+       section table and the skip enabled — the iterations that paid for the
+       test — and `skip_empty_pool` those whose section was actually flagged
+       all-air, which is the pool the jump can remove work from. Zero skips
+       over a large pool and zero skips over an empty pool are very different
+       findings. Appended last for the usual CSV-column reason. */
+    uint32_t ray_steps_hist[65];
+    uint32_t ray_steps_max;
+    uint64_t skip_pool;
+    uint64_t skip_empty_pool;
+    /* What the primary walk actually visited, by material. The walk's cost is
+       a function of how long it stays in air (nothing to hit) versus how often
+       it meets something it must inspect — and "air" is where a structural
+       skip could still remove work. Water counts separately because the water
+       path both stops on it (primary) and walks through it (re-cast); re-casts
+       are excluded from all three, like the step histogram. Appended last. */
+    uint64_t lod0_cells_air;
+    uint64_t lod0_cells_water;
+    uint64_t lod0_cells_solid;
+    /* Vertical skip audit (FASE vertical skip). `vertical_skips` counts jumps
+       the new mechanism took; `vertical_pool` counts iterations where the
+       vertical test ran (table resolved, section non-empty); `vertical_hits`
+       counts iterations where y was outside [min,max] (the skippable band).
+       Appended last for the usual CSV-column reason. */
+    uint64_t vertical_skips;
+    uint64_t vertical_pool;
+    uint64_t vertical_hits;
+    /* Section-entry vertical audit (FASE section-entry). `section_entries`
+       counts section entries where the entry test ran (one decision per
+       traversal, not per voxel); `entry_fallbacks` those that fell back to
+       normal DDA (in-band or interval intersects); `entry_cells_saved` sums
+       (simmed-1) over entry skips (work removed). `vertical_pool` is reused
+       for entry tests and `vertical_skips` for entry skips (the per-voxel
+       prototype is OFF and leaves them 0 otherwise); `vertical_hits` is
+       deprecated here (stays 0). Appended last. */
+    uint64_t section_entries;
+    uint64_t entry_fallbacks;
+    uint64_t entry_cells_saved;
+    /* Water re-cast decomposition (FASE water transparency). Per re-cast
+       iteration after the prefix (i.e. from the first water cell on):
+       `water_recast_inside_cells` counts cells whose block is water (the
+       through-water column); `water_recast_behind_cells` counts non-water
+       cells after the first water (air gap + back solid search, including
+       the solid hit iteration). prefix + inside + behind == water_recast_cells
+       when no fallback prefix is pending. Appended last. */
+    uint64_t water_recast_inside_cells;
+    uint64_t water_recast_behind_cells;
+} LodStats;
+void voxel_renderer_reset_lod_stats(void);
+void voxel_renderer_get_lod_stats(LodStats *out);
+void voxel_renderer_set_lod_stats(int enabled);
+/* Runs the real raycaster — including the detailed→LOD1 handoff — outside the
+   draw loop, so a test can assert on the landing cell of a single ray. */
+int voxel_renderer_debug_cast(const Game *game, float rx, float ry, float rz,
+                              int pass_water, uint8_t *block, int *face_axis,
+                              int *face_step, float *distance, int *hit_bx,
+                              int *hit_by, int *hit_bz);
+/* Dumps the next `iterations` DDA steps of the following cast to stderr:
+   t, cell, section, which branch ran and whether t advanced. Debug aid for
+   walk-progress bugs; costs nothing when left at zero. */
+void voxel_renderer_trace_cast(int iterations);
+
+/* Per-pixel provenance of the last frame: which path produced each world
+   pixel. This is what makes "the detailed band is identical with the distant
+   level on and off" a measured claim rather than an eyeball one — the test
+   compares colours only where the distant-level frame says the pixel came
+   from the detailed walk. See docs/LOD1_DEBUG.md. */
+enum {
+    LOD_SOURCE_MISS = 0,   /* no hit: sky */
+    LOD_SOURCE_LOD0 = 1,   /* resident detailed hit, opaque */
+    LOD_SOURCE_LOD1 = 2,   /* distant (LOD1) hit */
+    LOD_SOURCE_HAZE = 3,   /* BLOCK_UNLOADED, from either level */
+    /* A resident hit on translucent water. Excluded from the equivalence
+       claim: the pixel is a blend with whatever is behind the water, and the
+       distant level legitimately changes what is behind it. */
+    LOD_SOURCE_WATER = 4
+};
+/* Fills the map on the next draw. Off by default so an ordinary frame pays
+   nothing for it. */
+void voxel_renderer_set_source_map(int enabled);
+/* Copies the last frame's map. `count` must be width*height. */
+void voxel_renderer_get_source_map(uint8_t *out, size_t count);
+/* Suppresses the cosmetic overlays (debris, view model, HUD, panels) so a
+   frame can be compared pixel by pixel against the colour it should have had.
+   On by default: only a harness calls this, and only a test build has it. */
+void voxel_renderer_set_hud_enabled(int enabled);
+/* Water passthrough for the primary cast (diagnostic only): when set, the
+   first cast of each pixel walks through water as if it were air, exactly
+   like the transparency re-cast does — so a WATER ON vs WATER OFF frame
+   pair measures what the water surface, the re-cast and the blend really
+   add to the frame. Off by default; only a test build has it, and the
+   shipping path never enables it. */
+void voxel_renderer_set_water_passthrough(int enabled);
+/* Water re-cast continuation (default on; the shipping path). Off restores the
+   re-cast's walk from the camera origin, so a test can require the frame with
+   and without the continuation to match byte for byte. Only a test build has
+   it, and the shipping path never turns it off. */
+void voxel_renderer_set_water_resume(int enabled);
+/* Frame camera-column cache for the detailed walk's initial resolve
+   (diagnostic switch for the A/B; default on). Off restores one resolve per
+   ray. Only a test build has it. */
+void voxel_renderer_set_frame_column_cache(int enabled);
+/* Incremental block index in the detailed walk (NOT ADOPTED: default off — the
+   shipping path rebuilds the index every iteration). On is bit-identical by
+   construction (index bookkeeping only: same cells, same crossing t values,
+   same hit decisions) and exists so the A/B that rejected it can be re-run.
+   Only a test build has it. */
+void voxel_renderer_set_index_incremental(int enabled);
+/* LOD0 vertical empty-space skip (FASE vertical skip, prototype default OFF).
+   Test-only setter; the flag itself lives outside the guard so the shipping
+   loop can read it as a folded constant. */
+void voxel_renderer_set_vertical_skip(int enabled);
+/* Conditional section-entry vertical occupancy (FASE section-entry, prototype
+   default OFF). Test-only setter; flag outside the guard (folds away). */
+void voxel_renderer_set_section_entry_vertical(int enabled);
+#endif
+
+void voxel_renderer_shutdown(void);
 
 #endif
