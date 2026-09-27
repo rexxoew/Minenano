@@ -231,6 +231,204 @@ int preview_setup_scene(Game *game, const char *name) {
         place(game, (float)bx + 0.5f, (float)surface_h(game, bx, bz) + 12.0f,
               (float)bz + 0.5f, -1.5707964f, -0.05f);
         if (!recenter_caches(game)) return -2;
+    } else if (strcmp(name, "grass") == 0) {
+        /* Material reference for the tinted materials, staged so that one frame
+           is nothing but the materials under test: a grass platform, a
+           one-block grass step in front of the camera, and a single dirt block
+           and a single leaf block set into that step's face — the
+           pixel-for-pixel comparison the soil under the overhang has to win,
+           and the leaf tile's own colour, are then one frame.
+
+           The camera floats one block over the platform looking down at -0.8
+           rad, so every ray in the frame meets a staged block within sixteen
+           blocks and the near field (the step's face, the step's top, the
+           platform between camera and step) lands in the middle rows, clear of
+           the HUD. The platform reaches the highest column under it and is
+           cleared above, so generated terrain cannot occlude anything, and it
+           is built at the spawn, where the resident window already covers
+           every block that is about to be written. */
+        const int cx = (int)game->x, cz = (int)game->z;
+        int top = 1;
+        for (int z = cz - 16; z <= cz + 16; ++z)
+            for (int x = cx - 16; x <= cx + 16; ++x) {
+                const int h = surface_h(game, x, z);
+                if (h > top) top = h;
+            }
+        const int floor_y = top + 2;
+        for (int z = cz - 16; z <= cz + 16; ++z) {
+            for (int x = cx - 16; x <= cx + 16; ++x) {
+                (void)game_set_block(game, x, floor_y - 1, z, BLOCK_DIRT);
+                (void)game_set_block(game, x, floor_y, z, BLOCK_GRASS);
+                for (int y = floor_y + 1; y <= floor_y + 8; ++y)
+                    (void)game_set_block(game, x, y, z, BLOCK_AIR);
+            }
+        }
+        for (int z = cz + 3; z <= cz + 10; ++z) {
+            for (int x = cx - 6; x <= cx + 5; ++x) {
+                (void)game_set_block(game, x, floor_y + 1, z, BLOCK_GRASS);
+                for (int y = floor_y + 2; y <= floor_y + 8; ++y)
+                    (void)game_set_block(game, x, y, z, BLOCK_AIR);
+            }
+        }
+        (void)game_set_block(game, cx, floor_y + 1, cz + 3, BLOCK_DIRT);
+        (void)game_set_block(game, cx + 2, floor_y + 1, cz + 3, BLOCK_LEAVES);
+        place(game, (float)cx + 0.5f, (float)floor_y + 2.0f,
+              (float)cz + 0.5f, 0.0f, -0.80f);
+        game->grounded = 0;
+        /* The hand and the hotbar hold the material this scene is about, so a
+           capture with the HUD left on is the test of those two paths: an
+           icon stands at the player and has no biome, and it still has to
+           colour the neutral detail layer instead of showing it grey. */
+        game->inventory[BLOCK_GRASS] = 64;
+        game->selected_block = BLOCK_GRASS;
+        if (!recenter_caches(game)) return -2;
+    } else if (strcmp(name, "beach") == 0) {
+        /* Postcard shoreline: the oracle finds a cane column (the era's rule:
+           sand at sea level + 1 with a submerged neighbour), the camera stands
+           on the sand a few blocks along the shore and looks down the
+           waterline so cane, beach and open sea share one frame. */
+        int best_x = -1, best_z = -1;
+        for (int z = 16; z < WORLD_DEPTH - 16 && best_x < 0; z += 2) {
+            for (int x = 16; x < WORLD_WIDTH - 16; x += 2) {
+                uint8_t id = BLOCK_AIR;
+                const int h = surface_h(game, x, z);
+                if (h != WORLD_SEA_LEVEL + 1) continue;
+                if (worldgen_block_at(game->seed, MINENANO_WORLDGEN_VERSION,
+                                      x, h + 1, z, &id) != WORLDGEN_OK ||
+                    id != BLOCK_SUGAR_CANE)
+                    continue;
+                best_x = x;
+                best_z = z;
+                break;
+            }
+        }
+        if (best_x < 0) {
+            fputs("no cane shore found for the beach scene\n", stderr);
+            return -1;
+        }
+        int cam_x = best_x, cam_z = best_z, cam_h = 0;
+        for (int r = 3; r <= 14 && cam_h == 0; ++r) {
+            static const int DX[8] = {1, 1, 0, -1, -1, -1, 0, 1};
+            static const int DZ[8] = {0, 1, 1, 1, 0, -1, -1, -1};
+            for (int d = 0; d < 8; ++d) {
+                const int x = best_x + DX[d] * r, z = best_z + DZ[d] * r;
+                const int h = surface_h(game, x, z);
+                if (h != WORLD_SEA_LEVEL + 1) continue;
+                uint8_t ground = BLOCK_AIR;
+                if (worldgen_block_at(game->seed, MINENANO_WORLDGEN_VERSION,
+                                      x, h, z, &ground) != WORLDGEN_OK ||
+                    ground != BLOCK_SAND)
+                    continue;
+                cam_x = x;
+                cam_z = z;
+                cam_h = h;
+                break;
+            }
+        }
+        if (cam_h == 0) { cam_x = best_x; cam_z = best_z; cam_h = WORLD_SEA_LEVEL + 1; }
+        place(game, (float)cam_x + 0.5f, (float)cam_h + 1.05f,
+              (float)cam_z + 0.5f,
+              atan2f((float)(best_x - cam_x), (float)(best_z - cam_z)), -0.14f);
+        if (!recenter_caches(game)) return -2;
+    } else if (strcmp(name, "overlook") == 0) {
+        /* Postcard panorama: the highest GRASS column of the world (a stone
+           summit photographs as a grey slope), feet on the grass, tilted
+           enough to keep the valley in frame instead of only sky. */
+        int best_x = 432, best_z = 432, best_h = -1;
+        for (int z = 64; z < WORLD_DEPTH - 64; z += 8)
+            for (int x = 64; x < WORLD_WIDTH - 64; x += 8) {
+                const int h = surface_h(game, x, z);
+                if (h <= best_h) continue;
+                uint8_t ground = BLOCK_AIR;
+                if (worldgen_block_at(game->seed, MINENANO_WORLDGEN_VERSION,
+                                      x, h, z, &ground) != WORLDGEN_OK ||
+                    ground != BLOCK_GRASS)
+                    continue;
+                best_h = h;
+                best_x = x;
+                best_z = z;
+            }
+        if (best_h < 0) {
+            fputs("no grass summit found for the overlook scene\n", stderr);
+            return -1;
+        }
+        place(game, (float)best_x + 0.5f, (float)best_h + 1.05f,
+              (float)best_z + 0.5f, 0.8f, -0.28f);
+        if (!recenter_caches(game)) return -2;
+    } else if (strcmp(name, "forest") == 0) {
+        /* Under the canopy: the camera stands beside a trunk on the high
+           ground and looks past it toward the valley, so trunks, leaves and
+           the tinted ground fill the frame the way a player sees a forest. */
+        int hi_x, hi_z, hi_h, lo_x, lo_z, lo_h;
+        relief_extremes(game, 4, &hi_x, &hi_z, &hi_h, &lo_x, &lo_z, &lo_h);
+        int tx = -1, tz = -1;
+        long best_d = -1;
+        for (int z = hi_z - 400; z <= hi_z + 400; z += 8) {
+            if (z < 8 || z >= WORLD_DEPTH - 8) continue;
+            for (int x = hi_x - 400; x <= hi_x + 400; x += 8) {
+                if (x < 8 || x >= WORLD_WIDTH - 8) continue;
+                const int h = surface_h(game, x, z);
+                for (int dy = 1; dy <= 3; ++dy) {
+                    uint8_t id = BLOCK_AIR;
+                    if (worldgen_block_at(game->seed,
+                                          MINENANO_WORLDGEN_VERSION,
+                                          x, h + dy, z, &id) != WORLDGEN_OK)
+                        continue;
+                    if (id == BLOCK_WOOD || id == BLOCK_BIRCH_WOOD ||
+                        id == BLOCK_SPRUCE_WOOD) {
+                        const long dx = x - hi_x, dz = z - hi_z;
+                        const long d = dx * dx + dz * dz;
+                        if (best_d < 0 || d < best_d) {
+                            best_d = d;
+                            tx = x;
+                            tz = z;
+                        }
+                        break;
+                    }
+                }
+            }
+        }
+        if (tx < 0) {
+            fputs("no tree found for the forest scene\n", stderr);
+            return -1;
+        }
+        /* Camera spot: 6-10 blocks from the trunk, on a column whose air is
+           actually open (the first pick stood inside a neighbouring canopy
+           and photographed a wall of leaves), looking at the trunk so the
+           canopy reads above it. */
+        int cx2 = tx + 3, cz2 = tz;
+        {
+            static const int DX[8] = {1, 1, 0, -1, -1, -1, 0, 1};
+            static const int DZ[8] = {0, 1, 1, 1, 0, -1, -1, -1};
+            int found = 0;
+            for (int r = 6; r <= 10 && !found; r += 2)
+                for (int d = 0; d < 8 && !found; ++d) {
+                    const int x = tx + DX[d] * r, z = tz + DZ[d] * r;
+                    if (x < 8 || z < 8 || x >= WORLD_WIDTH - 8 ||
+                        z >= WORLD_DEPTH - 8)
+                        continue;
+                    int clear = 1;
+                    for (int dy = 1; dy <= 5 && clear; ++dy) {
+                        uint8_t id = BLOCK_AIR;
+                        if (worldgen_block_at(game->seed,
+                                              MINENANO_WORLDGEN_VERSION,
+                                              x, surface_h(game, x, z) + dy,
+                                              z, &id) != WORLDGEN_OK ||
+                            id != BLOCK_AIR)
+                            clear = 0;
+                    }
+                    if (clear) {
+                        cx2 = x;
+                        cz2 = z;
+                        found = 1;
+                    }
+                }
+        }
+        const int ch = surface_h(game, cx2, cz2);
+        place(game, (float)cx2 + 0.5f, (float)ch + 1.05f,
+              (float)cz2 + 0.5f,
+              atan2f((float)(tx - cx2), (float)(tz - cz2)), 0.10f);
+        if (!recenter_caches(game)) return -2;
     } else {
         return 0;
     }

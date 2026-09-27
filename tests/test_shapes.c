@@ -82,13 +82,33 @@ int main(void) {
         CHECK(nearf(boxes[1].y0, 0.5f) && nearf(boxes[1].y1, 1.0f));
         CHECK(nearf(boxes[1].z1, 0.5f));
         CHECK(shape_boxes(BLOCK_COBBLESTONE_STAIRS, 0, boxes, SHAPE_MAX_BOXES) == 2);
+        /* The facing picks which half of the footprint the quarter step sits
+           on: 0 = -Z, 1 = +X, 2 = +Z, 3 = -X. All four keep the same lower
+           slab and the same step height; only the half moves. */
         for (uint8_t facing = 0; facing < 4; ++facing) {
             ShapeBox turned[SHAPE_MAX_BOXES];
             CHECK(shape_boxes(BLOCK_WOOD_STAIRS, facing, turned,
                               SHAPE_MAX_BOXES) == 2);
             CHECK(nearf(turned[0].y0, 0.0f) && nearf(turned[0].y1, 0.5f));
+            CHECK(nearf(turned[0].x1, 1.0f) && nearf(turned[0].z1, 1.0f));
             CHECK(nearf(turned[1].y0, 0.5f) && nearf(turned[1].y1, 1.0f));
-            CHECK(nearf(turned[1].z1, 0.5f));
+            /* The step covers exactly half the footprint. */
+            CHECK(nearf((turned[1].x1 - turned[1].x0) *
+                            (turned[1].z1 - turned[1].z0),
+                        0.5f));
+            if (facing == 0) CHECK(nearf(turned[1].z1, 0.5f));
+            if (facing == 1) CHECK(nearf(turned[1].x0, 0.5f));
+            if (facing == 2) CHECK(nearf(turned[1].z0, 0.5f));
+            if (facing == 3) CHECK(nearf(turned[1].x1, 0.5f));
+        }
+        /* Two different facings must give two different steps, or the bits do
+           nothing and this whole branch is decoration. */
+        {
+            ShapeBox straight[SHAPE_MAX_BOXES], turned[SHAPE_MAX_BOXES];
+            shape_boxes(BLOCK_WOOD_STAIRS, 0, straight, SHAPE_MAX_BOXES);
+            shape_boxes(BLOCK_WOOD_STAIRS, 1, turned, SHAPE_MAX_BOXES);
+            CHECK(!nearf(straight[1].z1, turned[1].z1) ||
+                  !nearf(straight[1].x0, turned[1].x0));
         }
     }
 
@@ -122,7 +142,23 @@ int main(void) {
         CHECK(shape_is_passable(BLOCK_WOOD_DOOR) == 0);
         /* Closed: thin along z, full along x and y. */
         CHECK(shape_boxes(BLOCK_WOOD_DOOR, 0, closed, SHAPE_MAX_BOXES) == 1);
-        CHECK(nearf(closed[0].x0, 0.0f) && nearf(closed[0].x1, 1.0f));
+        /* The facing moves the closed panel to one of the four edges; metadata
+           0 keeps the pre-facing edge (-Z), and the panel stays 3/16 thick. */
+        for (uint8_t facing = 0; facing < 4; ++facing) {
+            ShapeBox panel;
+            shape_boxes(BLOCK_WOOD_DOOR, (uint8_t)(facing << 2), &panel, 1);
+            CHECK(nearf((panel.x1 - panel.x0) * (panel.z1 - panel.z0), 0.1875f));
+            if (facing == 0) CHECK(nearf(panel.z0, 0.0f));
+            if (facing == 1) CHECK(nearf(panel.x1, 1.0f));
+            if (facing == 2) CHECK(nearf(panel.z1, 1.0f));
+            if (facing == 3) CHECK(nearf(panel.x0, 0.0f));
+        }
+        {
+            ShapeBox a, b;
+            shape_boxes(BLOCK_WOOD_DOOR, 0, &a, 1);
+            shape_boxes(BLOCK_WOOD_DOOR, (uint8_t)(1u << 2), &b, 1);
+            CHECK(!nearf(a.z1, b.z1) || !nearf(a.x0, b.x0));
+        }        CHECK(nearf(closed[0].x0, 0.0f) && nearf(closed[0].x1, 1.0f));
         CHECK(nearf(closed[0].z0, 0.0f) && nearf(closed[0].z1, 0.1875f));
         CHECK(nearf(closed[0].z1 - closed[0].z0, 0.1875f));
         /* Open (bit 0): thin along x, full along z. */

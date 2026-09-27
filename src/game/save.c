@@ -615,6 +615,9 @@ int game_load(Game *game) {
        above; leaving the LOD cache on the previous seed would keep rendering
        the old world's horizon around the newly loaded terrain. */
     if (game->lod) lod_set_seed(game->lod, seed);
+    /* LOD2 is visual-only and never saved: rebuild it from the loaded seed
+       like LOD1 so the horizon matches the newly loaded terrain. */
+    if (game->lod2) lod2_set_seed(game->lod2, seed);
     return 1;
 }
 const char *game_save_dir(void) {

@@ -19,6 +19,7 @@
  *              survive    fall damage, drowning, death feedback, regen
  *              build      creative mode, one-hit breaks, the whole catalog
  *              craft      table, recipe browser, pickaxe, furnace
+ *              mobs       ambient life, the swing, the drop, the damage
  *              all        every scenario in order
  * exit code is the number of defects the session recorded.
  */
@@ -317,45 +318,92 @@ static void note_inventory(Session *s, const char *label) {
    answers for the whole world, so a marine spawn (nothing dry inside the
    resident window) still finds land. The caller must wait for the chosen
    column's chunk to stream in before physics there means anything. */
+/* Top standable cell of one column, from the oracle: the highest non-air,
+   non-water block that has air above it. 0 when generation refuses or the
+   column is water or bedrock to the sky. */
+static int column_top(Session *s, int x, int z) {
+    for (int y = WORLD_HEIGHT - 2; y > 1; --y) {
+        uint8_t block = BLOCK_AIR;
+        /* WORLDGEN_OK is 0, so the refusal test is `!= OK`, not a negated
+           return: the negated form called every success a refusal and made
+           this whole search a no-op. */
+        if (worldgen_block_at(s->game.seed, MINENANO_WORLDGEN_VERSION, x, y, z,
+                              &block) != WORLDGEN_OK)
+            return 0;
+        if (block == BLOCK_BEDROCK || block == BLOCK_WATER ||
+            block == BLOCK_FLOWING_WATER)
+            return 0;                    /* not a dry column */
+        if (block != BLOCK_AIR) {
+            uint8_t above = BLOCK_BEDROCK;
+            if (y + 1 < WORLD_HEIGHT &&
+                worldgen_block_at(s->game.seed, MINENANO_WORLDGEN_VERSION, x,
+                                  y + 1, z, &above) == WORLDGEN_OK &&
+                above == BLOCK_AIR)
+                return y;
+            return 0;   /* canopy/structure top: not standable */
+        }
+    }
+    return 0;
+}
+
+/* A solid, dry column to stand on, searched outward from the player. Two
+   passes: level ground first — the four neighbours stand at the same height —
+   then anything at all. Level ground is worth the extra pass because every
+   caller then aims *down*: on a lone spike of a column the cell that look finds
+   is the player's own feet, which the game rightly refuses with "TOO CLOSE",
+   and on a column with a plant in it the ray stops at the plant, which is the
+   same cell. A neighbour's ground block is neither. */
 static int find_solid_ground(Session *s, int *out_x, int *out_z, int *out_y) {
     const int px = minenano_floorf(s->game.x);
     const int pz = minenano_floorf(s->game.z);
-    for (int radius = 8; radius < 128; radius += 4) {
-        for (int dz = -radius; dz <= radius; dz += 4) {
-            for (int dx = -radius; dx <= radius; dx += 4) {
-                const int x = px + dx, z = pz + dz;
-                if (x < 1 || x >= WORLD_WIDTH - 1 ||
-                    z < 1 || z >= WORLD_DEPTH - 1)
-                    continue;
-                for (int y = WORLD_HEIGHT - 2; y > 1; --y) {
-                    uint8_t block = BLOCK_AIR;
-                    if (!worldgen_block_at(s->game.seed,
-                                           MINENANO_WORLDGEN_VERSION,
-                                           x, y, z, &block))
-                        break;               /* generation refused */
-                    if (block == BLOCK_BEDROCK ||
-                        block == BLOCK_WATER ||
-                        block == BLOCK_FLOWING_WATER)
-                        break;               /* not a dry column */
-                    if (block != BLOCK_AIR) {
-                        uint8_t above = BLOCK_BEDROCK;
-                        if (y + 1 < WORLD_HEIGHT &&
-                            worldgen_block_at(s->game.seed,
-                                              MINENANO_WORLDGEN_VERSION,
-                                              x, y + 1, z, &above) &&
-                            above == BLOCK_AIR) {
-                            *out_x = x;
-                            *out_z = z;
-                            *out_y = y;
-                            return 1;
-                        }
-                        break;   /* canopy/structure top: try the next column */
+    for (int flat_only = 1; flat_only >= 0; --flat_only) {
+        for (int radius = 8; radius < 128; radius += 4) {
+            for (int dz = -radius; dz <= radius; dz += 4) {
+                for (int dx = -radius; dx <= radius; dx += 4) {
+                    const int x = px + dx, z = pz + dz;
+                    if (x < 1 || x >= WORLD_WIDTH - 1 ||
+                        z < 1 || z >= WORLD_DEPTH - 1)
+                        continue;
+                    const int y = column_top(s, x, z);
+                    if (y <= 0) continue;
+                    if (flat_only) {
+                        int level = 1;
+                        static const int step[4][2] = {{1, 0}, {-1, 0},
+                                                       {0, 1}, {0, -1}};
+                        for (int i = 0; i < 4 && level; ++i)
+                            if (column_top(s, x + step[i][0],
+                                           z + step[i][1]) != y)
+                                level = 0;
+                        if (!level) continue;
                     }
+                    *out_x = x;
+                    *out_z = z;
+                    *out_y = y;
+                    return 1;
                 }
             }
         }
     }
     return 0;
+}
+
+/* Feet y a body stands at on this column of the loaded world: the highest
+   solid cell with air above, or -1 when the column has none (an ocean, a
+   column outside the resident window, or an overhang). The oracle answers for
+   the generated world; this answers for the one the player is standing in. */
+static int world_surface_y(const Session *s, int x, int z) {
+    if (x < 1 || x >= WORLD_WIDTH - 1 || z < 1 || z >= WORLD_DEPTH - 1)
+        return -1;
+    if (!s->game.world || !world_chunk_is_ready(s->game.world, x >> 4, z >> 4))
+        return -1;
+    for (int y = WORLD_HEIGHT - 2; y > 1; --y) {
+        const uint8_t block = game_block(&s->game, x, y, z);
+        if (block == BLOCK_WATER || block == BLOCK_FLOWING_WATER) return -1;
+        if (block == BLOCK_AIR) continue;
+        if (game_block(&s->game, x, y + 1, z) != BLOCK_AIR) return -1;
+        return y + 1;
+    }
+    return -1;
 }
 
 /* After the oracle picks a column the player may have left the resident
@@ -795,11 +843,20 @@ static void scenario_build(Session *s, int *keep_playing) {
          game_block_name(s->game.selected_block));
     capture(s, "30-creative-spawn");
 
-    /* One hit on the ground: creative breaks anything in a single press. */
-    hold(s, RG_BTN_SOUTH);
-    frames(s, 40);
-    release(s, RG_BTN_SOUTH);
-    frames(s, 4);
+    /* One hit on the ground: creative breaks anything in a single press.
+       The press needs a block under the crosshair, so the probe aims like a
+       player: the creative spawn can be a flat plain where a level crosshair
+       holds no block within reach and the press legitimately changes nothing
+       — a seed reading as a defect. Holding look-down until the ray finds
+       something is the player's own move and the terrain-independent one. */
+    int aimed_break = 0;
+    for (int looks = 0; looks < 12 && !aimed_break; ++looks) {
+        hold(s, RG_BTN_SOUTH);
+        frames(s, 8);
+        release(s, RG_BTN_SOUTH);
+        frames(s, 2);
+        aimed_break = s->game.target_x >= 0;
+    }
     const uint32_t before_break = s->game.changed_blocks;
     char aimed[64];
     snprintf(aimed, sizeof(aimed), "%s",
@@ -814,7 +871,7 @@ static void scenario_build(Session *s, int *keep_playing) {
     frames(s, 6);
     note(s, "one 0.33 s press on \"%s\": changed_blocks %u -> %u, drops=%d",
          aimed, before_break, s->game.changed_blocks, (int)s->game.item_count);
-    expect(s, s->game.changed_blocks > before_break,
+    expect(s, aimed_break && s->game.changed_blocks > before_break,
            "a 0.33 s press in creative did not break \"%s\"", aimed);
     capture(s, "31-creative-break");
 
@@ -852,6 +909,37 @@ static void scenario_build(Session *s, int *keep_playing) {
     tap(s, RG_BTN_SOUTH);
     release(s, RG_BTN_TL);
     frames(s, 4);
+
+    /* A player about to build looks at the ground first, and so does this
+       probe: the creative spawn can be a flat plain, where a level crosshair
+       has no block within reach and the placement legitimately refuses with
+       "NOTHING TO BUILD ON". That refusal is the game being right about the
+       crosshair, but a probe that reads it as a defect is measuring the seed
+       rather than the game — the first full-suite run after the tint work
+       failed exactly here, on a spawn whose terrain happened to be flat, while
+       the same frames on another seed placed a block and passed. Holding
+       look-down until the ray finds something is the player's own move and the
+       terrain-independent one. */
+    int in_reach = 0;
+    int looks = 0;
+    for (; looks < 12 && !in_reach; ++looks) {
+        hold(s, RG_BTN_SOUTH);
+        frames(s, 8);
+        release(s, RG_BTN_SOUTH);
+        frames(s, 2);
+        in_reach = s->game.target_x >= 0;
+    }
+    note(s, "creative place aim: %d look-down press(es), pitch=%.2f, "
+            "target=%s",
+         looks, s->game.pitch,
+         s->game.target_x >= 0
+             ? game_block_name(game_block(&s->game, s->game.target_x,
+                                          s->game.target_y,
+                                          s->game.target_z))
+             : "none");
+    expect(s, in_reach,
+           "looking down for %d presses left nothing in reach to build on",
+           looks);
 
     /* Place with L in creative: free, no stack consumed. */
     const int before = s->game.inventory[s->game.selected_block];
@@ -915,7 +1003,10 @@ static void scenario_craft(Session *s, int *keep_playing) {
             s->game.x = (float)gx + 0.5f;
             s->game.z = (float)gz + 0.5f;
             wait_column_resident(s);
-            s->game.y = (float)gy + PLAYER_EYE_HEIGHT;
+            /* `gy` is the solid cell the oracle found, so the feet stand on
+               the block above it — standing inside it aims down at the
+               player's own cell, which the game refuses with TOO CLOSE. */
+            s->game.y = (float)(gy + 1) + PLAYER_EYE_HEIGHT;
             s->game.grounded = 1;
             s->game.vertical_velocity = 0.0f;
             s->game.pitch = 0.0f;
@@ -928,17 +1019,51 @@ static void scenario_craft(Session *s, int *keep_playing) {
     s->game.selected_block = BLOCK_CRAFTING_TABLE;
     const uint32_t blocks_before_table = s->game.changed_blocks;
     int table_placed = 0;
-    for (int attempt = 0; attempt < 5 && !table_placed; ++attempt) {
-        hold(s, RG_BTN_SOUTH);   /* a little further down each attempt */
+    for (int attempt = 0; attempt < 8 && !table_placed; ++attempt) {
+        /* Look down four steps, then back up four: a player's search is not
+           one-way. A steep look lands on the player's own cell, which the game
+           rightly refuses with TOO CLOSE, so a monotonic sweep can march past
+           the one angle that works and end up reporting the game for its own
+           bookkeeping. */
+        const int down = attempt < 4;
+        hold(s, down ? RG_BTN_SOUTH : RG_BTN_NORTH);
         frames(s, 8);
-        release(s, RG_BTN_SOUTH);
+        release(s, down ? RG_BTN_SOUTH : RG_BTN_NORTH);
         frames(s, 2);
+        /* Nothing in reach, or the player's own cell under the crosshair: the
+           game is right about the crosshair, and the probe's next step is to
+           keep looking rather than to press L and read the refusal. */
+        if (s->game.target_x < 0) continue;
+        if (s->game.target_x == minenano_floorf(s->game.x) &&
+            s->game.target_z == minenano_floorf(s->game.z) &&
+            s->game.target_y ==
+                minenano_floorf(s->game.y - PLAYER_EYE_HEIGHT))
+            continue;
         const uint32_t before_try = s->game.changed_blocks;
         tap(s, RG_BTN_TL);
         frames(s, 4);
         if (s->game.changed_blocks > before_try) table_placed = 1;
     }
     if (s->game.changed_blocks <= blocks_before_table) {
+        /* The aim sweep is the only thing this failure can be about, so the
+           note carries everything needed to tell the three cases apart: the
+           view never moved (input), it moved the wrong way (an inverted-pitch
+           setting), or it moved onto ground that is not there (the column the
+           oracle called solid, as the world layer sees it). */
+        const float feet_y = s->game.y - PLAYER_EYE_HEIGHT;
+        note(s, "table aim failed: pitch=%.2f (%.2f at start) invert=%d "
+                "target_x=%d feet=%s below_feet=%s below_feet-2=%s",
+             s->game.pitch, 0.0f, (int)s->game.settings.invert_pitch,
+             (int)s->game.target_x,
+             game_block_name(game_block(&s->game, minenano_floorf(s->game.x),
+                                        minenano_floorf(feet_y),
+                                        minenano_floorf(s->game.z))),
+             game_block_name(game_block(&s->game, minenano_floorf(s->game.x),
+                                        minenano_floorf(feet_y) - 1,
+                                        minenano_floorf(s->game.z))),
+             game_block_name(game_block(&s->game, minenano_floorf(s->game.x),
+                                        minenano_floorf(feet_y) - 2,
+                                        minenano_floorf(s->game.z))));
         defect(s, "placing the crafting table was refused from every angle "
                   "(status \"%s\", target_x=%d)",
                game_status_text(s->game.status_message),
@@ -1139,6 +1264,256 @@ static void scenario_craft(Session *s, int *keep_playing) {
 }
 
 /* ------------------------------------------------------------------------- */
+/* Scenario: mobs                                                            */
+/* ------------------------------------------------------------------------- */
+
+static const char *mob_name(uint8_t type) {
+    switch (type) {
+        case MOB_PIG: return "PIG";
+        case MOB_COW: return "COW";
+        case MOB_SHEEP: return "SHEEP";
+        case MOB_CHICKEN: return "CHICKEN";
+        case MOB_ZOMBIE: return "ZOMBIE";
+        case MOB_SKELETON: return "SKELETON";
+        case MOB_CREEPER: return "CREEPER";
+        case MOB_SPIDER: return "SPIDER";
+        default: return "NOTHING";
+    }
+}
+
+/* Dry columns with air above, on the two rings a spawn picks from (10 and 17
+   blocks, 24 angles each). The spawn is random over the same area, so this is
+   the probe's own answer to "was there anywhere to put an animal here?": an
+   ocean seed is a fact about the world, not a defect in the game. */
+static int ring_land_columns(const Session *s) {
+    static const float radii[2] = {10.0f, 17.0f};
+    int land = 0;
+    for (int r = 0; r < 2; ++r) {
+        for (int i = 0; i < 24; ++i) {
+            const float angle = (float)i * (6.2831853f / 24.0f);
+            const int x = minenano_floorf(s->game.x + cosf(angle) * radii[r]);
+            const int z = minenano_floorf(s->game.z + sinf(angle) * radii[r]);
+            if (x < 1 || x >= WORLD_WIDTH - 1 || z < 1 || z >= WORLD_DEPTH - 1)
+                continue;
+            for (int y = WORLD_HEIGHT - 2; y > 1; --y) {
+                uint8_t block = BLOCK_AIR;
+                if (worldgen_block_at(s->game.seed, MINENANO_WORLDGEN_VERSION,
+                                      x, y, z, &block) != WORLDGEN_OK)
+                    break;
+                if (block == BLOCK_WATER || block == BLOCK_FLOWING_WATER)
+                    break;   /* an ocean column has no floor to stand on */
+                if (block == BLOCK_AIR) continue;
+                uint8_t above = BLOCK_BEDROCK;
+                if (worldgen_block_at(s->game.seed, MINENANO_WORLDGEN_VERSION,
+                                      x, y + 1, z, &above) == WORLDGEN_OK &&
+                    above == BLOCK_AIR)
+                    ++land;
+                break;
+            }
+        }
+    }
+    return land;
+}
+
+static void scenario_mobs(Session *s, int *keep_playing) {
+    /* 1. A world of its own. The shipping program turns ambient life on at
+       startup (`src/main.c`); this scenario asks for the same switch after the
+       world lands, because everything else in this file needs the quiet,
+       deterministic world and the player does not. */
+    open_title_screen(s);
+    tap(s, RG_BTN_DPAD_DOWN);
+    key(s, RG_BTN_EAST, 1);
+    frame(s);
+    key(s, RG_BTN_EAST, 0);
+    frame(s);
+    wait_ready(s, "mobs world");
+    s->game.mobs_enabled = 1;
+    s->game.day_phase = 0.5f;   /* noon: light is what the passive rule reads */
+    mark(s, "mobs world ready");
+    capture(s, "01-world");
+
+    /* 2. Ambient life. The timer is 20 s and fires three attempts, so a player
+       who stands still expects company inside a couple of minutes; the probe
+       waits eight cycles and only complains when the ring had somewhere to
+       put a body. */
+    int waited = 0;
+    while (waited < 9600 && mobs_alive_count(&s->game.mobs, MOB_NONE) == 0) {
+        frame(s);
+        ++waited;
+    }
+    const int ambient = mobs_alive_count(&s->game.mobs, MOB_NONE);
+    int hostiles = 0;
+    for (int i = 0; i < MOB_POOL_LIMIT; ++i) {
+        const Mob *m = &s->game.mobs.mobs[i];
+        if ((m->flags & MOB_FLAG_ALIVE) == 0u) continue;
+        if (m->type >= MOB_HOSTILE_FIRST) ++hostiles;
+    }
+    note(s, "ambient life: %d alive after %d frames (%.1f s of game time), "
+            "%d of them hostile",
+         ambient, waited, (double)waited * FRAME_SECONDS, hostiles);
+    if (ambient > 0) {
+        for (int i = 0; i < MOB_POOL_LIMIT; ++i) {
+            const Mob *m = &s->game.mobs.mobs[i];
+            if ((m->flags & MOB_FLAG_ALIVE) == 0u) continue;
+            note(s, "  %s at (%.1f, %.1f, %.1f), health %.0f",
+                 mob_name(m->type), m->x, m->y, m->z, m->health);
+        }
+        capture(s, "02-ambient");
+    } else {
+        const int land = ring_land_columns(s);
+        note(s, "no animal appeared; %d dry columns in the two spawn rings",
+             land);
+        expect(s, land < 8,
+               "160 s of daylight with %d columns to stand on produced no "
+               "mob", land);
+    }
+
+    /* 3. The swing. A body in front of the crosshair is what the break button
+       answers, so the body is staged on flat ground the probe clears itself:
+       random spawns sit ten to seventeen blocks away, and what is under test
+       here is the press, the drop and the damage, not the dice. */
+    int ground_x = 0, ground_z = 0, ground_y = 0;
+    if (!find_solid_ground(s, &ground_x, &ground_z, &ground_y)) {
+        defect(s, "no dry ground to stage the swing on");
+        *keep_playing = 1;
+        return;
+    }
+    s->game.x = (float)ground_x + 0.5f;
+    s->game.z = (float)ground_z + 0.5f;
+    s->game.y = (float)(ground_y + 1) + PLAYER_EYE_HEIGHT;
+    s->game.vertical_velocity = 0.0f;
+    s->game.grounded = 1;
+    s->game.yaw = 0.0f;   /* facing +Z: the body stands straight ahead */
+    s->game.pitch = 0.0f;
+    wait_column_resident(s);
+    for (int dz = 1; dz <= 3; ++dz) {
+        (void)game_set_block(&s->game, ground_x, ground_y + 1, ground_z + dz,
+                             BLOCK_AIR);
+        (void)game_set_block(&s->game, ground_x, ground_y + 2, ground_z + dz,
+                             BLOCK_AIR);
+    }
+    memset(&s->game.mobs, 0, sizeof(s->game.mobs));
+    Mob *staged = &s->game.mobs.mobs[0];
+    staged->x = (float)ground_x + 0.5f;
+    staged->y = (float)(ground_y + 1);
+    staged->z = (float)ground_z + 1.5f;
+    staged->type = MOB_SHEEP;
+    staged->health = 8.0f;
+    staged->flags = MOB_FLAG_ALIVE | MOB_FLAG_GROUNDED;
+    frames(s, 2);
+    note(s, "staged %s at (%.1f, %.1f, %.1f) for a player at (%.1f, %.1f, %.1f)",
+         mob_name(staged->type), staged->x, staged->y, staged->z, s->game.x,
+         s->game.y, s->game.z);
+
+    /* It has to reach the screen, not just the pool: the same frame drawn with
+       the body in the pool and without it, pixel for pixel. */
+    {
+        static uint32_t with_body[SESSION_WIDTH * SESSION_HEIGHT];
+        voxel_renderer_draw(&s->fb, &s->game);
+        memcpy(with_body, s->fb.pixels, sizeof(with_body));
+        const MobPool pool = s->game.mobs;
+        memset(&s->game.mobs, 0, sizeof(s->game.mobs));
+        voxel_renderer_draw(&s->fb, &s->game);
+        int drawn = 0;
+        for (size_t i = 0; i < (size_t)SESSION_WIDTH * SESSION_HEIGHT; ++i)
+            if (with_body[i] != s->fb.pixels[i]) ++drawn;
+        s->game.mobs = pool;
+        note(s, "the body owns %d pixels of the frame", drawn);
+        expect(s, drawn > 0, "a mob in the pool drew nothing on screen");
+        capture(s, "03-swing-target");
+    }
+
+    const uint8_t wool_before = s->game.inventory[BLOCK_WOOL];
+    const uint32_t changed_before = s->game.changed_blocks;
+    s->game.break_cooldown = 0.0f;
+    int swings = 0;
+    while (swings < 12 && (staged->flags & MOB_FLAG_ALIVE) != 0u) {
+        tap(s, RG_BTN_TR);   /* the shoulder the mine action lives on */
+        ++swings;
+    }
+    note(s, "eight-health sheep: %d presses, alive=%d, blocks edited %u -> %u",
+         swings, (int)((staged->flags & MOB_FLAG_ALIVE) != 0u), changed_before,
+         s->game.changed_blocks);
+    expect(s, (staged->flags & MOB_FLAG_ALIVE) == 0u,
+           "%d presses on a body in front of the crosshair left it alive",
+           swings);
+    expect(s, s->game.changed_blocks == changed_before,
+           "the swings edited %u blocks while a body was in front",
+           s->game.changed_blocks - changed_before);
+    expect(s, s->game.item_count > 0,
+           "a killed sheep left no drop behind (no other family has an item "
+           "id yet, so this is the only drop the game can make)");
+
+    /* 4. Walking onto the drop: the same button a player uses to get anywhere. */
+    int walked = 0;
+    while (walked < 90 && s->game.inventory[BLOCK_WOOL] == wool_before) {
+        hold(s, RG_BTN_DPAD_UP);
+        frame(s);
+        ++walked;
+    }
+    release(s, RG_BTN_DPAD_UP);
+    frames(s, 4);
+    note(s, "walked %d frames onto the drop: wool %d, %d item entities left",
+         walked, (int)s->game.inventory[BLOCK_WOOL], (int)s->game.item_count);
+    expect(s, s->game.inventory[BLOCK_WOOL] > wool_before,
+           "walking over a killed sheep's wool never picked it up");
+
+    /* 5. A hostile that reaches the player takes health away through the same
+       door as a fall or a drowning. It starts on its own column's floor — a
+       body staged at the player's height can land inside a hill on a seed
+       with relief and then never move — and the corridor between them is
+       levelled, because this probe is about contact, not about the hill the
+       generator put in the way. */
+    const int hostile_x = minenano_floorf(s->game.x);
+    int hostile_z = minenano_floorf(s->game.z) + 3;
+    int hostile_feet = world_surface_y(s, hostile_x, hostile_z);
+    if (hostile_feet < 1) {
+        /* Away from relief: step the staging column back toward the player. */
+        hostile_z = minenano_floorf(s->game.z) + 2;
+        hostile_feet = world_surface_y(s, hostile_x, hostile_z);
+    }
+    if (hostile_feet < 1) {
+        defect(s, "no floor to stage a hostile on within reach");
+        *keep_playing = 1;
+        return;
+    }
+    const int player_feet = minenano_floorf(s->game.y - PLAYER_EYE_HEIGHT);
+    const int low = player_feet < hostile_feet ? player_feet : hostile_feet;
+    const int high = player_feet < hostile_feet ? hostile_feet : player_feet;
+    for (int z = hostile_z; z >= minenano_floorf(s->game.z); --z)
+        for (int y = low; y <= high + 1; ++y)
+            (void)game_set_block(&s->game, hostile_x, y, z, BLOCK_AIR);
+    memset(&s->game.mobs, 0, sizeof(s->game.mobs));
+    Mob *hostile = &s->game.mobs.mobs[0];
+    hostile->x = (float)hostile_x + 0.5f;
+    hostile->y = (float)hostile_feet;
+    hostile->z = (float)hostile_z + 0.5f;
+    hostile->type = MOB_ZOMBIE;
+    hostile->health = 20.0f;
+    hostile->flags = MOB_FLAG_ALIVE | MOB_FLAG_GROUNDED | MOB_FLAG_HOSTILE;
+    frames(s, 2);
+    const int health_before = s->game.health;
+    int closed = 0;
+    while (closed < 900 && s->game.health == health_before) {
+        frame(s);
+        ++closed;
+    }
+    note(s, "a zombie staged %.1f blocks away: first damage after %d frames, "
+            "health %d -> %d, it ended at (%.1f, %.1f, %.1f)",
+         (double)hostile_z + 0.5 - s->game.z, closed, health_before,
+         (int)s->game.health, hostile->x, hostile->y, hostile->z);
+    expect(s, s->game.health < health_before,
+           "a zombie within reach for %d frames never took health away "
+           "(it stopped at %.2f blocks)",
+           closed, fabs((double)hostile->x - s->game.x) >
+                           fabs((double)hostile->z - s->game.z)
+                       ? fabs((double)hostile->x - s->game.x)
+                       : fabs((double)hostile->z - s->game.z));
+    capture(s, "04-hostile-contact");
+    *keep_playing = 1;
+}
+
+/* ------------------------------------------------------------------------- */
 /* main                                                                      */
 /* ------------------------------------------------------------------------- */
 
@@ -1198,7 +1573,7 @@ int main(int argc, char **argv) {
     if (argc < 4) {
         fprintf(stderr,
                 "usage: %s <atlas> <out-dir> <scenario>\n"
-                "scenarios: first-run survive build craft all\n", argv[0]);
+                "scenarios: first-run survive build craft mobs all\n", argv[0]);
         return 2;
     }
     const char *atlas = argv[1];
@@ -1211,6 +1586,7 @@ int main(int argc, char **argv) {
         {"survive", scenario_survive, 0},
         {"build", scenario_build, 0},
         {"craft", scenario_craft, 0},
+        {"mobs", scenario_mobs, 0},
     };
     const int scenario_count = (int)(sizeof(scenarios) / sizeof(scenarios[0]));
 

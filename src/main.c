@@ -222,6 +222,11 @@ int main(int argc, char **argv) {
         return 1;
     }
     (void)game_load_settings(&game);
+    /* Ambient life: the shipping session spawns and drives mobs. It is the one
+       line that turns them on, and it lives here — in the program, not the
+       game layer — so every host suite that links `game.c` keeps the quiet,
+       deterministic world it was written against. */
+    game.mobs_enabled = 1;
     /* The startup menu owns the first input: Continue (only when a valid MNR2
        manifest exists), New World, Game Mode, Settings and Quit. Nothing is
        generated or loaded until the player chooses, so a legacy

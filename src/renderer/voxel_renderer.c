@@ -1,4 +1,6 @@
 #include "voxel_renderer.h"
+#include "lod2.h"
+#include "shapes.h"
 #include "sky.h"
 #include "worldgen.h"
 
@@ -20,6 +22,14 @@ typedef struct { uint8_t r, g, b; } Color;
 #define ATLAS_HEIGHT (TILE_SIZE * ATLAS_ROWS)
 #define ATLAS_BYTES (ATLAS_WIDTH * ATLAS_HEIGHT * 4)
 #define CRACK_TILE_BASE 112u
+/* A grass block's top and side tiles, and the alpha mask tile that says which
+of the side's texels are the grass overhang. Every path that tints grass reads
+the mask, so the shape of the overhang is stated exactly once, in the atlas: a
+side face in the world, a fragment of soil knocked off one, and the block held
+in the hand all get the same fringe and the same untouched soil under it. */
+#define GRASS_TOP_TILE 0u
+#define GRASS_SIDE_TILE 1u
+#define GRASS_FRINGE_TILE 126u
 
 /* Distances in blocks per render-distance preset, refreshed each frame from
    settings. Fog reaches the far limit exactly at the preset distance so the
@@ -32,6 +42,15 @@ typedef struct { uint8_t r, g, b; } Color;
 static int ray_max_steps = 30;
 static float ray_fog_distance = 15.0f;
 static float ray_lod_distance = 15.0f;
+/* The fog law's own reciprocal, kept beside the distance it belongs to. Both
+   consumers are per pixel or per cell (shade_hit's two expressions and the
+   distant walk's cap), so `1.0f / ray_fog_distance` written at the use site is
+   a division bought once per pixel: ~57,600 per frame here and ~800,000 per
+   frame in the distant walk, and on the target's VFP an unpipelined one. The
+   value is the same division, taken when the distance is set, so every
+   expression that reads it is bit-identical to the one it replaces. Two
+   writers only - keep them together, or the two can disagree. */
+static float ray_inv_fog = 1.0f / 15.0f;
 /* Fully fogged at the far limit. Anything less leaves the last band of terrain
    as one flat colour, which on level ground reads as a wall rather than as
    distance. */
@@ -53,6 +72,45 @@ static int lod_enabled = 1;
 
 void voxel_renderer_set_lod_enabled(int enabled) {
     lod_enabled = enabled != 0;
+}
+
+/* LOD2 distant fallback (PROTOTYPE, default OFF). When on, a ray whose LOD1
+   walk ends in a cache gap (BLOCK_UNLOADED: the chunk is outside the LOD1
+   window or not resident yet) gets a second chance in LOD2 space before the
+   haze is accepted. Every other LOD1 outcome — terrain hit, fog-cap stop,
+   finite-world miss, budget haze — is returned untouched, so with this flag
+   off the frame is bit-identical to the frozen LOD1 baseline by construction
+   (one integer check on the haze path only). LOD2 never runs inside the
+   LOD0/LOD1 traversal: it starts its own coarse walk from the camera and
+   ignores hits nearer than where LOD1 gave up, so it cannot invent terrain
+   the detail levels already walked past. */
+static int lod2_enabled = 0;
+static uint64_t lod2_stat_rays = 0;
+static uint64_t lod2_stat_cells = 0;
+static uint64_t lod2_stat_hits = 0;
+static uint64_t lod2_stat_unknowns = 0;
+
+void voxel_renderer_set_lod2_enabled(int enabled) {
+    lod2_enabled = enabled != 0;
+}
+
+int voxel_renderer_lod2_enabled(void) {
+    return lod2_enabled;
+}
+
+void voxel_renderer_reset_lod2_stats(void) {
+    lod2_stat_rays = 0;
+    lod2_stat_cells = 0;
+    lod2_stat_hits = 0;
+    lod2_stat_unknowns = 0;
+}
+
+void voxel_renderer_get_lod2_stats(Lod2Stats *out) {
+    if (!out) return;
+    out->rays = lod2_stat_rays;
+    out->cells = lod2_stat_cells;
+    out->hits = lod2_stat_hits;
+    out->unknowns = lod2_stat_unknowns;
 }
 
 /* NOTE: a distant fog cap was implemented and measured here — stop a level or
@@ -143,6 +201,12 @@ static int lod0_vertical_skip_enabled = 0;
    constant); setter test-only. */
 static int lod0_section_entry_vertical_enabled = 1;
 
+/* Partial-shape hit (FASE shapes). Outside the testing guard because the
+   shipping loop reads it as a folded constant 1; the setter is test-only.
+   Off is the pre-shape renderer, which is what the before/after image pair and
+   the interleaved cost A/B compare against. */
+static int shape_hit_enabled = 1;
+
 #ifdef MINENANO_TESTING
 static LodStats lod_stats;
 /* Counting is a flag, not a compile-time choice, so the harness can time a
@@ -190,7 +254,19 @@ void voxel_renderer_set_vertical_skip(int enabled) {
 void voxel_renderer_set_section_entry_vertical(int enabled) {
     lod0_section_entry_vertical_enabled = enabled != 0;
 }
-static int trace_left;
+/* Air-cell census hook (FASE column skip). The renderer knows nothing about
+   the classification: it hands each air cell and the ray direction to
+   whatever the harness installed, and a NULL pointer costs one predictable
+   branch inside a block that only a test build compiles. */
+static VoxelCellCensusFn cell_census_fn = NULL;
+static void *cell_census_ctx = NULL;
+void voxel_renderer_set_cell_census(VoxelCellCensusFn fn, void *ctx) {
+    cell_census_fn = fn;
+    cell_census_ctx = ctx;
+}
+void voxel_renderer_set_shape_hit(int enabled) {
+    shape_hit_enabled = enabled != 0;
+}static int trace_left;
 void voxel_renderer_trace_cast(int iterations) { trace_left = iterations; }
 
 /* Per-pixel provenance, filled only while the switch is on. The equivalence
@@ -211,6 +287,40 @@ void voxel_renderer_get_source_map(uint8_t *out, size_t count) {
     const size_t copy = count < available ? count : available;
     memcpy(out, lod_source_map, copy);
     if (count > copy) memset(out + copy, LOD_SOURCE_MISS, count - copy);
+}
+
+/* Per-pixel landing of the cast, for the A/B that has to explain *why* two
+   configurations disagree: the provenance map says which level produced a
+   pixel, this says from what - the block, the distance, and the cell the walk
+   stopped in. Without it a single differing distant pixel is a colour and a
+   guess. Test builds only, off unless a test asks. */
+static uint8_t lod_land_block[MAX_RENDER * MAX_RENDER];
+static float lod_land_distance[MAX_RENDER * MAX_RENDER];
+static uint32_t lod_land_cell[MAX_RENDER * MAX_RENDER];
+static int lod_land_enabled = 0;
+void voxel_renderer_set_landing_map(int enabled) {
+    lod_land_enabled = enabled != 0;
+}
+void voxel_renderer_get_landing_map(uint8_t *blocks, float *distances,
+                                    uint32_t *cells, size_t count) {
+    const size_t available = (size_t)MAX_RENDER * (size_t)MAX_RENDER;
+    const size_t copy = count < available ? count : available;
+    if (blocks) {
+        memcpy(blocks, lod_land_block, copy);
+        /* 255 is BLOCK_UNLOADED, the haze this file uses for "no data"; the
+           macro is defined further down because the block table needs it. */
+        if (count > copy) memset(blocks + copy, 255, count - copy);
+    }
+    if (distances) {
+        memcpy(distances, lod_land_distance, copy * sizeof(float));
+        if (count > copy)
+            memset(distances + copy, 0, (count - copy) * sizeof(float));
+    }
+    if (cells) {
+        memcpy(cells, lod_land_cell, copy * sizeof(uint32_t));
+        if (count > copy)
+            memset(cells + copy, 0, (count - copy) * sizeof(uint32_t));
+    }
 }
 
 #define LOD_STAT(which, add) \
@@ -334,6 +444,7 @@ void voxel_renderer_set_ray_budget(int steps, float fog, float lod) {
     }
     ray_max_steps = steps;
     ray_fog_distance = fog;
+    ray_inv_fog = 1.0f / fog;
     ray_lod_distance = lod;
     ray_budget_override = 1;
 }
@@ -398,6 +509,7 @@ static void apply_render_dist(uint8_t mode) {
     if (mode >= RENDER_DIST_COUNT) mode = RENDER_DIST_NORMAL;
     ray_max_steps = render_dist_presets[mode].steps;
     ray_fog_distance = render_dist_presets[mode].fog;
+    ray_inv_fog = 1.0f / render_dist_presets[mode].fog;
     ray_lod_distance = render_dist_presets[mode].lod;
     section_skip_enabled = render_dist_presets[mode].skip_empty;
     /* Entry-vertical follows the same preset: FAR only (skip_empty=1). SHORT /
@@ -560,13 +672,55 @@ int voxel_renderer_load_atlas(const char *path) {
     return atlas_loaded;
 }
 
+/* Materials whose atlas detail layer is neutral — grass and foliage, the two
+   families the era tinted. Kept in one place because the same list has to
+   answer three questions: whether a world face multiplies its tint, whether
+   the held cube does, and whether a hotbar icon does. */
+static int material_is_neutral(uint8_t id) {
+    return id == BLOCK_GRASS || id == BLOCK_LEAVES ||
+           id == BLOCK_BIRCH_LEAVES || id == BLOCK_SPRUCE_LEAVES;
+}
+
+/* Wears the biome tint the way the era's colormap did: the atlas tile is a
+   neutral detail layer, so the tint *multiplies* it and the mottle survives at
+   full contrast. A fixed-weight blend — the honest model for a face that has no
+   texels to preserve — pulls every texel a third of the way toward one green,
+   which is how a mottled tile turns into a flat one. */
+static Color tint_neutral(Color base, uint32_t tint) {
+    const int tr = (int)((tint >> 16) & 0xffu);
+    const int tg = (int)((tint >> 8) & 0xffu);
+    const int tb = (int)(tint & 0xffu);
+    Color out;
+    out.r = (uint8_t)(((int)base.r * tr) / 255);
+    out.g = (uint8_t)(((int)base.g * tg) / 255);
+    out.b = (uint8_t)(((int)base.b * tb) / 255);
+    return out;
+}
+
+/* The biome tint for a pixel that has no position: a hotbar icon and the held
+   cube stand at the player, not at a column, so they wear the colour of the
+   default biome. Nothing in the world path calls this — a world face knows
+   where it is and asks biome_tint instead. */
+static uint32_t item_tint(uint8_t id) {
+    if (id == BLOCK_GRASS) return worldgen_grass_tint((uint8_t)BIOME_PLAINS);
+    if (id == BLOCK_LEAVES || id == BLOCK_BIRCH_LEAVES ||
+        id == BLOCK_SPRUCE_LEAVES)
+        return worldgen_leaf_tint((uint8_t)BIOME_PLAINS);
+    return 0u;
+}
+
+/* Flat material colours, which an untextured distant face is drawn in. The two
+   tinted families are stored as the base apply_tint's blend has to start from
+   to end on the colour their texture lands on after the colormap multiply, so
+   the flat fill and the textured field it meets at the texture cutoff agree
+   instead of stepping. */
 static Color block_color(uint8_t id) {
     switch (id) {
-        case BLOCK_GRASS: return (Color){92, 158, 56};
+        case BLOCK_GRASS: return (Color){99, 128, 60};
         case BLOCK_DIRT: return (Color){134, 96, 62};
         case BLOCK_STONE: return (Color){124, 124, 128};
         case BLOCK_WOOD: return (Color){118, 82, 48};
-        case BLOCK_LEAVES: return (Color){54, 126, 48};
+        case BLOCK_LEAVES: return (Color){53, 78, 21};
         case BLOCK_PLANKS: return (Color){186, 148, 96};
         case BLOCK_SAND: return (Color){216, 204, 146};
         case BLOCK_WATER: return (Color){48, 104, 198};
@@ -655,6 +809,37 @@ static int atlas_alpha(unsigned tile, int tx, int ty) {
         ((size_t)(tile / ATLAS_COLUMNS * TILE_SIZE + (unsigned)ty) * ATLAS_WIDTH +
          (size_t)(tile % ATLAS_COLUMNS * TILE_SIZE + (unsigned)tx)) * 4u + 3u;
     return texture_atlas[offset];
+}
+
+/* The tile an icon or the held cube shows for a block. Neither is
+   tile_for_block(id, 1, 1) for grass, because that names the bottom face and a
+   grass block's bottom is bare soil: the 8x8 icon shows the top and reads as
+   grass, and the held cube, which has the room, shows the side and reads as a
+   block — soil wearing the overhang. */
+static unsigned item_tile(uint8_t id, int held_cube) {
+    if (id == BLOCK_GRASS)
+        return held_cube ? GRASS_SIDE_TILE : GRASS_TOP_TILE;
+    return tile_for_block(id, 1, 1);
+}
+
+/* Which atlas texels are a neutral detail layer, and so the only ones a biome
+   tint is allowed to multiply: a grass top, the overhang of a grass side (the
+   same mask the world path asks), and the three leaf tiles. Soil, stone and the
+   plants the era never tinted carry their own colour and are in no list. */
+static int texel_is_neutral(unsigned tile, int tx, int ty) {
+    if (tile == GRASS_TOP_TILE) return 1;
+    if (tile == GRASS_SIDE_TILE)
+        return atlas_alpha(GRASS_FRINGE_TILE, tx, ty) >= 128;
+    return tile == 6u || tile == 124u || tile == 125u;
+}
+
+/* One texel, as an icon, the held cube or a break fragment draws it: the
+   colormap multiply where the texel is neutral, untouched everywhere else. */
+static Color tinted_texel(uint8_t id, unsigned tile, int tx, int ty) {
+    const Color sample = atlas_sample(tile, tx, ty);
+    const uint32_t tint = item_tint(id);
+    if (tint == 0u || !texel_is_neutral(tile, tx, ty)) return sample;
+    return tint_neutral(sample, tint);
 }
 
 static int block_is_cutout(uint8_t id) {
@@ -890,13 +1075,12 @@ static void draw_item_icon(Fbdev *fb, int dst_x, int dst_y, uint8_t id) {
         rectangle(fb, dst_x, dst_y, 8, 8, pack(block_color(id)));
         return;
     }
-    const unsigned tile = tile_for_block(id, 1, 1);
+    const unsigned tile = item_tile(id, 0);
     for (int py = 0; py < 8; ++py) {
         uint32_t *row = &fb->pixels[(size_t)(dst_y + py) * fb->width];
         for (int px = 0; px < 8; ++px) {
             if (atlas_alpha(tile, 4 + px, 4 + py) < 128) continue;
-            const Color sample = atlas_sample(tile, 4 + px, 4 + py);
-            row[dst_x + px] = pack(sample);
+            row[dst_x + px] = pack(tinted_texel(id, tile, 4 + px, 4 + py));
         }
     }
 }
@@ -1536,6 +1720,147 @@ static int face_uv(const Game *game, float rx, float ry, float rz,
     return 1;
 }
 
+/* ------------------------------------------------------------------------- */
+/* Partial shapes (FASE shapes)                                              */
+/* ------------------------------------------------------------------------- */
+
+/* Entry of a ray into one cell-local box, by the slab method. The caller has
+   already established that the ray is inside the cell, so only the entry
+   matters. Returns 1 and fills the entry t, the axis crossed and the step
+   sign when the box is struck ahead of `t_from` and no later than `t_to`;
+   returns 0 when the ray misses the box or is already inside it. Requiring
+   `t_in >= t_from` is the same contract the cutout branch uses for its quads
+   and is what keeps a ray from re-entering a box it is standing in. */
+static int ray_box_entry(float px, float py, float pz, float rx, float ry,
+                         float rz, float ox, float oy, float oz,
+                         const ShapeBox *box, float t_from, float t_to,
+                         float *t_in, int *axis, int *step) {
+    const float lo[3] = {ox + box->x0, oy + box->y0, oz + box->z0};
+    const float hi[3] = {ox + box->x1, oy + box->y1, oz + box->z1};
+    const float o[3] = {px, py, pz};
+    const float d[3] = {rx, ry, rz};
+    float tmin = -1.0e30f, tmax = 1.0e30f;
+    int hit_axis = -1;
+    for (int a = 0; a < 3; ++a) {
+        if (d[a] == 0.0f) {
+            /* Parallel to this slab: inside it for the whole ray, or never. */
+            if (o[a] < lo[a] || o[a] > hi[a]) return 0;
+            continue;
+        }
+        float t1 = (lo[a] - o[a]) / d[a];
+        float t2 = (hi[a] - o[a]) / d[a];
+        if (t1 > t2) {
+            const float swap = t1;
+            t1 = t2;
+            t2 = swap;
+        }
+        if (t1 > tmin) {
+            tmin = t1;
+            hit_axis = a;
+        }
+        if (t2 < tmax) tmax = t2;
+        if (tmin > tmax) return 0;
+    }
+    if (hit_axis < 0) return 0;              /* ray inside the box: no entry */
+    if (tmin < t_from || tmin > t_to) return 0;
+    *t_in = tmin;
+    *axis = hit_axis;
+    *step = d[hit_axis] > 0.0f ? 1 : -1;
+    return 1;
+}
+
+/* Texel of a hit on a box face, with the tile stretched across the face's own
+   extent. A full cube is the [0,1] box, so this is the general form of
+   face_uv: a bottom slab's side shows the whole tile compressed into half a
+   block, which is what the era did, rather than the top half of the tile. */
+static void face_uv_box(const Game *game, int bx, int by, int bz, int face_axis,
+                        float distance, float rx, float ry, float rz,
+                        const ShapeBox *box, int *tx, int *ty) {
+    const float hx = game->x + rx * distance - (float)bx;
+    const float hy = game->y + ry * distance - (float)by;
+    const float hz = game->z + rz * distance - (float)bz;
+    float u, v, u0, u1, v0, v1;
+    if (face_axis == 0) {
+        u = hz; u0 = box->z0; u1 = box->z1;
+        v = hy; v0 = box->y0; v1 = box->y1;
+    } else if (face_axis == 1) {
+        u = hx; u0 = box->x0; u1 = box->x1;
+        v = hz; v0 = box->z0; v1 = box->z1;
+    } else {
+        u = hx; u0 = box->x0; u1 = box->x1;
+        v = hy; v0 = box->y0; v1 = box->y1;
+    }
+    const float du = u1 - u0, dv = v1 - v0;
+    float un = du > 0.0f ? (u - u0) / du : 0.0f;
+    float vn = dv > 0.0f ? (v - v0) / dv : 0.0f;
+    if (un < 0.0f) un = 0.0f;
+    if (un > 1.0f) un = 1.0f;
+    if (vn < 0.0f) vn = 0.0f;
+    if (vn > 1.0f) vn = 1.0f;
+    int t_x = (int)(un * (float)TILE_SIZE);
+    int t_y = (int)((1.0f - vn) * (float)TILE_SIZE);
+    if (t_x < 0) t_x = 0;
+    if (t_x >= TILE_SIZE) t_x = TILE_SIZE - 1;
+    if (t_y < 0) t_y = 0;
+    if (t_y >= TILE_SIZE) t_y = TILE_SIZE - 1;
+    *tx = t_x;
+    *ty = t_y;
+}
+
+/* The metadata of the last cell the detailed walk hit AS A SHAPE, carried out
+   of cast_impl so the shading does not re-resolve the column once per pixel.
+   The cell travels with it and is checked, so a hit that did not come through
+   the shape branch — a cutout sprite, a water re-cast — falls back to a lookup
+   instead of inheriting a stale value. */
+static uint8_t last_shape_meta = 0;
+static int last_shape_cx = -1, last_shape_cy = -1, last_shape_cz = -1;
+
+/* The shape box a hit actually struck, so the shading can normalize to it.
+   Returns 0 for a full cube (the caller then uses the plain cell fraction),
+   for a shape with no boxes, and when the hit does not land on any box face. */
+static int hit_shape_box(const Game *game, uint8_t id, int bx, int by, int bz,
+                         int face_axis, float distance, float rx, float ry,
+                         float rz, ShapeBox *out) {
+    if (!shape_hit_enabled) return 0;
+    /* A cutout sprite is drawn as its own quad, which already carries the whole
+       tile; normalizing that to the collision box would shrink the sprite into
+       the box's corner. The torch is the case that matters. */
+    if (block_is_cutout(id)) return 0;
+    if (shape_is_full(id)) return 0;
+    uint8_t meta = 0;
+    if (bx == last_shape_cx && by == last_shape_cy && bz == last_shape_cz) {
+        meta = last_shape_meta;
+    } else if (world_get_meta(game->world, bx, by, bz, &meta) !=
+               WORLD_ACCESS_OK) {
+        meta = 0;
+    }
+    ShapeBox boxes[SHAPE_MAX_BOXES];
+    const int n = shape_boxes(id, meta, boxes, SHAPE_MAX_BOXES);
+    if (n <= 0) return 0;
+    const float lx = game->x + rx * distance - (float)bx;
+    const float ly = game->y + ry * distance - (float)by;
+    const float lz = game->z + rz * distance - (float)bz;
+    const float eps = 0.002f;
+    for (int i = 0; i < n; ++i) {
+        const ShapeBox *b = &boxes[i];
+        int on_face;
+        if (face_axis == 0)
+            on_face = ly >= b->y0 - eps && ly <= b->y1 + eps &&
+                      lz >= b->z0 - eps && lz <= b->z1 + eps;
+        else if (face_axis == 1)
+            on_face = lx >= b->x0 - eps && lx <= b->x1 + eps &&
+                      lz >= b->z0 - eps && lz <= b->z1 + eps;
+        else
+            on_face = lx >= b->x0 - eps && lx <= b->x1 + eps &&
+                      ly >= b->y0 - eps && ly <= b->y1 + eps;
+        if (on_face) {
+            *out = *b;
+            return 1;
+        }
+    }
+    return 0;
+}
+
 /* Cheap AO: count solid cells ringing the face the ray entered through (the
    cell just outside the hit face, offset along the two tangent axes), then
    bias downward faces. Four accessor lookups per hit pixel approximate
@@ -1682,6 +2007,19 @@ static int cast_lod1_impl(const Game *game, float rx, float ry, float rz,
     const uint8_t *view_sections = NULL;
     int view_chunk_x = -1, view_chunk_z = -1;
     const int use_probe_cache = lod1_probe_cache_enabled;
+    /* Loop invariants, lifted by hand because the walk calls out of itself
+       (lod1_probe, lod1_chunk_view, minenano_floorf) and a C compiler must
+       assume any of those may write a file-scope variable: without these
+       locals the hot loop reloads ray_fog_distance twice per cell and runs
+       `1.0f / ray_fog_distance` afresh on every step, a float division per
+       distant cell. Every expression below is the same operand arithmetic
+       the loop used to recompute, so the values - and therefore the frame -
+       are unchanged; only the repetition is gone. */
+    const int post_fog_cap = lod1_post_fog_cap_enabled;
+    const int section_skip = lod1_section_skip_enabled;
+    const float inv_fog = ray_inv_fog;
+    const float fog_cap_blocks = MAX_FOG * ray_fog_distance;
+    const float lod1_cell_f = (float)LOD1_CELL;
     const float ox = game->x * 0.5f, oy = game->y * 0.5f, oz = game->z * 0.5f;
     int cx = block_x >> 1, cy = block_y >> 1, cz = block_z >> 1;
     const int sx = rx < 0.0f ? -1 : 1;
@@ -1712,9 +2050,9 @@ static int cast_lod1_impl(const Game *game, float rx, float ry, float rz,
            expression shade_hit evaluates, not `distance >= fog`: that is what
            makes "the stopped pixel equals the colour the walk would have
            reached" arithmetic instead of an approximation. */
-        if (lod1_post_fog_cap_enabled && ry <= 0.0f) {
-            const float d_blocks = travelled * (float)LOD1_CELL;
-            if (d_blocks * (1.0f / ray_fog_distance) >= MAX_FOG) {
+        if (post_fog_cap && ry <= 0.0f) {
+            const float d_blocks = travelled * lod1_cell_f;
+            if (d_blocks * inv_fog >= MAX_FOG) {
                 LOD_STAT_RAY(lod1_cap_stops);
                 return handoff_haze(d_blocks, entered_axis, entered_step,
                                     cx * LOD1_CELL, cy * LOD1_CELL,
@@ -1729,7 +2067,7 @@ static int cast_lod1_impl(const Game *game, float rx, float ry, float rz,
            the cap could remove (lod1_fog_steps_down is 0 with the cap ON by
            construction — those steps are stopped above), and lod1_fog_steps_up
            is the climbing pool the cap must never touch. */
-        if (travelled * (float)LOD1_CELL >= MAX_FOG * ray_fog_distance) {
+        if (travelled * lod1_cell_f >= fog_cap_blocks) {
             LOD_STAT_RAY(lod1_fog_steps);
             if (ry > 0.0f) LOD_STAT_RAY(lod1_fog_steps_up);
             else LOD_STAT_RAY(lod1_fog_steps_down);
@@ -1785,13 +2123,13 @@ static int cast_lod1_impl(const Game *game, float rx, float ry, float rz,
         }
         if (cell == LOD1_UNKNOWN) LOD_STAT_RAY(lod_cache_misses);
         else LOD_STAT_RAY(lod_cache_hits);
-        const int skipping = lod1_section_skip_enabled && section_empty;
+        const int skipping = section_skip && section_empty;
         if (cell == LOD1_UNKNOWN) {
             LOD_STAT_RAY(lod1_unknown);
             *block = BLOCK_UNLOADED;   /* haze, never air */
             *face_axis = entered_axis;
             *face_step = entered_step;
-            *distance = travelled * (float)LOD1_CELL;
+            *distance = travelled * lod1_cell_f;
             *hit_bx = cx * LOD1_CELL;
             *hit_by = cy * LOD1_CELL;
             *hit_bz = cz * LOD1_CELL;
@@ -1801,7 +2139,7 @@ static int cast_lod1_impl(const Game *game, float rx, float ry, float rz,
             *block = cell;
             *face_axis = entered_axis;
             *face_step = entered_step;
-            *distance = travelled * (float)LOD1_CELL;
+            *distance = travelled * lod1_cell_f;
             *hit_bx = cx * LOD1_CELL;
             *hit_by = cy * LOD1_CELL;
             *hit_bz = cz * LOD1_CELL;
@@ -1845,11 +2183,32 @@ static int cast_lod1_impl(const Game *game, float rx, float ry, float rz,
             const float exit_t = axis == 0 ? bx : (axis == 1 ? by : bz);
             if (exit_t > travelled) {
                 LOD_STAT_RAY(section_skips_lod1);
+                /* Where the stepped walk would be when it leaves the section:
+                   the crossed axis one cell past its face, the other two from
+                   the exit position, because a ray drifts sideways while it
+                   climbs across the section. That position is evaluated in
+                   double - ox and ry * exit_t are both floats, so their double
+                   sum is exact and the floor names the cell the stepped walk
+                   would have entered. In single precision the sum rounded
+                   once, and a crossing within an ulp of a plane put the ray in
+                   the neighbouring cell. */
                 travelled = exit_t;
                 /* The crossed axis lands exactly one cell past its face; the
                    other two come from the exit position, because a ray climbs
                    up to 16 cells inside the section and drifts sideways while
-                   it does. */
+                   it does.
+
+                   Known residual (diagnosed 2026-09-27, not fixed - see
+                   docs/LOD1_PERFORMANCE.md 10.6): the stepped walk reaches
+                   this plane as `tx += ddx` accumulation, this jump reaches it
+                   by division, and the two disagree in the last bits. On the
+                   `far` view that moves the entry point inside the block it
+                   finally hits enough to sample a neighbouring texel: one
+                   pixel, 3/255, same cell and same distance. Replaying the
+                   accumulation here was tried and MEASURED WORSE (12,235 px,
+                   because the landing cells and the replayed planes no longer
+                   describe the same crossing), so it was not adopted: an
+                   unverified rewrite is not worth a known 1 px. */
                 if (axis == 0) {
                     cx = rx > 0.0f ? sec_x + LOD1_SECTION_CELLS : sec_x - 1;
                     cy = minenano_floorf(oy + ry * travelled);
@@ -1896,7 +2255,7 @@ static int cast_lod1_impl(const Game *game, float rx, float ry, float rz,
             LOD_STAT_RAY(miss_lod1);
             *face_axis = entered_axis;
             *face_step = entered_step;
-            *distance = travelled * (float)LOD1_CELL;
+            *distance = travelled * lod1_cell_f;
             *hit_bx = cx * LOD1_CELL;
             *hit_by = cy * LOD1_CELL;
             *hit_bz = cz * LOD1_CELL;
@@ -1907,9 +2266,174 @@ static int cast_lod1_impl(const Game *game, float rx, float ry, float rz,
     /* Step budget exhausted: haze, never sky. Sky would open a hole wherever
        the budget runs out, which is exactly what the horizon must not do. */
     LOD_STAT_RAY(lod1_budget);
-    return handoff_haze(travelled * (float)LOD1_CELL, entered_axis,
+    return handoff_haze(travelled * lod1_cell_f, entered_axis,
                         entered_step, cx * LOD1_CELL, cy * LOD1_CELL,
                         cz * LOD1_CELL, block, face_axis, face_step, distance,
+                        hit_bx, hit_by, hit_bz);
+}
+
+/* LOD2 coarse walk (PROTOTYPE): same DDA shape as cast_lod1_impl, one level
+   up — 4-block cells, 2 stacked 16^3-cell occupancy sections, same fog-cap
+   predicate (level/descending only; climbing rays sample sky on UNLOADED and
+   must never be capped). Reads cached LOD2 bytes only: generation (which may
+   derive via lod1_derive_cell, a pure function) never runs here, and no LOD0
+   or resident-window lookup happens per cell. Hits nearer than min_blocks
+   (where LOD1 already walked and gave up) are walked through, never
+   returned, so the fallback cannot invent near-field terrain. */
+static int cast_lod2_impl(const Game *game, float rx, float ry, float rz,
+                          int pass_water, float min_blocks, uint8_t *block,
+                          int *face_axis, int *face_step, float *distance,
+                          int *hit_bx, int *hit_by, int *hit_bz) {
+    const struct Lod2 *lod2 = game->lod2;
+    if (!lod2) return 0;
+    ++lod2_stat_rays;
+    const float inv_fog = ray_inv_fog;
+    const float fog_cap_blocks = MAX_FOG * ray_fog_distance;
+    const float lod2_cell_f = (float)LOD2_CELL;
+    const float ox = game->x * 0.25f, oy = game->y * 0.25f,
+                oz = game->z * 0.25f;
+    int cx = ((int)game->x) >> 2, cy = ((int)game->y) >> 2,
+        cz = ((int)game->z) >> 2;
+    /* Camera block from floor (negative-safe): the shift above truncates
+       toward zero, so recompute with the shared floor helper. */
+    cx = minenano_floorf(game->x * 0.25f);
+    cy = minenano_floorf(game->y * 0.25f);
+    cz = minenano_floorf(game->z * 0.25f);
+    const int sx = rx < 0.0f ? -1 : 1;
+    const int sy = ry < 0.0f ? -1 : 1;
+    const int sz = rz < 0.0f ? -1 : 1;
+    const float ddx = rx == 0.0f ? 1.0e30f : fabsf(1.0f / rx);
+    const float ddy = ry == 0.0f ? 1.0e30f : fabsf(1.0f / ry);
+    const float ddz = rz == 0.0f ? 1.0e30f : fabsf(1.0f / rz);
+    float tx =
+        rx < 0.0f ? (ox - (float)cx) * ddx : ((float)cx + 1.0f - ox) * ddx;
+    float ty =
+        ry < 0.0f ? (oy - (float)cy) * ddy : ((float)cy + 1.0f - oy) * ddy;
+    float tz =
+        rz < 0.0f ? (oz - (float)cz) * ddz : ((float)cz + 1.0f - oz) * ddz;
+    int entered_axis = 0, entered_step = 1;
+    float travelled = 0.0f;
+    const int max_cell_x = WORLD_WIDTH / LOD2_CELL;
+    const int max_cell_y = WORLD_HEIGHT / LOD2_CELL;
+    const int max_cell_z = WORLD_DEPTH / LOD2_CELL;
+    for (int step = 0; step < LOD2_MAX_STEPS; ++step) {
+        if (ry <= 0.0f) {
+            const float d_blocks = travelled * lod2_cell_f;
+            if (d_blocks * inv_fog >= MAX_FOG) {
+                return handoff_haze(d_blocks, entered_axis, entered_step,
+                                    cx * LOD2_CELL, cy * LOD2_CELL,
+                                    cz * LOD2_CELL, block, face_axis,
+                                    face_step, distance, hit_bx, hit_by,
+                                    hit_bz);
+            }
+        }
+        ++lod2_stat_cells;
+        (void)fog_cap_blocks;
+        int section_empty = 0;
+        const uint8_t cell = lod2_probe(lod2, cx, cy, cz, &section_empty);
+        if (cell == LOD2_UNKNOWN) {
+            ++lod2_stat_unknowns;
+            *block = BLOCK_UNLOADED;
+            *face_axis = entered_axis;
+            *face_step = entered_step;
+            *distance = travelled * lod2_cell_f;
+            *hit_bx = cx * LOD2_CELL;
+            *hit_by = cy * LOD2_CELL;
+            *hit_bz = cz * LOD2_CELL;
+            return 1;
+        }
+        if (cell != BLOCK_AIR && !(pass_water && block_is_water(cell))) {
+            const float d_blocks = travelled * lod2_cell_f;
+            if (d_blocks + 0.001f < min_blocks) {
+                /* Inside the range LOD1 already resolved: walk through. */
+            } else {
+                ++lod2_stat_hits;
+                *block = cell;
+                *face_axis = entered_axis;
+                *face_step = entered_step;
+                *distance = d_blocks;
+                *hit_bx = cx * LOD2_CELL;
+                *hit_by = cy * LOD2_CELL;
+                *hit_bz = cz * LOD2_CELL;
+                return 1;
+            }
+        }
+        int jumped = 0;
+        if (section_empty) {
+            const int sec_x = cx & ~(LOD2_SECTION_CELLS - 1);
+            const int sec_y = cy & ~(LOD2_SECTION_CELLS - 1);
+            const int sec_z = cz & ~(LOD2_SECTION_CELLS - 1);
+            float bx = 1.0e30f, by = 1.0e30f, bz = 1.0e30f;
+            if (rx > 0.0f)
+                bx = ((float)(sec_x + LOD2_SECTION_CELLS) - ox) / rx;
+            else if (rx < 0.0f)
+                bx = ((float)sec_x - ox) / rx;
+            if (ry > 0.0f)
+                by = ((float)(sec_y + LOD2_SECTION_CELLS) - oy) / ry;
+            else if (ry < 0.0f)
+                by = ((float)sec_y - oy) / ry;
+            if (rz > 0.0f)
+                bz = ((float)(sec_z + LOD2_SECTION_CELLS) - oz) / rz;
+            else if (rz < 0.0f)
+                bz = ((float)sec_z - oz) / rz;
+            int axis;
+            if (bx < by && bx < bz) axis = 0;
+            else if (by < bz) axis = 1;
+            else axis = 2;
+            const float exit_t = axis == 0 ? bx : (axis == 1 ? by : bz);
+            if (exit_t > travelled) {
+                travelled = exit_t;
+                if (axis == 0) {
+                    cx = rx > 0.0f ? sec_x + LOD2_SECTION_CELLS : sec_x - 1;
+                    cy = minenano_floorf(oy + ry * travelled);
+                    cz = minenano_floorf(oz + rz * travelled);
+                } else if (axis == 1) {
+                    cy = ry > 0.0f ? sec_y + LOD2_SECTION_CELLS : sec_y - 1;
+                    cx = minenano_floorf(ox + rx * travelled);
+                    cz = minenano_floorf(oz + rz * travelled);
+                } else {
+                    cz = rz > 0.0f ? sec_z + LOD2_SECTION_CELLS : sec_z - 1;
+                    cx = minenano_floorf(ox + rx * travelled);
+                    cy = minenano_floorf(oy + ry * travelled);
+                }
+                entered_axis = axis;
+                entered_step = axis == 0 ? sx : (axis == 1 ? sy : sz);
+                tx = rx < 0.0f ? (ox - (float)cx) * ddx
+                               : ((float)cx + 1.0f - ox) * ddx;
+                ty = ry < 0.0f ? (oy - (float)cy) * ddy
+                               : ((float)cy + 1.0f - oy) * ddy;
+                tz = rz < 0.0f ? (oz - (float)cz) * ddz
+                               : ((float)cz + 1.0f - oz) * ddz;
+                jumped = 1;
+            }
+        }
+        if (!jumped) {
+            if (tx < ty && tx < tz) {
+                travelled = tx; cx += sx; tx += ddx;
+                entered_axis = 0; entered_step = sx;
+            } else if (ty < tz) {
+                travelled = ty; cy += sy; ty += ddy;
+                entered_axis = 1; entered_step = sy;
+            } else {
+                travelled = tz; cz += sz; tz += ddz;
+                entered_axis = 2; entered_step = sz;
+            }
+        }
+        if (cx < 0 || cx >= max_cell_x || cy < 0 || cy >= max_cell_y ||
+            cz < 0 || cz >= max_cell_z) {
+            *face_axis = entered_axis;
+            *face_step = entered_step;
+            *distance = travelled * lod2_cell_f;
+            *hit_bx = cx * LOD2_CELL;
+            *hit_by = cy * LOD2_CELL;
+            *hit_bz = cz * LOD2_CELL;
+            *block = BLOCK_AIR;
+            return 0;
+        }
+    }
+    return handoff_haze(travelled * lod2_cell_f, entered_axis,
+                        entered_step, cx * LOD2_CELL, cy * LOD2_CELL,
+                        cz * LOD2_CELL, block, face_axis, face_step, distance,
                         hit_bx, hit_by, hit_bz);
 }
 
@@ -1938,6 +2462,39 @@ static int handoff_distant(const Game *game, float rx, float ry, float rz,
            produced; BLOCK_UNLOADED is the haze that stands in for "no data
            here", and must not be counted as horizon. */
         if (result && *block != BLOCK_UNLOADED) LOD_STAT_RAY(lod1_hit_pixels);
+        /* LOD2 gap fallback (prototype): only when LOD1 reports a cache gap
+           does LOD2 get to answer. Everything else returns exactly as the
+           frozen LOD1 path produced it. */
+        if (result && *block == BLOCK_UNLOADED && lod2_enabled &&
+            game->lod2) {
+            const uint8_t gap_block = *block;
+            const int gap_axis = *face_axis, gap_step = *face_step;
+            const float gap_dist = *distance;
+            const int gap_bx = *hit_bx, gap_by = *hit_by, gap_bz = *hit_bz;
+            uint8_t b2 = BLOCK_AIR;
+            int fa2 = 0, fs2 = 0, hx2 = 0, hy2 = 0, hz2 = 0;
+            float d2 = 0.0f;
+            const int r2 = cast_lod2_impl(game, rx, ry, rz, pass_water,
+                                         gap_dist, &b2, &fa2, &fs2, &d2,
+                                         &hx2, &hy2, &hz2);
+            if (r2 && b2 != BLOCK_UNLOADED && b2 != BLOCK_AIR) {
+                *block = b2;
+                *face_axis = fa2;
+                *face_step = fs2;
+                *distance = d2;
+                *hit_bx = hx2;
+                *hit_by = hy2;
+                *hit_bz = hz2;
+                return 1;
+            }
+            *block = gap_block;
+            *face_axis = gap_axis;
+            *face_step = gap_step;
+            *distance = gap_dist;
+            *hit_bx = gap_bx;
+            *hit_by = gap_by;
+            *hit_bz = gap_bz;
+        }
         return result;
     }
     return handoff_haze(travelled, entered_axis, entered_step, block_x,
@@ -2051,6 +2608,12 @@ static int cast_impl(const Game *game, float rx, float ry, float rz,
        entry, not per voxel). Reloads min/max/empty only when the section or
        column changes; inner iterations reuse registers. (Previous per-voxel
        prototype, flag OFF, below.) */
+    /* The switch the per-voxel occupancy test reads, lifted by hand: the loop
+       re-resolves streaming columns (world_resolve_column), and a C compiler
+       must assume a call may write the file-scope flag. Same value it would
+       have reloaded, so the walk is unchanged - one global load per voxel
+       less. */
+    const int section_skip = section_skip_enabled;
     int vcache_sec = -100;
     const uint8_t *vcache_blocks = NULL;
     int vcache_empty = 0, vcache_gmin = 0, vcache_gmax = -1;
@@ -2072,14 +2635,14 @@ static int cast_impl(const Game *game, float rx, float ry, float rz,
         /* Occupancy skip: a section flagged "all air" contains nothing a ray
            can hit, so treat the cell as air (the hit tests below then fall
            through untouched) and advance straight to the section exit. */
-        const int skipping = section_skip_enabled &&
+        const int skipping = section_skip &&
                              view.section_empty != NULL &&
                              view.section_empty[y >> 4] != 0;
 #ifdef MINENANO_TESTING
         /* What the occupancy test had to read, and what it found: every
            iteration pays the load when the table is resolved, and only the
            all-air ones can turn into a jump. */
-        if (section_skip_enabled && view.section_empty != NULL) {
+        if (section_skip && view.section_empty != NULL) {
             LOD_STAT_RAY(skip_pool);
             if (view.section_empty[y >> 4] != 0) LOD_STAT_RAY(skip_empty_pool);
         }
@@ -2090,8 +2653,13 @@ static int cast_impl(const Game *game, float rx, float ry, float rz,
            skip could still remove, water and solid are what the walk must
            inspect. Re-casts are excluded, like the step histogram. */
         if (lod_stats_enabled && !water_recast_active) {
-            if (id == BLOCK_AIR) ++lod_stats.lod0_cells_air;
-            else if (block_is_water(id)) ++lod_stats.lod0_cells_water;
+            if (id == BLOCK_AIR) {
+                ++lod_stats.lod0_cells_air;
+                /* Census hook (FASE column skip): the harness classifies the
+                   air cell. NULL unless a census asked for it. */
+                if (cell_census_fn)
+                    cell_census_fn(cell_census_ctx, x, y, z, rx, ry, rz);
+            } else if (block_is_water(id)) ++lod_stats.lod0_cells_water;
             else ++lod_stats.lod0_cells_solid;
         }
         if (water_recast_active) {
@@ -2234,6 +2802,50 @@ static int cast_impl(const Game *game, float rx, float ry, float rz,
                                 utx, uty) < 128)
                     solid = 0;
             }
+        }
+        /* Partial shapes (FASE shapes). A cell whose block does not fill it can
+           be missed by the ray, and a miss has to keep marching — the same
+           contract the cutout branch above already implements for sprites.
+           The torch never arrives here: it is a cutout and was settled above,
+           and it is non-solid, so it neither stops a ray nor blocks a body. */
+        if (solid && shape_hit_enabled && !shape_is_full(id)) {
+            ShapeBox boxes[SHAPE_MAX_BOXES];
+            const uint8_t smeta = (view.meta != NULL) ? view.meta[index] : 0u;
+            const int nboxes = shape_boxes(id, smeta, boxes, SHAPE_MAX_BOXES);
+            const float shape_exit = tx < ty ? (tx < tz ? tx : tz)
+                                             : (ty < tz ? ty : tz);
+            float best_t = -1.0f;
+            int best_axis = 0, best_step = 1;
+            for (int b = 0; b < nboxes; ++b) {
+                float t_in;
+                int ax, st;
+                if (ray_box_entry(px, py, pz, rx, ry, rz, (float)x, (float)y,
+                                  (float)z, &boxes[b], travelled, shape_exit,
+                                  &t_in, &ax, &st) &&
+                    (best_t < 0.0f || t_in < best_t)) {
+                    best_t = t_in;
+                    best_axis = ax;
+                    best_step = st;
+                }
+            }
+            if (best_t >= 0.0f) {
+                *block = id;
+                *face_axis = best_axis;
+                *face_step = best_step;
+                *distance = best_t;
+                *hit_bx = x;
+                *hit_by = y;
+                *hit_bz = z;
+                /* Carry the metadata out with the hit so the shading does not
+                   re-resolve the column for every pixel of the shape. */
+                last_shape_meta = smeta;
+                last_shape_cx = x;
+                last_shape_cy = y;
+                last_shape_cz = z;
+                LOD_STAT_STEPS(step + 1);
+                return 1;
+            }
+            solid = 0; /* missed the shape: keep marching */
         }
         if (solid) {
             *block = id;
@@ -3107,7 +3719,11 @@ static float light_scale(int level, float daylight) {
 }
 
 /* Shifts a sampled colour toward the biome tint without losing texture
-   detail: a fixed-weight blend, no division-heavy per-channel scaling. */
+   detail: a fixed-weight blend, no division-heavy per-channel scaling.
+
+   This is the path for a face that has no texels to preserve — the flat
+   material colour an untextured distant face is drawn in. Everything whose
+   atlas detail is neutral takes tint_neutral instead. */
 static Color apply_tint(Color base, uint32_t tint) {
     const int w = 96;   /* 0..255 blend weight toward the tint. */
     const int tr = (int)((tint >> 16) & 0xffu);
@@ -3118,6 +3734,21 @@ static Color apply_tint(Color base, uint32_t tint) {
     out.g = (uint8_t)(((int)base.g * (255 - w) + tg * w) / 255);
     out.b = (uint8_t)(((int)base.b * (255 - w) + tb * w) / 255);
     return out;
+}
+
+/* Which texels a biome tint is allowed to touch. Leaves wear it everywhere;
+grass wears it on its top face and on the overhang of its side faces, and
+nowhere else — a grass block's side was ordinary dirt with a grass overlay, and
+the soil under the fringe never took the biome's colour. The overhang's shape is
+the atlas's own (GRASS_FRINGE_TILE), not a second copy of it here. A face far
+enough away to be untextured has no texels to ask about, so it is tinted whole,
+which is what keeps the distant hills green instead of brown. */
+static int tint_covers(uint8_t id, int axis, int step, int tx, int ty,
+                       int textured) {
+    if (id != BLOCK_GRASS) return 1;
+    if (axis == 1) return step < 0;   /* the top face, and only the top */
+    if (!textured) return 1;
+    return atlas_alpha(GRASS_FRINGE_TILE, tx, ty) >= 128;
 }
 
 static uint32_t shade_hit(const Game *game, const VoxelSkyFrame *sky,
@@ -3154,7 +3785,7 @@ static uint32_t shade_hit(const Game *game, const VoxelSkyFrame *sky,
                                             face_axis, face_step, hit_bx,
                                             hit_by, hit_bz);
     if (face_level >= 0) light *= light_scale(face_level, sky->daylight);
-    float fog = distance * (1.0f / ray_fog_distance);
+    float fog = distance * ray_inv_fog;
     if (fog > MAX_FOG) fog = MAX_FOG;
     Color base;
     int tx = 0, ty = 0;
@@ -3189,12 +3820,23 @@ static uint32_t shade_hit(const Game *game, const VoxelSkyFrame *sky,
         base.r = (uint8_t)((would_be >> 16) & 0xffu);
         base.g = (uint8_t)((would_be >> 8) & 0xffu);
         base.b = (uint8_t)(would_be & 0xffu);
-        float haze = distance * (1.0f / ray_fog_distance);
+        float haze = distance * ray_inv_fog;
         if (haze > MAX_FOG) haze = MAX_FOG;
         return shade(base, 1.0f, haze, sky->fog_color);
     }
-    if (use_texture && distance < ray_lod_distance) {
-        face_uv(game, rx, ry, rz, face_axis, distance, &tx, &ty);
+    const int textured = use_texture && distance < ray_lod_distance;
+    if (textured) {
+        /* A partial shape's struck face belongs to one box, and the tile has
+           to be normalized to that box's own extent: a bottom slab's side
+           shows the whole tile compressed into half a block. A full cube is
+           the [0,1] box, so the else branch is the same rule. */
+        ShapeBox hit_box;
+        if (hit_shape_box(game, id, hit_bx, hit_by, hit_bz, face_axis, distance,
+                          rx, ry, rz, &hit_box))
+            face_uv_box(game, hit_bx, hit_by, hit_bz, face_axis, distance, rx,
+                        ry, rz, &hit_box, &tx, &ty);
+        else
+            face_uv(game, rx, ry, rz, face_axis, distance, &tx, &ty);
         const unsigned face_tile = tile_for_block(id, face_axis, face_step);
         base = atlas_sample(face_tile, tx, ty);
         /* Progressive mining cracks: one extra atlas lookup on the
@@ -3219,12 +3861,18 @@ static uint32_t shade_hit(const Game *game, const VoxelSkyFrame *sky,
         base = block_color(id);
     }
     const uint32_t tint = biome_tint(game, id, hit_bx, hit_bz, resident);
-    if (tint != 0u) base = apply_tint(base, tint);
+    if (tint != 0u && tint_covers(id, face_axis, face_step, tx, ty, textured)) {
+        /* Textured grass and foliage carry a neutral detail layer and get the
+           colormap multiply; an untextured face is a flat material colour with
+           nothing to preserve, and blending it is what keeps the distant hills
+           the green of their biome instead of the tint of it. */
+        base = textured && material_is_neutral(id) ? tint_neutral(base, tint)
+                                                   : apply_tint(base, tint);
+    }
     uint32_t color = shade(base, light, fog, sky->fog_color);
     /* Target block outline: darken the sampled border pixels. */
     if (game->target_x >= 0 && hit_bx == game->target_x &&
-        hit_by == game->target_y && hit_bz == game->target_z &&
-        use_texture && distance < ray_lod_distance &&
+        hit_by == game->target_y && hit_bz == game->target_z && textured &&
         (tx <= 0 || tx >= TILE_SIZE - 1 || ty <= 0 || ty >= TILE_SIZE - 1))
         color = lerp_rgb(color, OUTLINE, 141);
     return color;
@@ -3287,7 +3935,11 @@ static void draw_break_particles(uint32_t *target, int w, int h,
         const uint32_t salt = game->seed ^ (uint32_t)(i * 0x9e3779b1u);
         const int tx = (int)((salt >> 8) & 15u);
         const int ty = (int)((salt >> 12) & 15u);
-        Color sample = atlas_sample(tile, tx, ty);
+        /* A fragment of a tinted material wears the same colormap multiply the
+           face it came off wore, overhang and all: it has no biome of its own —
+           it is one or two pixels of debris — so it wears the default one,
+           exactly as the held cube and the icons do. */
+        const Color sample = tinted_texel(p->block_id, tile, tx, ty);
         /* Fade the fragment over the last third of its life. */
         const float life = p->age / (p->lifetime > 0.0f ? p->lifetime : 1.0f);
         int weight = 256;
@@ -3307,13 +3959,126 @@ static void draw_break_particles(uint32_t *target, int w, int h,
         }
     }
 }
+/* Draws the living crowd: up to MOB_POOL_LIMIT upright billboards, projected
+   through the same camera basis as the world, with one occlusion ray each —
+   the mob hides behind geometry exactly like a particle fragment does.
+   Cheap by construction: idle mobs never move and the loop touches each slot
+   once. Lives with the debris under the HUD overlays for the same reason: a
+   test that compares world pixels calls the layer off along with them. */
+static void draw_mobs(uint32_t *target, int w, int h, const Game *game) {
+    const float cos_p = cosf(game->pitch);
+    const float sin_p = sinf(game->pitch);
+    const float sin_y = sinf(game->yaw);
+    const float cos_y = cosf(game->yaw);
+    const float fw_x = sin_y * cos_p;
+    const float fw_y = sin_p;
+    const float fw_z = cos_y * cos_p;
+    const float rt_x = cos_y * 0.68f;
+    const float rt_z = -sin_y * 0.68f;
+    const float up_x = -sin_y * sin_p * 0.68f;
+    const float up_y = cos_p * 0.68f;
+    const float up_z = -cos_y * sin_p * 0.68f;
+    const float half_w = (float)w * 0.5f;
+    const float half_h = (float)h * 0.5f;
+
+    for (int i = 0; i < MOB_POOL_LIMIT; ++i) {
+        const Mob *const mob = &game->mobs.mobs[i];
+        if ((mob->flags & MOB_FLAG_ALIVE) == 0u) continue;
+        /* A two-block body: feet at mob->y, the chest as the anchor so the
+           sprite sits on the ground instead of floating above it. */
+        const float ax = mob->x + 0.5f;
+        const float ay = mob->y + 0.8f;
+        const float az = mob->z + 0.5f;
+        const float dx = ax - game->x;
+        const float dy = ay - game->y;
+        const float dz = az - game->z;
+        const float depth = dx * fw_x + dy * fw_y + dz * fw_z;
+        if (depth <= 0.05f || depth > ray_fog_distance) continue;
+        const float right = dx * rt_x + dz * rt_z;
+        const float up = dx * up_x + dy * up_y + dz * up_z;
+        const int sx = (int)(half_w + (right / depth) * half_w);
+        const int sy = (int)(half_h - (up / depth) * half_h);
+        if (sx < 0 || sx >= w || sy < 0 || sy >= h) continue;
+
+        const float inv_depth = 1.0f / depth;
+        uint8_t occluder;
+        int axis = 0, step = 0;
+        float distance = 0.0f;
+        int bx = 0, by = 0, bz = 0;
+        if (cast(game, dx * inv_depth, dy * inv_depth, dz * inv_depth, 1, NULL,
+                 &occluder, &axis, &step, &distance, &bx, &by, &bz) &&
+            distance < depth - 0.05f)
+            continue;
+
+        /* A 6x8 two-texel-tall silhouette: 3 blocks of body over 3 of legs,
+           cut narrow at the head. The palette is fixed per family, so the
+           passives and the hostiles read differently at a glance on 240x240:
+           pink pigs, dark cows, white sheep, white chickens, green zombies,
+           grey skeletons, green creepers, dark spiders. */
+        static const uint32_t mob_body[MOB_TYPE_COUNT] = {
+            0, 0xe89aa0u, 0x4a3828u, 0xdcd8c8u, 0xf0f0f0u,
+            0x3a7d3au, 0xb8b8b8u, 0x2e8b2eu, 0x2a1f1au
+        };
+        static const uint32_t mob_legs[MOB_TYPE_COUNT] = {
+            0, 0xc47a80u, 0x2e2018u, 0xb8b4a8u, 0xd8a020u,
+            0x2a5d2au, 0x888888u, 0x1e5b1eu, 0x141014u
+        };
+        static const uint32_t mob_eyes[MOB_TYPE_COUNT] = {
+            0, 0x101010u, 0x101010u, 0x101010u, 0xe06000u,
+            0xa02020u, 0x000000u, 0x000000u, 0xd02020u
+        };
+        const uint32_t body = mob_body[mob->type];
+        const uint32_t legs = mob_legs[mob->type];
+        if (!body) continue;
+        /* perspective-ish size: a body half a block wide at `depth` blocks. */
+        const int half =
+            (int)(0.30f / depth * half_w) < 1 ? 1
+                                              : (int)(0.30f / depth * half_w);
+        const int leg_rows = half > 1 ? half : 1;
+        const int head_rows = half > 1 ? 1 : 0;
+        const int rows = leg_rows + half + head_rows;
+        /* Hurt flash: one pale frame so a landed swing is unmistakable. */
+        const int hurt = mob->hurt_timer > 0.0f;
+        /* Facing ticks: the feet shuffle one row per half block walked. */
+        const int step_phase = ((int)(mob->anim * 4.0f) & 1) == 0 ? -1 : 1;
+        for (int row = 0; row < rows; ++row) {
+            const int py = sy + row - (leg_rows + half - 1);
+            if (py < 0 || py >= h) continue;
+            const int in_body = row >= leg_rows;
+            for (int col = -half; col <= half; ++col) {
+                const int narrow =
+                    in_body && half > 1 && (col == -half || col == half);
+                if (narrow && ((col + row) & 1)) continue;
+                const int px = sx + col;
+                if (px < 0 || px >= w) continue;
+                uint32_t color = in_body ? body : legs;
+                if (!in_body && half > 0 && row == 0)
+                    color = legs;   /* feet land in the leg color */
+                if (in_body && ((col == step_phase && row < leg_rows + 1) ||
+                                (col == -step_phase && row == leg_rows)))
+                    color = mob_eyes[mob->type]
+                                ? lerp_rgb(color, 0x000000u, 96)
+                                : color;
+                if (in_body && half > 1 && row == leg_rows + half - 1 &&
+                    (col == -1 || col == 0))
+                    color = mob_eyes[mob->type] ? mob_eyes[mob->type] : color;
+                if (hurt) color = lerp_rgb(color, 0xffffffu, 192);
+                target[(size_t)py * w + px] = color;
+            }
+        }
+    }
+}
+
 
 /* Draws the held block as a scaled tile with a lit top edge and a shaded
    right face. The shading is applied per texel, so the world behind the
-   transparent cutout texels is never touched. */
+   transparent cutout texels is never touched. Takes the block, not its tile:
+   a held grass block wears the same colormap multiply it wears in the world,
+   and its atlas top is neutral grey until it does. */
 static void draw_held_cube(uint32_t *target, int w, int h, int x, int y,
-                           int size, unsigned tile) {
+                           int size, uint8_t id) {
     if (size <= 0 || !atlas_loaded) return;
+    const unsigned tile = item_tile(id, 1);
     for (int py = 0; py < size; ++py) {
         const int dy = y + py;
         if (dy < 0 || dy >= h) continue;
@@ -3325,7 +4090,7 @@ static void draw_held_cube(uint32_t *target, int w, int h, int x, int y,
             if (dx < 0 || dx >= w) continue;
             const int sx = px * TILE_SIZE / size;
             if (atlas_alpha(tile, sx, sy) < 128) continue;
-            const Color sample = atlas_sample(tile, sx, sy);
+            const Color sample = tinted_texel(id, tile, sx, sy);
             int r = sample.r, g = sample.g, b = sample.b;
             if (lit) {
                 r = r * 118 / 100;
@@ -3360,7 +4125,7 @@ static void draw_held_item(uint32_t *target, int w, int h, const Game *game) {
     const int swing_y = (int)(game->held_swing * 9.0f);
     const int x = w - size - 2 + bob_x - swing_x;
     const int y = h - size - 24 + bob_y + swing_y;
-    draw_held_cube(target, w, h, x, y, size, tile_for_block(id, 1, 1));
+    draw_held_cube(target, w, h, x, y, size, id);
 }
 
 /* Shown while the requested window streams (game->world_ready == 0). The
@@ -3520,12 +4285,66 @@ void voxel_renderer_draw(Fbdev *fb, const Game *game) {
                 }
                 lod_source_map[(size_t)y * (size_t)w + (size_t)x] = code;
             }
+            if (lod_land_enabled) {
+                const size_t li = (size_t)y * (size_t)w + (size_t)x;
+                lod_land_block[li] = hit ? id : BLOCK_AIR;
+                lod_land_distance[li] = hit ? distance : -1.0f;
+                /* Cell units, 9 bits per horizontal axis and 6 for the
+                   vertical: the world is 432x64x432 cells. */
+                lod_land_cell[li] =
+                    hit ? (uint32_t)((hit_bx >> 1) & 0x1ff) |
+                              ((uint32_t)((hit_by >> 1) & 0x3f) << 9) |
+                              ((uint32_t)((hit_bz >> 1) & 0x1ff) << 15) |
+                              /* The face the ray entered on decides the
+                                 lighting, so it belongs in the datum: two
+                                 walks can stop in the same cell at the same
+                                 distance and still shade differently. */
+                              ((uint32_t)(face_axis & 0x3) << 24) |
+                              ((uint32_t)((face_step + 1) & 0x3) << 26)
+                        : 0u;
+            }
+#endif
+#ifdef MINENANO_TESTING
+            /* Temporary pixel probe: MINENANO_DEBUG_PIXEL=x,y prints every
+               input of the shading for that pixel, so an A/B that disagrees on
+               one pixel can be explained instead of guessed at. */
+            static int dbg_px = -2, dbg_py = -2;
+            if (dbg_px == -2) {
+                dbg_px = dbg_py = -1;
+                const char *spec = getenv("MINENANO_DEBUG_PIXEL");
+                if (spec) (void)sscanf(spec, "%d,%d", &dbg_px, &dbg_py);
+            }
+            const int dbg_here = (x == dbg_px && y == dbg_py);
+            if (dbg_here) {
+                WorldColumnView dbg_view;
+                const int dbg_resident =
+                    game->world &&
+                    world_resolve_column(game->world, hit_bx >> 4,
+                                         hit_bz >> 4, &dbg_view) ==
+                        WORLD_ACCESS_OK;
+                (void)fprintf(stderr,
+                              "  pixel(%d,%d): hit %d id %u dist %.4f cell "
+                              "(%d,%d,%d) face %d/%d resident %d textured %d "
+                              "daylight %.5f face_light %.5f fog %.3f\n",
+                              x, y, hit, (unsigned)id, (double)distance,
+                              hit_bx, hit_by, hit_bz, face_axis, face_step,
+                              dbg_resident,
+                              use_texture && distance < ray_lod_distance,
+                              (double)sky.daylight,
+                              (double)sky.face_light[face_axis][face_step + 1],
+                              (double)ray_fog_distance);
+            }
 #endif
             PROF_ENTER_SHADE();
             if (hit) {
                 color = shade_hit(game, &sky, use_texture, id, face_axis,
                                   face_step, distance, hit_bx, hit_by, hit_bz,
                                   rx, ry, rz);
+#ifdef MINENANO_TESTING
+                if (dbg_here)
+                    (void)fprintf(stderr, "  pixel(%d,%d): colour #%06x\n", x,
+                                  y, (unsigned)(color & 0xffffffu));
+#endif
                 /* Exactly one re-cast behind translucent water; pass_water
                    walks through any further water from the same camera origin
                    so deep pools still show the floor/sky, without recursing. */
@@ -3611,6 +4430,8 @@ void voxel_renderer_draw(Fbdev *fb, const Game *game) {
 
     /* Debris sits between the world and the HUD overlays. */
     if (hud_enabled) draw_break_particles(target, w, h, game);
+    /* The living crowd sits on top of the debris, under everything else. */
+    if (hud_enabled) draw_mobs(target, w, h, game);
 
     /* The first-person view model sits above the world and the debris but
        below the panels, so an open menu never shows a hand behind it. */
@@ -3974,6 +4795,13 @@ void voxel_renderer_calibrate_prepare(int stage, const Game *game, Fbdev *fb) {
    the profile can record it: a frame time without the ray budget, the fog, the
    distant distance and the skip setting is not interpretable, and on the device
    SHORT and FAR differ by more than a factor of two. */
+/* The fog law's reciprocal, published for the invariant test: ray_fog_distance
+   has exactly two writers and both must move it, or the pixels are shaded
+   under one fog while the distant walk's cap classifies against another. */
+float voxel_renderer_get_inv_fog_distance(void) {
+    return ray_inv_fog;
+}
+
 void voxel_renderer_calibrate_config(int *steps, float *fog,
                                      float *lod_distance, int *section_skip) {
     if (steps) *steps = ray_max_steps;

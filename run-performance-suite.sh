@@ -72,7 +72,8 @@ command -v zig >/dev/null || { echo "zig is required to build the suite" >&2; ex
 
 sources=(
   "$root/tests/automated_benchmark.c"
-  "$root/src/game/game.c"
+  "$root/src/game/shapes.c" \
+  "$root/src/game/game.c" "$root/src/game/mobs.c"
   "$root/src/game/save.c"
   "$root/src/game/world.c"
   "$root/src/game/region_store.c"

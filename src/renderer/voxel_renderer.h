@@ -1,6 +1,8 @@
 #ifndef MINENANO_VOXEL_RENDERER_H
 #define MINENANO_VOXEL_RENDERER_H
 
+#include <stdint.h>
+
 #include "fbdev.h"
 #include "game.h"
 
@@ -41,6 +43,23 @@ void voxel_renderer_set_lod1_post_fog_cap(int enabled);
    behaviour exactly: a ray that leaves the detailed window stops in haze,
    never in sky — otherwise the A/B would compare two different questions. */
 void voxel_renderer_set_lod_enabled(int enabled);
+/* LOD2 gap fallback (PROTOTYPE, DEFAULT OFF). Off (shipping) the frame is
+   bit-identical to the frozen LOD1 baseline: the flag is checked only on the
+   LOD1 haze path. On, LOD1 cache gaps get a second chance in LOD2 space.
+   The game never calls this; only harnesses and (later) a distance preset. */
+void voxel_renderer_set_lod2_enabled(int enabled);
+int voxel_renderer_lod2_enabled(void);
+/* Prototype counters (not part of LodStats, so the frozen LOD1 accounting is
+   untouched): rays that entered cast_lod2, cells walked, terrain hits
+   returned, and LOD2 cache gaps. */
+typedef struct {
+    uint64_t rays;
+    uint64_t cells;
+    uint64_t hits;
+    uint64_t unknowns;
+} Lod2Stats;
+void voxel_renderer_reset_lod2_stats(void);
+void voxel_renderer_get_lod2_stats(Lod2Stats *out);
 
 /* ------------------------------------------------------------------------- */
 /* Runtime self-calibration                                                  */
@@ -91,6 +110,10 @@ int voxel_renderer_calibrate(int stage, const Game *game, Fbdev *fb,
 /* The renderer configuration the frame stages are measuring under: ray budget,
    fog distance, distant distance, empty-section skip. Recorded in the profile,
    because a frame time without it cannot be compared to anything. */
+/* The fog law's reciprocal, for the invariant test: both writers of the fog
+   distance have to keep it in step (see voxel_renderer.c). */
+float voxel_renderer_get_inv_fog_distance(void);
+
 void voxel_renderer_calibrate_config(int *steps, float *fog,
                                      float *lod_distance, int *section_skip);
 const char *voxel_renderer_calibrate_name(int stage);
@@ -280,6 +303,13 @@ enum {
 void voxel_renderer_set_source_map(int enabled);
 /* Copies the last frame's map. `count` must be width*height. */
 void voxel_renderer_get_source_map(uint8_t *out, size_t count);
+
+/* Per-pixel landing of the cast (block, distance in blocks, cell packed as
+   9+6+9 bits), for the A/B that has to explain a single differing pixel.
+   Test builds only; the arrays are filled only while the switch is on. */
+void voxel_renderer_set_landing_map(int enabled);
+void voxel_renderer_get_landing_map(uint8_t *blocks, float *distances,
+                                    uint32_t *cells, size_t count);
 /* Suppresses the cosmetic overlays (debris, view model, HUD, panels) so a
    frame can be compared pixel by pixel against the colour it should have had.
    On by default: only a harness calls this, and only a test build has it. */
@@ -313,6 +343,22 @@ void voxel_renderer_set_vertical_skip(int enabled);
 /* Conditional section-entry vertical occupancy (FASE section-entry, prototype
    default OFF). Test-only setter; flag outside the guard (folds away). */
 void voxel_renderer_set_section_entry_vertical(int enabled);
+/* Partial-shape hit (FASE shapes). DEFAULT ON: a block that does not fill its
+   cell is hit on its own geometry, and a ray that misses the geometry keeps
+   marching. Off restores the pre-shape behaviour exactly (every solid block is
+   its whole cell), which is what makes the before/after image pair and the
+   interleaved cost A/B possible. Only a test build has the setter. */
+void voxel_renderer_set_shape_hit(int enabled);
+/* Air-cell census hook (FASE column skip, diagnostic). Called once for every
+   AIR cell the primary detailed walk visits, with the world coordinates and
+   the ray direction, so a harness can classify the air pool without the
+   renderer knowing anything about the question being asked. Fires only while
+   the LOD stats are enabled and outside the water re-cast, exactly like
+   `lod0_cells_air`. Never set in a shipping build; the call site is inside
+   the same testing guard as the counters. */
+typedef void (*VoxelCellCensusFn)(void *ctx, int x, int y, int z, float rx,
+                                  float ry, float rz);
+void voxel_renderer_set_cell_census(VoxelCellCensusFn fn, void *ctx);
 #endif
 
 void voxel_renderer_shutdown(void);

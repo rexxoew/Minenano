@@ -474,13 +474,124 @@ back; the counters keep the measurement reproducible either way.
 ### 10.6 Findings recorded on the way (not fixed here)
 
 - `lod_equivalence_report` (occupancy-skip A/B) fails **`NOT IDENTICAL` by
-  exactly 1 px on `high` and `far`** — pixel (150, 115), delta 11,
-  deterministic, skip-off `#7ab879` vs skip-on `#85c37e`, source path 2
-  (LOD1). A pre-existing occupancy-skip bug exposed by the new cameras,
-  present with the cap OFF; out of scope for this phase.
+exactly 1 px on `far`** — first difference at (134, 160), delta 3, skip-off
+  `#72946d` vs skip-on `#74976f`. **Diagnosed 2026-09-27, deliberately not
+  fixed**; the diagnosis follows, because the next person to touch the jump
+  should not have to repeat it.
+
+  *What it is not.* Not the step budget (`lod1_budget` is 0 in both variants,
+  with `LOD1_MAX_STEPS` 384 against a walk that ends around 62 cells). Not the
+  landing cell or the landing itself: the new per-pixel landing map
+  (`voxel_renderer_set_landing_map`, test builds only, printed by the report)
+  shows both variants stopping on **the same block, the same cell and the same
+  distance, through the same face**: id 1 at 122.7487 blocks, cell
+  (263,43,220) by LOD1-cell coordinates, face axis 1, step -1. Nor is it
+  `shade_hit`'s lighting inputs: the same probe prints daylight 1.00000 and
+  face_light 1.01985 on both sides.
+
+  *What it is.* The entry point inside the block, in the last bits. The stepped
+  walk reaches a plane as `tx += ddx` — a repeated, rounded addition — while the
+  jump reaches the same plane as `((sec_x + 16) - ox) / rx`, one rounded
+  division. Same cell, same face, marginally different fragment position, and
+  the fragment position is what selects the texel: a neighbouring texel of the
+  same tile, one shade apart, which is the 3/255.
+
+  *The fix that was tried and rejected.* Replaying the accumulation inside the
+  jump (`travelled = tx; tx += ddx;` per crossed plane, so the jump hands the
+  walk the numbers the stepped path would hold) is the obvious repair and it
+  was measured: **12,235 differing pixels, max delta 140** — worse by four
+  orders of magnitude, because the replayed planes and the landing cells then
+  describe different crossings (the landing cells come from the exit position,
+  the replay from the entry), and the walk resumes somewhere inconsistent.
+  Getting those two to agree needs the crossing *counts* derived from the same
+  predicate the stepped walk uses, inside the section, one axis at a time.
+  Project rule: an unverified rewrite is not worth a documented 1 px, so the
+  jump is unchanged. The numbers above are reproducible with
+  `lod_benchmark <atlas> 6 240 0.35 0 0 2 far build/lod-far`.
+
+  *Why it is bounded.* One pixel, delta 3, in the band the fog has almost
+  saturated; no detail-band pixel changed (0 in the same report), no band
+  disagreement, and the post-fog cap's own 12-scene identity still reads
+  0 pixels. It is a texel choice at the horizon, not a hole in the horizon.
 - Earlier failures of the identity test were test-harness bugs, not renderer
   bugs: scenes scanning `game_block` over a partially resident window picked
   cameras that drifted run to run, and two cameras ended up above
   `WORLD_HEIGHT` (`miss_init` on every ray). The oracle-based scenes in
   `tests/preview_scenes.c` are the fix and are now shared by
   `render_preview`, `lod_benchmark` and this test.
+
+---
+
+## 11. Loop-invariant loads in the distant walk (2026-09-27)
+
+The cap predicate is written as the expression `shade_hit` clamps on:
+`d_blocks * (1.0f / ray_fog_distance) >= MAX_FOG`, with `ray_fog_distance` a
+file-scope variable. The walk calls out of itself — `lod1_probe`,
+`lod1_chunk_view`, `minenano_floorf` — so a C compiler must assume any of them
+may write that variable and cannot hoist the division. The generated code
+reloads `ray_fog_distance` twice per cell and runs
+`divss ray_fog_distance(%rip)` **inside the loop**: one float division per
+distant cell, ~800,000 per frame on the `water` view, and on the target's VFP
+an unpipelined one.
+
+Fixed by lifting the invariants into locals at function entry
+(`post_fog_cap`, `section_skip`, `inv_fog = 1.0f / ray_fog_distance`,
+`fog_cap_blocks = MAX_FOG * ray_fog_distance`,
+`lod1_cell_f = (float)LOD1_CELL`). Each expression is the same operand
+arithmetic the loop used to recompute, so the values — and therefore the frame
+— are identical by construction.
+
+The same pattern sat in two more places, and both take the same fix:
+
+- `cast_impl` (the detailed walk) read `section_skip_enabled` once per voxel.
+  The loop re-resolves streaming columns inside itself, so the flag was
+  reloaded every iteration; it is now a local at function entry.
+- `shade_hit` (once per pixel) computed `distance * (1.0f / ray_fog_distance)`:
+  57,600 divisions per frame at 240². The reciprocal now lives beside the
+  distance that defines it (`ray_inv_fog`, written only by the two writers of
+  `ray_fog_distance`) and is published to the tests
+  (`voxel_renderer_get_inv_fog_distance`).
+
+`tests/test_renderer.c` guards the invariant that makes the cached reciprocal
+safe: the distance has exactly two writers (the test budget and the
+render-distance preset), and both are exercised — four budget fogs and every
+preset mode — asserting `inv * fog == 1`. A writer that moves one without the
+other would leave the pixels shaded under one fog while the cap classifies
+against another, which no A/B inside a single configuration can see. `fog == 0`
+is deliberately not asserted: it is the unset budget, the reciprocal is an
+infinity there, and that is exactly what the per-use division produced.
+
+### 11.1 Evidence
+
+Identity first, because a bit-exact rewrite has to prove it:
+
+| Check | Result |
+|---|---|
+| `tests/lod_post_fog_cap.c`, 12 scenes, cap off/on | **0 pixels differ** in all twelve |
+| `tests/test_renderer.c`, 7 views, LOD equivalence | **189,493 detail-band pixels, 0 changed**, 0 band disagreements |
+| `tests/test_renderer.c`, reciprocal vs its distance | 4 budget fogs + every preset, all in step |
+
+Then the work removed. Interleaved A/B inside one binary, 9 reps × 12 frames,
+median of the distant level's own cost:
+
+| Scene | LOD cost before | after | change |
+|---|---:|---:|---:|
+| flat | +4.345 ms | **+4.074 ms** | −6.2% |
+| relief | +5.619 ms | **+5.248 ms** | −6.6% |
+| water | +7.419 ms | **+7.265 ms** | −2.1% |
+
+Frames moved with them (19.21 → 18.94, 21.63 → 21.55, 29.13 → 28.96 ms).
+
+Two caveats, stated because they bound the claim:
+
+- The host's run-to-run dispersion on these medians reaches 10%, so only the
+  pair measured back to back in the same machine state is quoted. The durable
+  part of the claim is the disassembly: the division is provably out of both
+  loops (see the `inv_fog` DEBUG_VALUE outside the loop body, and
+  `divss ray_fog_distance(%rip)` gone from it).
+- **No ARM number is claimed.** On the target's VFP a float division is
+  relatively more expensive than on the host, so the effect there should be
+  larger, not smaller — but that is reasoning, not a measurement.
+
+Rollback = restore the use-site expressions; the frames they produce are the
+same, so nothing else depends on this change.

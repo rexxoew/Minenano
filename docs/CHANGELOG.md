@@ -1,5 +1,233 @@
 # Changelog
 
+## Iteration 40 — LOD1 frozen, LOD2 foundation (2026-09-27)
+
+LOD1 closed as `FROZEN BASELINE` (`docs/LOD1_FINAL_BASELINE.md`); LOD2 opened
+as `PROTOTYPE / NOT PROVEN / NOT ADOPTED` (`docs/LOD2_FOUNDATION_REPORT.md`).
+No `src/` change in this iteration — docs only, on purpose (two agents
+active; renderer lock held for `build.ps1`, then released).
+
+**Regression triage (dirty tree, renderer stable).** `build.ps1` exit 0.
+Green: `test_lod`, `test_lod_invalidation`, `test_lod_worldgen`,
+`test_lod_streaming`, `test_worldgen_integrity`, `test_renderer` (189,493
+detail-band px, 0 changed), `test_lod_transition` (467 extended, 0 shortened).
+Two failures triaged as **falha de concorrência, not nova regressão LOD1**:
+`lod_post_fog_cap` `flat` vacuous (481506→481506, 0 stops; all 12 scenes
+still identical) and `test_lod_complete` `water_on > 0` — the same binary on
+a clean HEAD worktree (`c1086fb`) passes (797 water hits). Renderer SHA256
+unchanged across the build. Full `tests/run.ps1` deferred to a quiet window;
+it may add rows, it may not unfreeze §2/§10 of the baseline.
+
+**Known debt frozen.** The 1 px occupancy-skip (Iteration 39: same cell/face/
+distance, texel neighbour, delta 3; replay fix 12,235 px worse) stays
+`KNOWN LOD1 DEBT`, not reopened.
+
+**LOD2 minimum specified, not built.** 4x4x4 cell (64 voxels / 8 LOD1 cells),
+material-only prototype, derivation A (LOD2 ← LOD1) provisionally, 64-block
+chunks 7x7 (~392 KiB, 448-block horizon), no cross-fade yet, determinism /
+streaming / benchmark plans in the report. Stop rules: LOD1 identity failure,
+need-LOD1-change, no traversal removed, or unexplained visual diff.
+
+## Iteration 39 — o 1 px do occupancy-skip: diagnóstico fechado (2026-09-27)
+
+A dívida registrada na Iteração 33 (§10.6) — o A/B do occupancy-skip do LOD1
+diferindo por 1 pixel em `high`/`far` — deixou de ser um "bug desconhecido" e
+virou um resultado explicado. Reproduzida em `far`: pixel (134,160), delta 3,
+skip off `#72946d` vs skip on `#74976f`.
+
+**O que não é.** Não é orçamento de passos (`lod1_budget` é 0 nos dois lados,
+contra 384 passos disponíveis e um walk que termina por volta de 62 células),
+não é a célula de aterrissagem e não é a iluminação. Para provar isso foi
+preciso uma ferramenta nova: um **mapa de aterrissagem por pixel** (bloco,
+distância, célula e face, sob `MINENANO_TESTING`, desligado por padrão e
+publicado em `voxel_renderer_get_landing_map`). Com ele o A/B imprime as duas
+aterrissagens e elas são **idênticas**: bloco 1, 122,7487 blocos, célula
+(263,43,220), face 1/-1 — com `daylight` e `face_light` também idênticos.
+
+**O que é.** O ponto de entrada dentro do bloco, nos últimos bits. O walk por
+passo chega a um plano acumulando (`tx += ddx`, uma soma arredondada por plano);
+o salto chega ao mesmo plano dividindo (`((sec_x + 16) - ox) / rx`). Mesma
+célula, mesma face, posição de fragmento marginalmente diferente — e é a posição
+do fragmento que escolhe o texel: um texel vizinho do mesmo tile, um tom
+vizinho, os 3/255.
+
+**O conserto tentado e medido, e por que não foi adotado.** Replicar a
+acumulação dentro do salto (uma soma por plano atravessado) é o reparo óbvio, e
+foi medido: **12.235 pixels diferentes, delta máximo 140** — quatro ordens de
+grandeza pior, porque os planos replicados e as células de aterrissagem passam a
+descrever travessias diferentes. Um walk que continua em números inconsistentes
+é pior que um pixel documentado; o salto ficou como estava. O que falta para o
+conserto ser real está escrito no doc: derivar as *contagens* de travessia do
+mesmo predicado que o walk por passo usa, eixo a eixo, dentro da seção.
+
+**Escopo do que não muda.** 0 pixels de faixa detalhada, 0 discordâncias de
+faixa, e as 12 cenas do cap pós-fog continuam **0 pixels** — o diagnóstico não é
+uma regressão, é um limite conhecido e agora medido do nível distante.
+
+## Iteration 38 — o LOD far para de recalcular invariantes por célula (2026-09-27)
+
+Alvo: o custo restante do nível distante. O documento do LOD1 já dizia onde ele
+está — proporcional ao número de células, no mesmo custo por passo do walk
+próximo — então a pergunta passou a ser onde esse custo por célula é gasto.
+A resposta estava no assembly: **uma divisão de ponto flutuante por célula
+distante**.
+
+**Por que ela estava lá.** O predicado do cap é a expressão que o `shade_hit`
+clampa, `d_blocks * (1.0f / ray_fog_distance) >= MAX_FOG`, e
+`ray_fog_distance` é uma variável de arquivo. O walk chama funções dentro do
+laço (`lod1_probe`, `lod1_chunk_view`, `minenano_floorf`), então o compilador
+não pode assumir que ela não mudou: `divss ray_fog_distance(%rip)` fica dentro
+do laço — cerca de 800.000 divisões por frame na vista `water`, e no VFP do
+alvo uma divisão sem pipeline.
+
+**O que mudou.** As invariantes sobem para locais na entrada do walk
+(`inv_fog`, `fog_cap_blocks`, `lod1_cell_f`, `post_fog_cap`, `section_skip`).
+Cada expressão é a mesma aritmética de operandos que o laço recalculava, então
+os valores — e o frame — são idênticos por construção. O mesmo padrão apareceu
+em outros dois lugares e recebeu o mesmo tratamento: o walk detalhado relia
+`section_skip_enabled` a cada voxel (`cast_impl`), e o `shade_hit`, uma vez por
+pixel, calculava `distance * (1.0f / ray_fog_distance)` — 57.600 divisões por
+frame em 240². O recíproco agora mora ao lado da distância que o define
+(`ray_inv_fog`), escrito só pelos dois escritores de `ray_fog_distance`, e é
+publicado para o teste (`voxel_renderer_get_inv_fog_distance`).
+
+**Identidade antes de número.** `tests/lod_post_fog_cap.c`: **0 pixels
+diferentes nas 12 cenas**; `tests/test_renderer.c`: **189.493 pixels de faixa
+detalhada, 0 alterados**, 0 discordâncias de faixa. E uma guarda nova no
+`test_renderer.c` para o invariante que torna o recíproco seguro: a distância
+tem exatamente dois escritores — orçamento de teste e preset de distância — e
+os dois são exercitados (quatro fogs + todos os presets) exigindo
+`inv * fog == 1`. Um escritor que mova um sem o outro deixaria os pixels
+sombreados sob uma fog enquanto o cap classifica contra outra, falha que
+nenhum A/B dentro de uma configuração enxerga.
+
+**O que foi removido** (A/B intercalado no mesmo binário, 9 repetições × 12
+frames, mediana do custo próprio do nível distante): `flat` **+4,345 →
++4,074 ms** (−6,2%), `relief` **+5,619 → +5,248 ms** (−6,6%), `water`
+**+7,419 → +7,265 ms** (−2,1%). Detalhes, caveats e a leitura de disassembly
+que é a parte durável da prova estão em `docs/LOD1_PERFORMANCE.md` §11. Nenhum
+número de RG Nano é alegado.
+
+## Iteration 37 — materiais da época: grama, grama alta, cana e cogumelos (2026-09-27)
+
+O alvo era visual e veio das próprias texturas da era: a **grama** lia azulada
+("mint"), a **grama alta** era indistinguível da **cana**, a cana mostrava
+**pixels voando** ao lado do talo e os **cogumelos** tinham a calota ao
+contrário — larga em cima, afinando para o chão.
+
+**A grama virou colormap, não tinta.** No Beta 1.7.3 o `grass_top` é uma
+camada de detalhe em escala de cinza e o colormap multiplica por cima; aqui o
+tile agora é neutro e `tint_neutral` multiplica o tint do bioma, então a
+mottle continua visível em vez de ser lavada por um blend. O topo da grama leva
+o tint inteiro e o **lado** leva só onde o overhang existe: o tile 126 é uma
+máscara de alpha com o desenho da franja, e `tint_covers(id, axis, step, tx,
+ty, textured)` decide texel a texel. Resultado direto: a terra sob a franja
+continua marrom, e o item na mão e o ícone da hotbar mostram o **lado** da
+grama (antes amostravam o tile de baixo, a terra) com o tint só na franja.
+
+**Grama alta em leque.** Sete folhas, cada uma uma linha **conectada** que
+sobe da borda inferior do tile e se inclina para fora (`variation` decide
+base, altura da ponta e inclinação); não há coluna central nem pixels soltos.
+Medido: **0 pixels flutuantes** na componente conexa que toca o chão, contra
+o caule reto que antes era o mesmo desenho da cana.
+
+**Cana com talos sólidos.** Um talo principal largo e dois brotos
+deslocados, cada um correndo até a base do tile — um bloco sozinho nunca
+mostra pedaços pairando — com os anéis de nó a cada 4 linhas no RGB.
+Outra vez: **0 pixels flutuantes**.
+
+**Cogumelo de chapéu para cima.** A calota agora **alarga para baixo**
+(domo de verdade, com saia mais escura onde encontra o talo) e o talo desce
+até a borda inferior, então o corpo se assenta no chão em vez de flutuar.
+
+**A cana só nasce na praia.** `plant_for_column` ganhou a regra da época: o
+bloco de superfície tem de ser **areia** e alguma coluna vizinha tem de estar
+abaixo do nível do mar. Antes bastava estar na faixa logo acima da água em
+qualquer solo, e a cana aparecia em barranco de terra no meio do continente.
+`test_worldgen` continua contando cana no mundo de teste (49 colunas) com as
+demais verificações passando.
+
+**Os probes de playtest olham como um jogador.** Duas falhas dependentes de
+seed: o cenário `build` pressava TR sem mirar nada (num spawn plano não havia
+bloco ao alcance e a suite lia isso como defeito) e o `craft` varria o pitch
+só para baixo, marchando por cima do ângulo que funcionava. Agora os dois
+mirem — o `build` segura o olhar para baixo até o raio achar algo, e o `craft`
+varre para baixo e de volta para cima, pulando o próprio bloco sob a mira
+(o `TOO CLOSE` legítimo). Ambos rodam com **0 defeitos** em execução isolada.
+
+## Iteration 36 — mobs: o mundo ganha vida (2026-09-27)
+
+O trabalho pendente era o **B5**: o módulo de mobs estava escrito, testado e
+**desligado**. `mobs_enabled` valia 0 em todo lugar, `mobs.c` não estava em
+nenhuma linha de build — então **todo binário que linka `game.c` deixou de
+linkar** — e `tests/test_mobs.c` não era chamado por ninguém. Esta passagem
+termina o que faltava, liga a frente no jogo real e prova o caminho do jogador.
+
+**B5 — simulação determinística de mobs (`src/game/mobs.[ch]`).** Um pool fixo
+de 24 corpos, sem alocação, sem `rand()` e sem `time()`: o mesmo seed e a mesma
+sequência de updates produzem bytes idênticos. O módulo não conhece o mundo —
+recebe callbacks (`solid_at`, `free_at`, `light_at`, `ground_y`, `damage_player`,
+`on_death`) — então ele linka sozinho no `test_mobs.c`. Quatro passivos (porco,
+vaca, ovelha, galinha) e quatro hostis (zumbi, esqueleto, creeper, aranha); os
+passivos vagueiam e pastam, os hostis perseguem e batem a cada 1 s de contato.
+O spawn é um anel de 10–17 blocos ao redor do jogador, uma checagem a cada 20 s
+com três tentativas, e a luz decide a família: passivo com luz ≥ 8, hostil no
+escuro ou à noite (`is_night` afrouxa a regra da luz, como na época). Despawna
+em 300 s ou quando o mundo deixa de sustentar o corpo.
+
+**O golpe contra a escavação.** O botão de minerar ganhou uma pergunta antes: *tem
+corpo vivo ao alcance?* O alcance é do módulo (`mobs_nearest_within`) e a linha
+de visão é desta camada (`game_line_of_sight`, uma marcha de 0,25 bloco);
+consulta e efeito ficaram separados (`mobs_damage_slot`) justamente para que o
+jogo decida antes de acertar. A consequência que importa: **um mob atrás de uma
+parede não toma o golpe nem rouba a pressão do bloco**, e a mão vazia continua
+valendo 1 de dano, com a espada escalando 2/3/3/4 pelo tier
+(madeira/pedra/ferro/diamante). `game_ray_target` e a visão agora compartilham
+`ray_stops_at`, uma lista só do que termina o raio de mira.
+
+**Desenho.** `draw_mobs` no renderer: billboard de dois blocos projetado na
+mesma base da câmera, paleta fixa por família (porco rosa, vaca escura, ovelha
+branca, galinha branca, zumbi verde, esqueleto cinza, creeper verde-escuro,
+aranha preta), flash de dano de um frame e **uma** oclusão por corpo (o mesmo
+raio DDA dos fragmentos de partícula). Medido no playtest: um corpo em pé a 1,5
+bloco ocupa **2.184 pixels** de um quadro 240×240.
+
+**Ligado no programa, quieto nos testes.** `src/main.c` faz a única coisa que
+faltava: `game.mobs_enabled = 1`, na sessão de embarque. O campo continua 0 em
+toda a suíte de host que linka `game.c`, porque entidades que entram na mira
+mudariam resultados antigos (mineração, drops, saves) — o motivo está escrito no
+campo, e o playtest tem um cenário próprio para ligá-lo.
+
+**Nada disso vai para o save.** O pool não é serializado: o formato MNR2 não
+mudou um byte, e um mundo recarregado nasce sem mobs — vivos dispersam no
+carregamento, como decidido (e como o item de drop também faz).
+
+**Playtest: cenário `mobs` (sexto).** Prova o que só o caminho do jogador pode
+provar: vida ambiente (um mob apareceu depois de 40 s de jogo, com o timer de
+20 s), o corpo chegando à tela (o mesmo quadro desenhado com e sem o pool,
+comparado pixel a pixel), **oito pressões de `R`** matando uma ovelha sem editar
+bloco nenhum, a lã dropando e sendo apanhada ao andar, e um zumbi a 2,8 blocos
+tirando 1 de vida depois de 85 frames. Zero defeitos.
+
+**Um defeito de harness que estava escondido.** `find_solid_ground` (a sonda que
+escolhe uma coluna seca pelo oráculo) testava `if (!worldgen_block_at(...))` —
+mas `WORLDGEN_OK` é 0, então **todo sucesso era lido como recusa** e a busca
+nunca encontrava nada. As sondas de queda e de mesa caíam caladas no ramo "sem
+terreno seco": a queda de 20 blocos não era exercitada e a mesa era colocada
+onde o jogador estava. Agora o teste é `!= WORLDGEN_OK`, a queda é medida de
+verdade (17 de dano), e a mesa é colocada numa coluna seca com os pés em
+`gy + 1` — com os pés dentro do bloco, a mira cai na própria célula e o jogo
+recusa com `TOO CLOSE`, que foi como o defeito apareceu.
+
+**Build.** `mobs.c` entrou em **todas** as linhas que linkam `game.c`:
+`tests/run.ps1` (11 compilações), `tests/run.sh` (11), os scripts de preview e
+benchmark (`render-preview`, `render-demo`, `profile-stages`,
+`benchmark-renderer`, `lod-benchmark`, `lod0-audit`, `post-fog-quantify`) e a
+suíte de performance (`run-performance-suite.sh/.ps1`). `tests/test_mobs.c`
+virou um passo da suíte host, ao lado de `test_shapes.c`; e `shapes.c` — que
+estava no HEAD sem estar em `build.ps1`/`scripts/build.sh` — passou a ser
+compilado no binário ARM.
+
 ## Iteration 35 — ferramentas completas, receitas e o hitch do fsync (2026-09-26)
 
 Pedido do jogador desta rodada: **A1** (hitch de edição), **A2** (orçamento de

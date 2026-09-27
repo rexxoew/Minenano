@@ -15,7 +15,9 @@ $exe = Join-Path $testDir 'benchmark_renderer.exe'
     -I (Join-Path $root 'include') -I (Join-Path $root 'src\game') `
     -I (Join-Path $root 'src\renderer') `
     (Join-Path $root 'tests\benchmark_renderer.c') `
+    (Join-Path $root 'src\game\shapes.c') `
     (Join-Path $root 'src\game\game.c') `
+    (Join-Path $root 'src\game\mobs.c') `
     (Join-Path $root 'src\game\save.c') `
     (Join-Path $root 'src\game\world.c') `
     (Join-Path $root 'src\game\region_store.c') `

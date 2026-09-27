@@ -107,12 +107,35 @@ static int shape_fill_boxes(uint8_t block_id, uint8_t meta, ShapeBox *scratch) {
         return 1;
 
     case SHAPE_KIND_STAIRS:
-        /* Exactly two boxes: a full lower slab under a half upper slab.
-           Collision is orientation independent, so every facing (metadata
-           bits 0..3) returns this same pair; the renderer is free to read the
-           facing bits to choose the staircase's visual orientation. */
+        /* Two boxes: a full lower slab, and a half-height quarter step that
+           occupies ONE half of the footprint. Which half is the metadata's
+           facing (bits 0..1), read counter-clockwise seen from above:
+             0 = -Z, 1 = +X, 2 = +Z, 3 = -X.
+           Collision, the gameplay crosshair and the renderer all read these
+           same boxes, so honouring the bits here is what makes a turned
+           staircase correct in all three at once.
+           NOTE: nothing writes these bits yet — placement stores metadata 0 and
+           worldgen places no stairs — so every staircase in the world today is
+           facing 0. This is the model being right, not a visible fix. */
         scratch[0] = (ShapeBox){0.0f, 0.0f, 0.0f, 1.0f, SHAPE_HALF, 1.0f};
-        scratch[1] = (ShapeBox){0.0f, SHAPE_HALF, 0.0f, 1.0f, 1.0f, SHAPE_HALF};
+        switch (meta & SHAPE_META_STAIRS_FACING) {
+        case 1:   /* step on the +X half */
+            scratch[1] = (ShapeBox){SHAPE_HALF, SHAPE_HALF, 0.0f,
+                                    1.0f, 1.0f, 1.0f};
+            break;
+        case 2:   /* step on the +Z half */
+            scratch[1] = (ShapeBox){0.0f, SHAPE_HALF, SHAPE_HALF,
+                                    1.0f, 1.0f, 1.0f};
+            break;
+        case 3:   /* step on the -X half */
+            scratch[1] = (ShapeBox){0.0f, SHAPE_HALF, 0.0f,
+                                    SHAPE_HALF, 1.0f, 1.0f};
+            break;
+        default:  /* 0: step on the -Z half */
+            scratch[1] = (ShapeBox){0.0f, SHAPE_HALF, 0.0f,
+                                    1.0f, 1.0f, SHAPE_HALF};
+            break;
+        }
         return 2;
 
     case SHAPE_KIND_FENCE:
@@ -126,20 +149,31 @@ static int shape_fill_boxes(uint8_t block_id, uint8_t meta, ShapeBox *scratch) {
                                 SHAPE_POST_MAX, SHAPE_RAIL_Y1, 1.0f};
         return 3;
 
-    case SHAPE_KIND_DOOR:
-        /* Thin panel on the closed side by default; metadata bit 0x1 opens it,
-           which moves the panel to the perpendicular side. Metadata bit 0x2
-           marks the upper half cell: both halves share the same box, and
-           targeting is expected to use the lower half (the bit is documented
-           here rather than encoded in the geometry). */
-        if (meta & SHAPE_META_DOOR_OPEN) {
-            scratch[0] = (ShapeBox){0.0f, 0.0f, 0.0f,
-                                    SHAPE_THICK_16, 1.0f, 1.0f};
+    case SHAPE_KIND_DOOR: {
+        /* Thin panel against one edge of the cell. The facing (bits 2..3)
+           selects the edge the CLOSED panel sits on, counter-clockwise seen
+           from above: 0 = -Z, 1 = +X, 2 = +Z, 3 = -X. Open (bit 0) swings the
+           panel onto the perpendicular edge on the same side, which is what
+           leaves a doorway a body can walk through.
+           Metadata 0 is the pre-facing behaviour: the closed panel on -Z. */
+        const int facing = (int)((meta & SHAPE_META_DOOR_FACING) >> 2);
+        const int panel_along_x =
+            (meta & SHAPE_META_DOOR_OPEN) ? (facing == 0 || facing == 2)
+                                          : (facing == 1 || facing == 3);
+        const int far_edge = (facing == 1 || facing == 2);
+        if (panel_along_x) {
+            scratch[0] = far_edge
+                ? (ShapeBox){1.0f - SHAPE_THICK_16, 0.0f, 0.0f,
+                             1.0f, 1.0f, 1.0f}
+                : (ShapeBox){0.0f, 0.0f, 0.0f, SHAPE_THICK_16, 1.0f, 1.0f};
         } else {
-            scratch[0] = (ShapeBox){0.0f, 0.0f, 0.0f,
-                                    1.0f, 1.0f, SHAPE_THICK_16};
+            scratch[0] = far_edge
+                ? (ShapeBox){0.0f, 0.0f, 1.0f - SHAPE_THICK_16,
+                             1.0f, 1.0f, 1.0f}
+                : (ShapeBox){0.0f, 0.0f, 0.0f, 1.0f, 1.0f, SHAPE_THICK_16};
         }
         return 1;
+    }
 
     case SHAPE_KIND_BED:
         scratch[0] = (ShapeBox){0.0f, 0.0f, 0.0f, 1.0f, SHAPE_BED_Y1, 1.0f};
@@ -173,5 +207,46 @@ int shape_boxes(uint8_t block_id, uint8_t meta, ShapeBox *out, int capacity) {
     if (capacity > count) capacity = count;
     for (int i = 0; i < capacity; ++i) out[i] = scratch[i];
     return capacity;
+}
+
+float shape_box_entry(const ShapeBox *box, float ox, float oy, float oz,
+                      float px, float py, float pz, float dx, float dy,
+                      float dz, float t_from, float t_to) {
+    const float lo[3] = {ox + box->x0, oy + box->y0, oz + box->z0};
+    const float hi[3] = {ox + box->x1, oy + box->y1, oz + box->z1};
+    const float o[3] = {px, py, pz};
+    const float d[3] = {dx, dy, dz};
+    float tmin = -1.0e30f, tmax = 1.0e30f;
+    for (int axis = 0; axis < 3; ++axis) {
+        if (d[axis] == 0.0f) {
+            /* Parallel to this slab: inside it for the whole ray, or never. */
+            if (o[axis] < lo[axis] || o[axis] > hi[axis]) return -1.0f;
+            continue;
+        }
+        float near_t = (lo[axis] - o[axis]) / d[axis];
+        float far_t = (hi[axis] - o[axis]) / d[axis];
+        if (near_t > far_t) {
+            const float swap = near_t;
+            near_t = far_t;
+            far_t = swap;
+        }
+        if (near_t > tmin) tmin = near_t;
+        if (far_t < tmax) tmax = far_t;
+        if (tmin > tmax) return -1.0f;
+    }
+    if (tmin < t_from || tmin > t_to) return -1.0f;
+    return tmin;
+}
+
+int shape_ray_hits(uint8_t block_id, uint8_t meta, float ox, float oy, float oz,
+                   float px, float py, float pz, float dx, float dy, float dz,
+                   float t_from, float t_to) {
+    ShapeBox boxes[SHAPE_MAX_BOXES];
+    const int count = shape_boxes(block_id, meta, boxes, SHAPE_MAX_BOXES);
+    for (int i = 0; i < count; ++i)
+        if (shape_box_entry(&boxes[i], ox, oy, oz, px, py, pz, dx, dy, dz,
+                            t_from, t_to) >= 0.0f)
+            return 1;
+    return 0;
 }
 

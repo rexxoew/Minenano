@@ -922,6 +922,65 @@ int main(void) {
         game_free(&game);
     }
 
+    /* --- A swing against a dig: the crosshair and the wall decide -------- */
+    {
+        Game game;
+        new_game(&game, TEST_SEED);
+        flat_arena(&game);
+        /* `mobs_enabled` stays 0: this block writes the pool directly, so the
+           body under test cannot wander off or be joined by a spawned one. */
+        game.yaw = 0.0f;    /* facing +Z, level: the floor is under the ray */
+        game.pitch = 0.0f;
+        /* What a stolen press would chew through, three blocks ahead. */
+        CHECK(game_set_block(&game, 8, 6, 12, BLOCK_STONE) == WORLD_ACCESS_OK);
+        int hx = 0, hy = 0, hz = 0, lx = 0, ly = 0, lz = 0;
+        CHECK(game_ray_target(&game, &hx, &hy, &hz, &lx, &ly, &lz));
+        CHECK(hx == 8 && hy == 6 && hz == 12);   /* a mob is not geometry */
+
+        /* A body one block ahead: the press lands on it, and the block it
+           stands in front of is untouched no matter how long the button is
+           held. Bare hands: one whole point per swing. */
+        memset(&game.mobs, 0, sizeof(game.mobs));
+        Mob *mob = &game.mobs.mobs[0];
+        mob->x = 8.5f;
+        mob->y = 5.0f;
+        mob->z = 10.5f;
+        mob->type = MOB_ZOMBIE;
+        mob->health = 20.0f;
+        mob->flags = MOB_FLAG_ALIVE | MOB_FLAG_GROUNDED | MOB_FLAG_HOSTILE;
+        game.break_cooldown = 0.0f;
+        for (int step = 0; step < 5; ++step)
+            game_update(&game, INPUT_BREAK, step == 0 ? INPUT_BREAK : 0, 0.05f);
+        CHECK(mob->health == 15.0f);
+        CHECK(mob->hurt_timer > 0.0f);
+        CHECK(game.mining_progress == 0.0f);
+        CHECK(game_block(&game, 8, 6, 12) == BLOCK_STONE);
+        /* Held to the kill, then released: the body is gone from the pool and
+           the next press is a dig again. */
+        for (int step = 0; step < 60 && mob->health > 0.0f; ++step)
+            game_update(&game, INPUT_BREAK, 0, 0.05f);
+        CHECK(mobs_alive_count(&game.mobs, MOB_ZOMBIE) == 0);
+        CHECK(game_block(&game, 8, 6, 12) == BLOCK_STONE);
+        for (int step = 0; step < 4; ++step)
+            game_update(&game, INPUT_BREAK, 0, 0.05f);
+        CHECK(game.mining_progress > 0.0f);   /* the press digs again */
+
+        /* The same body behind one block of dirt: the wall is what the press
+           is spent on, and the block proves it by leaving the world. */
+        mob->z = 11.5f;
+        mob->type = MOB_PIG;
+        mob->health = 10.0f;
+        mob->hurt_timer = 0.0f;
+        mob->flags = MOB_FLAG_ALIVE | MOB_FLAG_GROUNDED;
+        CHECK(game_set_block(&game, 8, 6, 10, BLOCK_DIRT) == WORLD_ACCESS_OK);
+        CHECK(game_ray_target(&game, &hx, &hy, &hz, &lx, &ly, &lz));
+        CHECK(hx == 8 && hy == 6 && hz == 10);
+        mine_block(&game, 8, 6, 10);
+        CHECK(game_block(&game, 8, 6, 10) == BLOCK_AIR);
+        CHECK(mob->health == 10.0f);   /* untouched behind its wall */
+        game_free(&game);
+    }
+
     (void)puts("all game logic, world and collision checks passed successfully!");
     return 0;
 }

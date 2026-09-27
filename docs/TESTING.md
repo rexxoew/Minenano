@@ -96,6 +96,11 @@ and an explicit seed so collisions can be asserted exactly, and covers:
    every terrain scene while leaving `lod1_fog_steps_down` at 0, and in the
    sky/climbing scenes it must stop nothing, move no cell, and actually reach
    the fog with climbing rays (an exempt pool of zero would prove nothing).
+29. **A swing against a dig** — a living body within reach and in open air takes
+   the press (its health drops, the block it stands in front of is untouched,
+   and holding the button to the kill returns the press to digging), while the
+   same body behind one block of dirt is never touched and the dirt is what
+   leaves the world.
 
 ## Dedicated suites
 
@@ -133,8 +138,8 @@ and an explicit seed so collisions can be asserted exactly, and covers:
   either order and once decided stay decided until L is released; two taps are
   two placements; 40 spam taps are 40 placements; and a `SELECT`+`L` system
   chord suppresses the tap entirely.
-- `tests/playtest_session.c` — the scripted player: five scenarios (cold start,
-  relaunch, survival, creative build, crafting table) driven only by button
+- `tests/playtest_session.c` — the scripted player: six scenarios (cold start,
+  relaunch, survival, creative build, crafting table, mobs) driven only by button
   events through the real input layer, with a PPM capture at every checkpoint
   and a defect count as its exit code. It is the only check that fails when the
   *player's* path breaks rather than a function's contract. See
@@ -218,6 +223,15 @@ cannot run (no world, no atlas, no distant cache) must be reported as
 multiples of their fixed chunk size, and `nano_profile.txt` must carry every
 measured key. The renderer does not link `calib.c` — the panel reads the struct
 only — so the renderer suites stay free of it.
+
+`tests/test_mobs.c` covers the mob simulation (it links nothing but `mobs.c`):
+one seed and one update sequence produce byte-identical pools across 240 frames,
+heavy spawning never overflows the 24-slot pool, every spawn lands in a free
+cell supported by the ground, a zombie reaching the player deals contact damage,
+four-point swings kill a 20-health zombie exactly once (and the carcass is no
+longer a reach answer either), passives never touch the player, the light rules
+give day-only passives, dark-only hostiles and both after dark, and every entry
+point survives a NULL pool, a NULL context and dt = 0.
 
 `tests/test_shapes.c` covers the block-shape geometry (it runs first, right
 after the atlas check, and links nothing but `shapes.c`): every shape's boxes

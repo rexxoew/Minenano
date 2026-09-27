@@ -22,7 +22,9 @@ $exe = Join-Path $testDir 'lod0_audit.exe'
     -I (Join-Path $root 'src\renderer') `
     (Join-Path $root 'tests\lod0_audit.c') `
     (Join-Path $root 'tests\preview_scenes.c') `
+    (Join-Path $root 'src\game\shapes.c') `
     (Join-Path $root 'src\game\game.c') `
+    (Join-Path $root 'src\game\mobs.c') `
     (Join-Path $root 'src\game\save.c') `
     (Join-Path $root 'src\game\world.c') `
     (Join-Path $root 'src\game\region_store.c') `

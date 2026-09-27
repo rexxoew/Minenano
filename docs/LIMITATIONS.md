@@ -83,20 +83,42 @@
   textures, metadata/states, geometry, collision rules, mining drops and
   interactions are still generic or absent. A full inventory keeps a block in
   place when its drop cannot be collected.
-* Water is non-solid but fully opaque when rendered, and there is no bucket, so it
-  cannot be placed. Static water does not flow.
+* Water is non-solid and **translucent**, not opaque: a pixel that lands on water
+  is blended once with a single re-cast of the same ray behind it (`lerp_rgb` at
+  `WATER_BLEND` = 96 of 256, `src/renderer/voxel_renderer.c`), and the re-cast
+  **resumes from the water surface** instead of walking from the camera again.
+  What is still missing is refraction, reflection and any *sorted* translucency
+  (ice included). There is no bucket, so water cannot be placed, and static water
+  does not flow.
 * Leaves, glass, plants and rails use binary cutout (clear texels continue the
-  ray); there is still no sorted translucency for water or ice.
+  ray).
 * **Slabs, stairs, fences, doors, beds, snow layers, cake and torches render and
   collide as full cubes.** `src/game/shapes.[ch]` already describes their real
   cell-local collision boxes and `tests/test_shapes.c` passes, but nothing reads
   it yet: wiring it in needs a ray-vs-box intersection inside the DDA loop plus
   a matching collision sweep, which is a renderer phase of its own. Until then
   the shape data is a validated, unused description.
-* There are no entities beyond fixed-pool item drops, audio or multiplayer.
-  The absence of sound is felt most on break and place: on a 240x240 screen the
-  only feedback for those two actions is the pixels, and the refusal toasts
-  added in iteration 34 exist precisely because "nothing happened" is invisible.
+* **Mobs are a fixed pool of 24, and only one of them can drop anything.** The
+  simulation, the spawn rules, the melee and the damage are in (`mobs.c`, turned
+  on by `game.mobs_enabled` in `src/main.c`), but a kill can only leave what the
+  item system can express: wool, from a sheep. There are no feather, leather,
+  beef or gunpowder ids yet, so every other family is a clean kill with no drop;
+  widening the material table is the named next step and needs a tail in the
+  save format for the new ids. Mobs never break, build or explode, skeletons do
+  not shoot, and a hostile reaches the player through a 1.2-block contact radius
+  instead of a ranged attack. A swing needs the reach test **and** a clear line
+  of sight, so a body behind a wall neither takes the hit nor interrupts mining;
+  that also means a mob standing in tall grass is reachable (the sight march
+  ignores what a body can walk through), while one behind glass is not.
+* **Nothing about a mob is saved.** The pool is deliberately not serialized: a
+  reloaded world starts empty and repopulates on the 20-second spawn timer. Two
+  sessions in a row therefore have the same terrain and different company — and
+  nothing in the world depends on a mob being where it was.
+* There is **no audio and no multiplayer**, and the only other entities are the
+  fixed-pool item drops. The absence of sound is felt most on break and place:
+  on a 240x240 screen the only feedback for those two actions is the pixels, and
+  the refusal toasts added in iteration 34 exist precisely because "nothing
+  happened" is invisible.
 * **Creating and loading a world both take ~354 streaming units** (5.9 s on the
   host; the device is slower) before physics resumes. The panel now draws a
   loading screen with the real column count instead of freezing on the title

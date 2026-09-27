@@ -18,12 +18,27 @@ $shapesExe = Join-Path $testDir 'test_shapes.exe'
 if ($LASTEXITCODE -ne 0) { throw 'Block-shape test build failed.' }
 & $shapesExe
 if ($LASTEXITCODE -ne 0) { throw "Block-shape checks failed (exit $LASTEXITCODE)." }
+# Mob simulation: deterministic spawns (one seed and one update sequence give
+# byte-identical pools), the pool bound, spawn placement in a free supported
+# cell, hostile contact damage, one-shot death with its drop, passive safety,
+# the light rules that gate each family, and NULL/dt-zero safety. Callback
+# driven with no world attached, so it links nothing but mobs.c.
+$mobsExe = Join-Path $testDir 'test_mobs.exe'
+& $zig.Source cc -target x86_64-windows-gnu -O2 -Wall -Wextra `
+    -I (Join-Path $root 'src\game') `
+    (Join-Path $root 'tests\test_mobs.c') `
+    (Join-Path $root 'src\game\mobs.c') -lm -o $mobsExe
+if ($LASTEXITCODE -ne 0) { throw 'Mob-simulation test build failed.' }
+& $mobsExe
+if ($LASTEXITCODE -ne 0) { throw "Mob-simulation checks failed (exit $LASTEXITCODE)." }
 $exe = Join-Path $testDir 'test_game.exe'
 $env:HOME = $testDir
 & $zig.Source cc -target x86_64-windows-gnu -O2 -Wall -Wextra `
     -I (Join-Path $root 'src\game') `
     (Join-Path $root 'tests\test_game.c') `
+    (Join-Path $root 'src\game\shapes.c') `
     (Join-Path $root 'src\game\game.c') `
+    (Join-Path $root 'src\game\mobs.c') `
     (Join-Path $root 'src\game\save.c') `
     (Join-Path $root 'src\game\world.c') `
     (Join-Path $root 'src\game\region_store.c') `
@@ -59,7 +74,9 @@ $caveExe = Join-Path $testDir 'test_cave_light.exe'
 & $zig.Source cc -target x86_64-windows-gnu -O2 -Wall -Wextra `
     -I (Join-Path $root 'src\game') `
     (Join-Path $root 'tests\test_cave_light.c') `
+    (Join-Path $root 'src\game\shapes.c') `
     (Join-Path $root 'src\game\game.c') `
+    (Join-Path $root 'src\game\mobs.c') `
     (Join-Path $root 'src\game\save.c') `
     (Join-Path $root 'src\game\world.c') `
     (Join-Path $root 'src\game\region_store.c') `
@@ -88,7 +105,9 @@ $persistenceExe = Join-Path $testDir 'test_persistence.exe'
 & $zig.Source cc -target x86_64-windows-gnu -O2 -Wall -Wextra `
     -I (Join-Path $root 'src\game') `
     (Join-Path $root 'tests\test_persistence.c') `
+    (Join-Path $root 'src\game\shapes.c') `
     (Join-Path $root 'src\game\game.c') `
+    (Join-Path $root 'src\game\mobs.c') `
     (Join-Path $root 'src\game\save.c') `
     (Join-Path $root 'src\game\world.c') `
     (Join-Path $root 'src\game\region_store.c') `
@@ -145,7 +164,9 @@ $streamingExe = Join-Path $testDir 'test_streaming_order.exe'
     -I (Join-Path $root 'include') -I (Join-Path $root 'src\game') `
     -I (Join-Path $root 'src\renderer') `
     (Join-Path $root 'tests\test_streaming_order.c') `
+    (Join-Path $root 'src\game\shapes.c') `
     (Join-Path $root 'src\game\game.c') `
+    (Join-Path $root 'src\game\mobs.c') `
     (Join-Path $root 'src\game\save.c') `
     (Join-Path $root 'src\game\world.c') `
     (Join-Path $root 'src\game\region_store.c') `
@@ -167,7 +188,9 @@ $temporalExe = Join-Path $testDir 'test_lod_temporal.exe'
     -I (Join-Path $root 'include') -I (Join-Path $root 'src\game') `
     -I (Join-Path $root 'src\renderer') `
     (Join-Path $root 'tests\test_lod_temporal.c') `
+    (Join-Path $root 'src\game\shapes.c') `
     (Join-Path $root 'src\game\game.c') `
+    (Join-Path $root 'src\game\mobs.c') `
     (Join-Path $root 'src\game\save.c') `
     (Join-Path $root 'src\game\world.c') `
     (Join-Path $root 'src\game\region_store.c') `
@@ -194,7 +217,9 @@ foreach ($name in @('test_lod_complete', 'test_lod_transition', 'sky_probe')) {
         -I (Join-Path $root 'include') -I (Join-Path $root 'src\game') `
         -I (Join-Path $root 'src\renderer') `
         (Join-Path $root "tests\$name.c") `
+        (Join-Path $root 'src\game\shapes.c') `
         (Join-Path $root 'src\game\game.c') `
+        (Join-Path $root 'src\game\mobs.c') `
         (Join-Path $root 'src\game\save.c') `
         (Join-Path $root 'src\game\world.c') `
         (Join-Path $root 'src\game\region_store.c') `
@@ -215,7 +240,9 @@ $calibExe = Join-Path $testDir 'test_calib.exe'
     -I (Join-Path $root 'include') -I (Join-Path $root 'src\game') `
     -I (Join-Path $root 'src\renderer') `
     (Join-Path $root 'tests\test_calib.c') `
+    (Join-Path $root 'src\game\shapes.c') `
     (Join-Path $root 'src\game\game.c') `
+    (Join-Path $root 'src\game\mobs.c') `
     (Join-Path $root 'src\game\save.c') `
     (Join-Path $root 'src\game\world.c') `
     (Join-Path $root 'src\game\region_store.c') `
@@ -243,7 +270,9 @@ $rendererExe = Join-Path $testDir 'test_renderer.exe'
     -I (Join-Path $root 'include') -I (Join-Path $root 'src\game') `
     -I (Join-Path $root 'src\renderer') `
     (Join-Path $root 'tests\test_renderer.c') `
+    (Join-Path $root 'src\game\shapes.c') `
     (Join-Path $root 'src\game\game.c') `
+    (Join-Path $root 'src\game\mobs.c') `
     (Join-Path $root 'src\game\save.c') `
     (Join-Path $root 'src\game\world.c') `
     (Join-Path $root 'src\game\region_store.c') `
@@ -263,7 +292,9 @@ $postFogCapExe = Join-Path $testDir 'test_lod_post_fog_cap.exe'
     -I (Join-Path $root 'tests') `
     (Join-Path $root 'tests\lod_post_fog_cap.c') `
     (Join-Path $root 'tests\preview_scenes.c') `
+    (Join-Path $root 'src\game\shapes.c') `
     (Join-Path $root 'src\game\game.c') `
+    (Join-Path $root 'src\game\mobs.c') `
     (Join-Path $root 'src\game\save.c') `
     (Join-Path $root 'src\game\world.c') `
     (Join-Path $root 'src\game\region_store.c') `
@@ -333,7 +364,9 @@ $playtestExe = Join-Path $testDir 'playtest_session.exe'
     -I (Join-Path $root 'tests') `
     (Join-Path $root 'tests\playtest_session.c') `
     (Join-Path $root 'tests\preview_scenes.c') `
+    (Join-Path $root 'src\game\shapes.c') `
     (Join-Path $root 'src\game\game.c') `
+    (Join-Path $root 'src\game\mobs.c') `
     (Join-Path $root 'src\game\save.c') `
     (Join-Path $root 'src\game\world.c') `
     (Join-Path $root 'src\game\region_store.c') `
@@ -362,7 +395,9 @@ $controlsExe = Join-Path $testDir 'test_controls_integration.exe'
     -I (Join-Path $root 'src\game') `
     -I (Join-Path $root 'src\platform\rg_nano') `
     (Join-Path $root 'tests\test_controls_integration.c') `
+    (Join-Path $root 'src\game\shapes.c') `
     (Join-Path $root 'src\game\game.c') `
+    (Join-Path $root 'src\game\mobs.c') `
     (Join-Path $root 'src\game\save.c') `
     (Join-Path $root 'src\game\world.c') `
     (Join-Path $root 'src\game\region_store.c') `

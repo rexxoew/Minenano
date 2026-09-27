@@ -25,6 +25,10 @@ reference for scope, not evidence that all Beta blocks are implemented. See
   torch, stairs, fence, ladder, trapdoor, wooden door and four pickaxe tiers.
   Outside the table, quick craft only handles 2x2 essentials. This
   preview/browser is not a manual grid for moving items.
+- **Mobs — implemented in source:** `mobs.c` (pool, spawn rules, AI, melee) with
+  `tests/test_mobs.c` and a scripted `mobs` playtest scenario; `src/main.c`
+  enables them for the shipping session, host suites keep the quiet world. Named
+  next step: widen the material table so the other families can drop something.
 - **Feature parity — incomplete:** the 97-entry internal catalog maps the Beta
   block registry, but most blocks do not yet have faithful geometry, metadata,
   recipes, drops, or behavior. This is not a claim of a complete Beta game.
@@ -41,10 +45,13 @@ calls, captures in `build/tests/playtest/`:
 - The crafting table's browser is honest — it lists each ingredient as
   `have/need` in green/red with `READY` / `NEED ITEMS` — but with the starter
   kit every one of the 19 recipes reads `NEED ITEMS` until the tree is felled.
-- Survival has no teeth yet: food never drains, health regenerates, there are no
-  mobs, so night is a lighting change and nothing else. Health, damage, drowning,
-  falls, respawn and tool wear are all implemented and measured; the pressure is
-  what is missing.
+- Survival has mobs now (iteration 36): eight families in a fixed 24-slot pool,
+  passives by day, hostiles in the dark, a swing that needs reach and a clear
+  line of sight, and contact damage through the same door as a fall. What is
+  still missing is the rest of the pressure: food never drains, health
+  regenerates, and a kill can only drop wool, so night is a fight you can win by
+  walking away. Health, damage, drowning, falls, respawn and tool wear are all
+  implemented and measured.
 - Chests and beds are craftable and placeable but inert (no storage UI, no
   sleeping), and there is no audio at all — break and place are silent, which is
   the largest missing feedback channel on a handheld.

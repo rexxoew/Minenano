@@ -155,6 +155,49 @@ int main(int argc, char **argv) {
         return 5;
     }
 
+    /* The fog law's reciprocal rides beside the fog distance, and the distance
+       has two writers (the test budget and the render-distance preset). Both
+       are checked here rather than trusted: a writer that moves one without
+       the other leaves the pixels shaded under one fog while the distant
+       walk's post-fog cap classifies against the other, and no A/B inside a
+       single configuration can see that. A fog of zero is deliberately not
+       tested: the reciprocal is an infinity there, exactly as the per-use
+       division was, and that is the shipping behaviour for the unset budget. */
+    {
+        static const float fogs[] = {15.0f, 48.0f, 96.0f, 400.0f};
+        for (size_t i = 0; i < sizeof(fogs) / sizeof(fogs[0]); ++i) {
+            voxel_renderer_set_ray_budget(1000, fogs[i], fogs[i] * 0.5f);
+            const float inv = voxel_renderer_get_inv_fog_distance();
+            if (fabsf(inv * fogs[i] - 1.0f) > 1.0e-6f) {
+                fputs("the fog reciprocal is out of step with its distance\n",
+                      stderr);
+                return 19;
+            }
+        }
+        /* The preset is the other writer, and it is reached through a draw:
+           the budget override has to be off for apply_render_dist to run at
+           all. The frames these checks render are then erased from the stats
+           and the saved preset is re-applied by one last draw, so the smoke
+           test below starts from the state it always started from. */
+        voxel_renderer_set_ray_budget(0, 0.0f, 0.0f);
+        const uint8_t saved_dist = game.settings.render_dist;
+        for (int mode = 0; mode < RENDER_DIST_COUNT; ++mode) {
+            game.settings.render_dist = (uint8_t)mode;
+            voxel_renderer_draw(&fb, &game);
+            float fog = 0.0f;
+            voxel_renderer_calibrate_config(NULL, &fog, NULL, NULL);
+            const float inv = voxel_renderer_get_inv_fog_distance();
+            if (!(fabsf(inv * fog - 1.0f) <= 1.0e-6f)) {
+                fputs("the render-distance preset left the fog reciprocal "
+                      "out of step with its distance\n", stderr);
+                return 19;
+            }
+        }
+        game.settings.render_dist = saved_dist;
+        voxel_renderer_draw(&fb, &game);
+        voxel_renderer_reset_lod_stats();
+    }
+
     voxel_renderer_draw(&fb, &game);
     const uint64_t first = frame_hash(fb.pixels, pixel_count);
     int nonzero_pixels = 0;

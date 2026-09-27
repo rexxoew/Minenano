@@ -291,6 +291,7 @@ static void lod_equivalence_report(const Game *game, Fbdev *fb,
 
     size_t lod0_checked = 0, lod0_mismatch = 0, band_disagreement = 0;
     size_t water_changed = 0, lod1_pixels = 0, haze_pixels = 0;
+    (void)0;
     int water_max_delta = 0;
     for (size_t i = 0; i < count; ++i) {
         const int off_lod0 = map_off[i] == LOD_SOURCE_LOD0;
@@ -343,6 +344,60 @@ static void lod_equivalence_report(const Game *game, Fbdev *fb,
 
     /* Occupancy-skip A/B on the same frozen frame: the flag it reads must not
        change a single pixel, or everything above describes a different image. */
+    LodStats stats_off = {0}, stats_on = {0};
+    uint8_t *land_off = (uint8_t *)malloc(count);
+    uint8_t *land_on = (uint8_t *)malloc(count);
+    float *dist_off = (float *)malloc(count * sizeof(float));
+    float *dist_on = (float *)malloc(count * sizeof(float));
+    uint32_t *cell_off = (uint32_t *)malloc(count * sizeof(uint32_t));
+    uint32_t *cell_on = (uint32_t *)malloc(count * sizeof(uint32_t));
+    uint8_t *land_off_use = land_off, *land_on_use = land_on;
+    float *dist_off_use = dist_off, *dist_on_use = dist_on;
+    uint32_t *cell_off_use = cell_off, *cell_on_use = cell_on;
+    voxel_renderer_reset_lod_stats();
+    voxel_renderer_set_lod_stats(1);
+    voxel_renderer_set_landing_map(land_off != NULL);
+    voxel_renderer_set_lod1_section_skip(0);
+    voxel_renderer_draw(fb, game);
+    voxel_renderer_get_lod_stats(&stats_off);
+    if (land_off)
+        voxel_renderer_get_landing_map(land_off, dist_off, cell_off, count);
+    memcpy(frame_off, fb->pixels, count * sizeof(uint32_t));
+    voxel_renderer_reset_lod_stats();
+    voxel_renderer_set_lod1_section_skip(1);
+    voxel_renderer_draw(fb, game);
+    voxel_renderer_get_lod_stats(&stats_on);
+    if (land_on)
+        voxel_renderer_get_landing_map(land_on, dist_on, cell_on, count);
+    voxel_renderer_set_landing_map(0);
+    voxel_renderer_set_lod_stats(0);
+    (void)land_off_use; (void)land_on_use;
+    (void)dist_off_use; (void)dist_on_use;
+    (void)cell_off_use; (void)cell_on_use;
+    fprintf(stderr,
+            "  skip A/B work: LOD1 cells %lld -> %lld, rays into LOD1 %lld -> "
+            "%lld, unknown(haze) %lld -> %lld, budget(haze) %lld -> %lld\n",
+            (long long)stats_off.cells[1], (long long)stats_on.cells[1],
+            (long long)stats_off.lod1_rays, (long long)stats_on.lod1_rays,
+            (long long)stats_off.lod1_unknown, (long long)stats_on.lod1_unknown,
+            (long long)stats_off.lod1_budget, (long long)stats_on.lod1_budget);
+    /* Is each configuration even stable across two draws of its own settings?
+       If it is not, a difference between the configurations is state moving
+       between draws (a stream step, a warm cache) and not the switch. */
+    size_t self_off = 0, self_on = 0;
+    voxel_renderer_set_lod1_section_skip(0);
+    voxel_renderer_draw(fb, game);
+    {   /* frame_off still holds the first skip-off frame */
+        for (size_t i = 0; i < count; ++i)
+            if (frame_off[i] != fb->pixels[i]) ++self_off;
+    }
+    voxel_renderer_set_lod1_section_skip(1);
+    memcpy(frame_off, fb->pixels, count * sizeof(uint32_t));   /* skip-on, 1st */
+    voxel_renderer_draw(fb, game);
+    for (size_t i = 0; i < count; ++i)
+        if (frame_off[i] != fb->pixels[i]) ++self_on;
+    fprintf(stderr, "  repeat-draw stability: skip off %zu px, skip on %zu px\n",
+            self_off, self_on);
     voxel_renderer_set_lod1_section_skip(0);
     voxel_renderer_draw(fb, game);
     memcpy(frame_off, fb->pixels, count * sizeof(uint32_t));
@@ -381,10 +436,33 @@ static void lod_equivalence_report(const Game *game, Fbdev *fb,
         const size_t sy = skip_first / (size_t)w;
         fprintf(stderr,
                 "  first occupancy-skip difference at (%zu,%zu): "
-                "skip off #%06x, skip on #%06x, source path %d\n",
+                "skip off #%06x (path %d), skip on #%06x (path %d)\n",
                 sx, sy, (unsigned)(frame_off[skip_first] & 0xffffffu),
+                (int)map_off[skip_first],
                 (unsigned)(fb->pixels[skip_first] & 0xffffffu),
                 (int)map_on[skip_first]);
+        if (land_off && land_on) {
+            const uint32_t c_off = cell_off[skip_first];
+            const uint32_t c_on = cell_on[skip_first];
+            fprintf(stderr,
+                    "    landing off: block %u at %.3f blocks, cell "
+                    "(%u,%u,%u) face %u/%d | on: block %u at %.3f blocks, "
+                    "cell (%u,%u,%u) face %u/%d\n",
+                    (unsigned)land_off[skip_first], (double)dist_off[skip_first],
+                    (unsigned)(c_off & 0x1ffu),
+                    (unsigned)((c_off >> 9) & 0x3fu),
+                    (unsigned)((c_off >> 15) & 0x1ffu),
+                    (unsigned)((c_off >> 24) & 0x3u),
+                    (int)(((c_off >> 26) & 0x3u)) - 1,
+                    (unsigned)land_on[skip_first], (double)dist_on[skip_first],
+                    (unsigned)(c_on & 0x1ffu),
+                    (unsigned)((c_on >> 9) & 0x3fu),
+                    (unsigned)((c_on >> 15) & 0x1ffu),
+                    (unsigned)((c_on >> 24) & 0x3u),
+                    (int)(((c_on >> 26) & 0x3u)) - 1);
+        }
+        free(land_off); free(land_on); free(dist_off); free(dist_on);
+        free(cell_off); free(cell_on);
     }
     if (lod0_mismatch != 0 || band_disagreement != 0 ||
         water_max_delta > water_bound || skip_diff != 0)

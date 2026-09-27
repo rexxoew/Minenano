@@ -44,6 +44,13 @@ The repository has an audited, playable software voxel slice running at native
   browses, A crafts, and B closes. It is recipe-first, not a manual grid for
   moving items. Full Beta crafting, item stacks, other drop rules and remaining block
   behaviors are unfinished.
+- **Mobs:** a fixed **24-slot pool** of pigs, cows, sheep, chickens, zombies,
+  skeletons, creepers and spiders, deterministic from the world seed and
+  simulated without allocation: passives wander and graze in daylight, hostiles
+  pursue and take one health per contact in the dark or at night, and the mine
+  button swings at a body that is both within reach and in the open. Only sheep
+  drop anything (wool) — the item table has no feather, leather or beef yet.
+  Mobs are never saved; a reloaded world repopulates on the 20-second timer.
 - **Game modes:** **Survival** (damage, drops, tool wear, finite stock) and
   **Creative** (invincible, one-hit breaking of any block, unlimited placement
   and the whole catalog selectable). The mode is picked on the title screen,
@@ -185,7 +192,8 @@ The RG Nano controls follow the Nintendo button diamond (confirmed in
 - **D-pad:** Move forward/back, strafe left/right (hold-to-repeat in menus).
 - **A / B / X / Y:** Camera rotation (Twin-Stick virtual: X up, B down, Y left, A right).
 - **R (hold):** Mine the targeted block — hold builds hardness-based progress;
-  instant blocks auto-repeat every 0.18 s.
+  instant blocks auto-repeat every 0.18 s. With a living body within four
+  blocks and in your line of sight, the same press is a swing instead.
 - **Select (tap, fires on release):** Opens the targeted crafting table's
   recipe browser or furnace; elsewhere quick crafts 2x2 essentials (planks,
   sticks, a table or sandstone). Tools and furnaces require the table's 3x3

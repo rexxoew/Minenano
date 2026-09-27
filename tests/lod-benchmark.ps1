@@ -22,7 +22,9 @@ $exe = Join-Path $testDir 'lod_benchmark.exe'
     -I (Join-Path $root 'src\renderer') `
     (Join-Path $root 'tests\lod_benchmark.c') `
     (Join-Path $root 'tests\preview_scenes.c') `
+    (Join-Path $root 'src\game\shapes.c') `
     (Join-Path $root 'src\game\game.c') `
+    (Join-Path $root 'src\game\mobs.c') `
     (Join-Path $root 'src\game\save.c') `
     (Join-Path $root 'src\game\world.c') `
     (Join-Path $root 'src\game\region_store.c') `

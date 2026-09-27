@@ -206,34 +206,41 @@ const char *worldgen_biome_name(uint8_t biome) {
 }
 
 /* Packed 0xRRGGBB tints. The raycaster looks these up from the cached biome
-   mask, so no noise is evaluated in the per-pixel loop. */
+   mask, so no noise is evaluated in the per-pixel loop.
+
+   These are the era's own colormap values for its biome grid — the colour set a
+   grass block's texture was multiplied by, and the set a leaf block's was. They
+   are colours of a *neutral* detail layer's multiply, not colours to blend an
+   already-green texture toward (see tint_neutral in the renderer), which is why
+   they read as olive rather than as the vivid green a texture is drawn in. The
+   plains pair is the anchor: 0x91bd59 grass, 0x77ab2f foliage. */
 uint32_t worldgen_grass_tint(uint8_t biome) {
     switch (biome) {
-    case BIOME_FOREST: return 0x5fae47u;
-    case BIOME_DESERT: return 0xb6c96au;
-    case BIOME_TAIGA:  return 0x6f9c68u;
-    case BIOME_SWAMP:  return 0x4e7c3fu;
-    case BIOME_JUNGLE: return 0x3fae34u;
-    case BIOME_SAVANNA: return 0xa8b356u;
-    case BIOME_MOUNTAINS: return 0x8fa86au;
-    case BIOME_OCEAN:  return 0x6fb37fu;
-    case BIOME_BEACH:  return 0x8fb95fu;
-    default:           return 0x77bd55u;   /* plains */
+    case BIOME_FOREST: return 0x79c05au;
+    case BIOME_DESERT: return 0xbfb755u;
+    case BIOME_TAIGA:  return 0x86b783u;
+    case BIOME_SWAMP:  return 0x6a7039u;
+    case BIOME_JUNGLE: return 0x59c93cu;
+    case BIOME_SAVANNA: return 0xbfb755u;
+    case BIOME_MOUNTAINS: return 0x8ab689u;
+    case BIOME_OCEAN: return 0x8eb971u;
+    case BIOME_BEACH: return 0x91bd59u;
+    default:           return 0x91bd59u;   /* plains */
     }
 }
 
 uint32_t worldgen_leaf_tint(uint8_t biome) {
     switch (biome) {
-    case BIOME_FOREST: return 0x3f8f33u;
-    case BIOME_DESERT: return 0x8aa356u;
-    case BIOME_TAIGA:  return 0x4c7a55u;
-    case BIOME_SWAMP:  return 0x3d6b38u;
-    case BIOME_JUNGLE: return 0x2f8f2cu;
-    case BIOME_SAVANNA: return 0x7f9c3fu;
-    case BIOME_MOUNTAINS: return 0x5f8a55u;
-    case BIOME_OCEAN:  return 0x4f8f6fu;
-    case BIOME_BEACH:  return 0x6fa04au;
-    default:           return 0x54a03cu;   /* plains */
+    case BIOME_FOREST: return 0x59ae30u;
+    case BIOME_DESERT: return 0xaea42au;
+    case BIOME_TAIGA:  return 0x68a464u;
+    case BIOME_SWAMP:  return 0x6a7039u;
+    case BIOME_JUNGLE: return 0x30bb0bu;
+    case BIOME_SAVANNA: return 0xaea42au;
+    case BIOME_MOUNTAINS: return 0x6da36bu;
+    case BIOME_OCEAN: return 0x71a74du;
+    case BIOME_BEACH: return 0x77ab2fu;
+    default:           return 0x77ab2fu;   /* plains */
     }
 }
 
@@ -612,8 +619,11 @@ static int plant_for_column(uint32_t seed, uint32_t version, int gx, int gz,
                             PlantAnchor *out) {
     if (surface <= WORLD_SEA_LEVEL) return 0;
     const uint32_t h = hash3(gx, 0, gz, seed ^ 0x51c2f7a3u);
-    /* Sugar cane: the strip right above the water, in any climate. */
-    if (surface == WORLD_SEA_LEVEL + 1 && (h % 1000u) < 420u) {
+    /* Sugar cane: the era's rule — a sand shore one block above the water.
+       The ground must be sand and a neighbouring column must lie under the
+       sea surface, so cane never drifts inland onto dirt or grass. */
+    if (surface == WORLD_SEA_LEVEL + 1 && surface_block == BLOCK_SAND &&
+        (h % 1000u) < 420u) {
         static const int DX[4] = {1, -1, 0, 0};
         static const int DZ[4] = {0, 0, 1, -1};
         for (int d = 0; d < 4; ++d) {

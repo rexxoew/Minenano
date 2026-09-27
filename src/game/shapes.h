@@ -29,9 +29,10 @@ typedef struct {
 
 /* Block metadata bits consumed by the shape layer. */
 #define SHAPE_META_SLAB_TOP      0x8u  /* slab: 1 selects the upper half */
-#define SHAPE_META_STAIRS_FACING 0x3u  /* stairs: bits 0..3 select facing */
+#define SHAPE_META_STAIRS_FACING 0x3u  /* stairs: bits 0..1 select facing */
 #define SHAPE_META_DOOR_OPEN     0x1u  /* door: 1 swings the panel sideways */
 #define SHAPE_META_DOOR_UPPER    0x2u  /* door: 1 marks the upper half cell */
+#define SHAPE_META_DOOR_FACING   0xCu  /* door: bits 2..3 select the hinge side */
 #define SHAPE_META_SNOW_MASK     0x7u  /* snow layer: layer count minus one */
 
 /* Coarse shape family. SHAPE_KIND_FULL is the default and the fallback for
@@ -74,5 +75,21 @@ int shape_is_passable(uint8_t block_id);
    query the required count instead, in which case capacity is ignored. All
    boxes are cell-local 0..1 with lo < hi on every axis. */
 int shape_boxes(uint8_t block_id, uint8_t meta, ShapeBox *out, int capacity);
+
+/* Entry distance of a ray into one cell-local box, or a negative value when it
+   misses. `ox/oy/oz` is the cell origin in world space, `px/py/pz` the ray
+   origin and `dx/dy/dz` its direction; `t_from`/`t_to` bound the interval the
+   caller cares about, normally the cell's own passage, so a ray already inside
+   the box is not re-entered. Distances are in the direction's own units. */
+float shape_box_entry(const ShapeBox *box, float ox, float oy, float oz,
+                      float px, float py, float pz, float dx, float dy,
+                      float dz, float t_from, float t_to);
+
+/* 1 when the ray meets any collision box of this block inside [t_from, t_to].
+   This is what makes a partial block missable: the targeting ray and the
+   renderer both ask it before letting a cell stop the ray. */
+int shape_ray_hits(uint8_t block_id, uint8_t meta, float ox, float oy, float oz,
+                   float px, float py, float pz, float dx, float dy, float dz,
+                   float t_from, float t_to);
 
 #endif /* MINENANO_SHAPES_H */

@@ -14,7 +14,8 @@ Minenano separates its systems into modular layers designed for zero external de
 |  Frame limiter   |  | Framebuffer mmap  |  | region_store.c (r.*.mnr)  |
 |  Adaptive res    |  | RGB565 fast-path  |  | world.c (5x5 chunk cache) |
 |  Input polling   |  | rg_nano/input_events | | worldgen.c (terrain)   |
-|  Firmware guard  |  | input_map.c       |  | Settings file (cfg)       |
+|  Firmware guard  |  | input_map.c       |  | mobs.c (24-slot pool)     |
+|                  |  |                   |  | shapes.c (block boxes)    |
 +------------------+  +-------------------+  +---------------------------+
         |                      ^                      ^
         v                      |                      |
@@ -28,6 +29,7 @@ Minenano separates its systems into modular layers designed for zero external de
 |  - Raycast targeting, hold-to-mine and hold-to-place         |
 |  - Spawn/pose recovery, break particles, autosave            |
 |  - Pause menu state machine, persisted settings              |
+|  - Mob wiring: spawn cadence, world callbacks, the swing     |
 +--------------------------------------------------------------+
                                |
                                v
@@ -40,6 +42,7 @@ Minenano separates its systems into modular layers designed for zero external de
 |  - Pixel clouds, sun/moon and stars on sky-ray misses         |
 |  - 128x256 RGBA atlas (PAM P7, cutout + crack tiles), light tables |
 |  - Navigable pause menu, inventory overlay, hotbar strip     |
+|  - Mob billboards over the world, under every panel          |
 +--------------------------------------------------------------+
 ```
 
@@ -53,6 +56,13 @@ Minenano separates its systems into modular layers designed for zero external de
    - Terrain comes from `worldgen.c` through the streaming queue, so `game.c`
      holds no generation noise. Reads and writes go through `game_block` /
      `game_set_block` / `game_set_meta`, which delegate to the world layer.
+   - Mobs are **not** simulated here. `mobs.c` owns the pool (24 slots, no
+     allocation, no `rand()`), the spawn ring and the AI; this layer owns what
+     the simulation cannot see — the light volume (`mobs_light_at`), the
+     surface a body stands on (`mobs_ground_y`), the damage door
+     (`game_damage`) and the line of sight that keeps a swing honest
+     (`game_line_of_sight`). `game.mobs_enabled` is the single switch, set by
+     `src/main.c` and left off by every host suite.
    - `find_spawn` spirals out from the map centre for a dry, supported, open
      column with two blocks of headroom; `game_recover_player_pose` reuses the
      same clearance test after a load or a death to move an embedded or

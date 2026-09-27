@@ -95,7 +95,7 @@ parceiro de acorde, não por tempo. Ver §5.2 e §5.2.1.
 | **B** | Olhar para baixo (segurar) | **Correr / sprint** (segurar) |
 | **Y** | Olhar para a esquerda (segurar) | **Abrir inventário** (toque) |
 | **A** | Olhar para a direita (segurar) | **Pular** (toque) |
-| **R** (segurar) | **Minerar** o bloco mirado (progresso por dureza) | Idem — `R` não é afetado por `L` |
+| **R** (segurar) | **Minerar** o bloco mirado (progresso por dureza); com um corpo vivo ao alcance **e à vista**, é um **golpe** (§5.1) | Idem — `R` não é afetado por `L` |
 | **Select** (toque) | **Usar / interagir / craft** (dispara **ao soltar**, ver §8) | Não utilizável: `Select + L` é acorde de firmware (§8) |
 | **Start** | Menu de pausa (alterna; fecha inventário/fornalha/crafting se abertos) | Idem |
 | **Select + L/R** | — | Acorde de volume/brilho do firmware — **todo input do jogo é anulado, inclusive a colocação ao soltar o `L`** |
@@ -134,6 +134,14 @@ na mesma pressão (§5.2.1).
 - **No modo Criativo** qualquer bloco quebrável cai em um único toque,
   independente da ferramenta exigida (o portão de tier é ignorado) e sem
   gerar drops.
+- **Golpe antes de escavação:** a mesma pressão de `R` pergunta primeiro se há
+  um corpo vivo a até **4 blocos** (`mobs_nearest_within`, `MOB_MELEE_REACH`) e,
+  se houver, se a linha entre os olhos e o peito dele está livre
+  (`game_line_of_sight`, marcha de 0,25 bloco). As duas condições valendo, a
+  pressão vira um golpe — nada é minerado naquele frame — e o dano é 1 de mão
+  vazia ou 2/3/3/4 com espada de madeira/pedra/ferro/diamante. Sem corpo vivo,
+  ou com uma parede no caminho, a pressão segue para a mineração normal: **um
+  mob atrás de um bloco não rouba o golpe nem trava a escavação**.
 
 ### 5.2 Colocação — **soltar `L`** ou `L + X` (`INPUT_PLACE`)
 

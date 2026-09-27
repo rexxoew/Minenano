@@ -2,7 +2,23 @@
 """Generate a tiny, original 16x16-tile voxel texture atlas as binary PAM (P7).
 
 Output is RGB_ALPHA so leaves, glass and plants can use a cutout pass. Crack
-stages for progressive mining live in tiles 112..121.
+stages for progressive mining live in tiles 112..121, and tile 126 is the grass
+fringe mask: the renderer reads its alpha to know which texels of a grass block's
+side face wear the biome tint, the way the era's dirt-and-overhang side did.
+
+Every tile is drawn from the small deterministic helpers below: no external art
+and no sampling of any existing game's assets. The grass and soil set (tiles 0,
+1, 2 and the mask) is written to match the *look* of the era: a fine, low
+contrast mottle on top, and a side that is ordinary dirt wearing a ragged two to
+four pixel grass overhang.
+
+The grass and foliage tiles are neutral detail layers — grey, not green —
+because that is what the era's were: the game multiplied them by a per-biome
+colour from its colormap, so the biome decided the hue and the texture only
+decided the mottle. The renderer does the same multiply (tint_neutral in
+src/renderer/voxel_renderer.c), and the colormap those multiplies land on is the
+era's own, in worldgen_grass_tint / worldgen_leaf_tint. Soil, sand, stone and
+the plants that the era never tinted keep their absolute colours here.
 """
 from __future__ import annotations
 
@@ -136,6 +152,11 @@ MOTIF_BLOCKS = {
 # Mining crack stages occupy the last full row (tiles 112..121).
 CRACK_TILES = set(range(112, 122))
 
+# The one tile whose alpha is a *mask* rather than a cutout: the grass overhang
+# on a side face. The renderer asks for it so the biome tint colors the grass
+# and leaves the soil under it alone.
+GRASS_FRINGE_TILE = 126
+
 # Shared branching topology for the ten mining stages. Every path is a
 # deterministic 16x16 polyline rooted near the face centre; stages reveal
 # longer paths first, then thicken existing fissures, so coverage grows
@@ -217,6 +238,8 @@ def alpha_for(tile: int, x: int, y: int, rgb: tuple[int, int, int]) -> int:
         # Crack stages are black lines on a fully transparent field. The mask
         # is topological, not derived from the RGB darkness.
         return 255 if crack_mask(tile - 112, x, y) else 0
+    if tile == GRASS_FRINGE_TILE:
+        return grass_fringe_mask(x, y)
     if tile not in CUTOUT_TILES:
         return 255
     if tile in (6, 124, 125):  # leaves holes
@@ -235,17 +258,41 @@ def alpha_for(tile: int, x: int, y: int, rgb: tuple[int, int, int]) -> int:
             stem = x in (7, 8) and y >= 6
             head = (abs(cx) <= 2 and abs(cy + 4) <= 2)
             return 255 if stem or head else 0
-        if tile in (39, 40):  # mushrooms
-            cap = y <= 6 and abs(cx) <= (5 - y // 2)
-            stem = x in (7, 8) and 6 <= y <= 12
+        if tile in (39, 40):  # mushrooms: dome cap crowning a pale stalk
+            cap = y <= 6 and abs(cx) <= (y // 2 + 2)
+            stem = x in (7, 8) and y >= 6
             return 255 if cap or stem else 0
         if tile == 59:  # crops: vertical rows
             return 255 if (x % 3 != 2 and y >= 2) else 0
-        # sapling / grass / bush / cane: narrow column with sparse blades
+        # sapling / bush: narrow trunk of leaves; tall grass and cane get
+        # their own silhouettes below (a shared column read as two names for
+        # one plant).
         blade = abs(cx) <= 1 and y >= 4
         side = (x in (4, 11) and y % 3 == 0 and y >= 6)
+        if tile == 31:
+            # Tall grass like the era's tuft: every blade is one connected
+            # line rising from the tile's bottom edge and leaning outward,
+            # so the sprite fans without floating specks and never reads as
+            # the cane's stiff column.
+            for blade in range(7):
+                bx = 2 + blade * 2 + variation(blade, 0, 31, 2)
+                tip_y = 3 + variation(blade, 1, 31, 4)
+                lean = variation(blade, 2, 31, 5) - 2
+                if y < tip_y or y > 15:
+                    continue
+                center = bx + lean * (15 - y) / (15 - tip_y)
+                if abs(x - center) < 0.75:
+                    return 255
+            return 0
         if tile == 83:
-            blade = x in (7, 8, 9) and y >= 1
+            # Sugar cane like the era's: solid stalks, no flying pixels.
+            # A wide main stalk plus two offset shoots, each running to the
+            # tile's bottom edge so a lone block never shows hovering bits;
+            # joints break the vertical every 4 rows.
+            stalk = x in (6, 7, 8, 9) and y >= 1
+            off = x in (11, 12) and y >= 5
+            lean = x in (3, 4) and y >= 8
+            return 255 if (stalk or off or lean) else 0
         return 255 if blade or side else 0
     if tile == 30:  # cobweb: sparse strands
         return 255 if ((x + y) % 4 == 0 or (x - y) % 5 == 0) else 0
@@ -335,6 +382,131 @@ def plank_pixel(x: int, y: int, n: int,
     if (y * 3 + x * 7) % 17 == 0:
         tone -= 12
     return shade(base, tone)
+
+
+# --- Tinted materials: grass and foliage -----------------------------------
+# The era's grass_top, the overhang of its grass_side and its leaves were
+# *neutral* textures that the game multiplied by a per-biome colour taken from
+# a colormap: the biome supplied the hue, the texture supplied the mottle. These
+# tiles follow that, and so does the renderer (tint_neutral in
+# src/renderer/voxel_renderer.c multiplies exactly these tiles). It is also why
+# the detail layer below is grey and not green: a green texture under a green
+# multiply comes out twice as saturated as the colormap ever was, which is the
+# mint the flat captures show.
+#
+# The base sits at 0.80 of white where the era's own grass_top averaged about
+# 0.57. The hue is what tells one material from another; the luminance is what a
+# 240x240 transflective panel at arm's length can least afford to lose, and the
+# multiply is faithful at either level.
+GRASS_DETAIL = 204
+# Foliage, per species. The three leaf tiles share one colormap colour, so the
+# species have to read apart by sprite rather than by hue — the era's birch and
+# spruce leaves did exactly that, darker or lighter tiles under the same
+# multiply. Birch is the light one, spruce the deep one.
+LEAF_DETAIL = {6: 168, 124: 190, 125: 140}
+
+# Soil is not tinted, so it keeps its own colour and this base is absolute.
+DIRT_BASE = (134, 96, 62)
+
+
+def neutral(base: int, tone: int) -> tuple[int, int, int]:
+    """One grey texel of a detail layer, `tone` brighter or darker than base.
+    The renderer's multiply turns it into the biome's colour, so what this
+    function decides is contrast and nothing else."""
+    value = max(0, min(255, base + tone))
+    return (value, value, value)
+
+
+def grass_fringe_depth(x: int) -> int:
+    """How many pixels of grass hang over a side face's column.
+
+    Determined per column and nothing else, so the fringe edge is ragged
+    without being noisy, and so the mask tile (126) can be generated from this
+    same function instead of a copy of the shape.
+    """
+    depth = 2 + variation(x, 3, 7, 13) % 3          # 2..4 pixels
+    if variation(x, 9, 11, 17) == 0:
+        depth += 1                                  # an occasional tuft
+    return depth
+
+
+def grass_mottle(x: int, y: int, n: int) -> int:
+    """The mottle of a grass surface, in units of the detail layer: fine
+    speckle, then clumps two texels across, then the occasional single blade or
+    shaded gap. Clumped rather than per-pixel because that is what the era's
+    grass_top looks like once the multiply takes the colour out of it: patches
+    of light and shade, not static."""
+    tone = (n - 9) * 2                              # -18..+18 speckle
+    tone += (variation(x // 2, y // 2, 2, 5) - 2) * 11   # -22..+22 clumps
+    if variation(x, y, 4, 11) == 0:
+        tone += 30                                  # a bright blade
+    elif variation(x, y, 6, 13) == 0:
+        tone -= 34                                  # a shaded gap
+    return tone
+
+
+def grass_top_pixel(x: int, y: int, n: int) -> tuple[int, int, int]:
+    return neutral(GRASS_DETAIL, grass_mottle(x, y, n))
+
+
+def grass_blade(x: int, y: int) -> tuple[int, int, int]:
+    """The texel the top face shows at (x, y), shared with the overhang below
+    it: the era's grass_side hung copies of the top texture's own pixels down
+    the side, so the fringe has to be the same mottle and not a lookalike."""
+    return grass_top_pixel(x, y, variation(x, y, 1, 19))
+
+
+def dirt_pixel(x: int, y: int) -> tuple[int, int, int]:
+    """Warm, clumpy soil. Shared by the dirt tile and by the soil under the
+    grass overhang, so a grass side meets a dirt block without a seam.
+
+    Its own noise salt, deliberately not the caller's: the two tiles have to
+    come out byte-identical pixel for pixel, the way the era's grass side simply
+    *was* ordinary dirt underneath its overhang.
+    """
+    n = variation(x, y, 1, 19)
+    tone = (n - 9) + (variation(x // 3, y // 3, 8, 5) - 2) * 3
+    if variation(x, y, 12, 19) == 0:
+        tone += 11
+    if variation(x, y, 13, 7) == 0:
+        tone -= 14
+    if (x, y) in ((4, 9), (11, 3), (7, 13)):
+        return (96, 66, 42)                         # a dark pebble of soil
+    return (max(0, min(255, DIRT_BASE[0] + tone + tone // 5)),
+            max(0, min(255, DIRT_BASE[1] + tone)),
+            max(0, min(255, DIRT_BASE[2] + tone // 2)))
+
+
+def grass_side_pixel(x: int, y: int, n: int) -> tuple[int, int, int]:
+    depth = grass_fringe_depth(x)
+    if y >= depth:
+        return dirt_pixel(x, y)
+    if y == depth - 1:
+        # The row that gives the ragged edge its shadow: the same mottle, one
+        # step darker, so the overhang reads as a lip and not as a second
+        # texture.
+        blade = grass_blade(x, y)
+        return tuple(max(0, value - 26) for value in blade)
+    return grass_blade(x, y)
+
+
+def leaf_detail_pixel(tile: int, x: int, y: int, n: int) -> tuple[int, int, int]:
+    """A texel of a leaf tile's neutral detail layer. The hole predicate is
+    alpha_for's, on purpose: when the two salts disagreed, a texel could be
+    drawn black and still opaque, which is the black speck every leaf tile
+    used to sprinkle over the canopy."""
+    cluster = variation(x // 2, y // 2, tile, 13)
+    if cluster == 0 and ((x + y) % 3 == 0):
+        return (0, 0, 0)                            # cutout hole, alpha 0
+    tone = (n - 9) * 3 + (cluster - 6) * 5
+    if cluster >= 10:
+        tone += 16                                  # a lit clump of foliage
+    return neutral(LEAF_DETAIL[tile], tone)
+
+
+def grass_fringe_mask(x: int, y: int) -> int:
+    """Alpha for tile 126: 255 on the texels of a side face that are grass."""
+    return 255 if y < grass_fringe_depth(x) else 0
 
 
 def special_color(tile: int, x: int, y: int, base: tuple[int, int, int],
@@ -428,11 +600,15 @@ def special_color(tile: int, x: int, y: int, base: tuple[int, int, int],
         return shade(base, tone)
     if tile == 30:
         return shade((206, 206, 206), n)
-    if tile in (31, 83):
+    if tile == 31:
+        # Fan silhouette: blades darken toward the roots like the era's tuft.
+        t = (12 - y) * 3 + n * 2
+        return shade((88, 152, 56), t)
+    if tile == 83:
         t = (14 - y) * 4 + n * 2
-        if tile == 83 and y in (4, 8, 12):
-            # Reed segment joints, like the Beta cane rings. RGB only: the
-            # alpha silhouette in alpha_for is geometric and untouched.
+        if y in (4, 8, 12):
+            # Reed segment joints, like the Beta cane rings: a darker band
+            # with a bright rim below it, reading as a node on the stalk.
             t -= 34
         return shade((72, 146, 48), t)
     if tile == 32:
@@ -454,11 +630,15 @@ def special_color(tile: int, x: int, y: int, base: tuple[int, int, int],
     if tile in (39, 40):
         if y > 6:
             return shade((206, 192, 166), n)
+        # Dome: darker skirt where the cap meets the stalk, bright crown.
+        if y == 6:
+            return shade((110, 76, 48), n - 8) if tile == 39 \
+                else shade((150, 40, 36), n - 8)
         if tile == 39:
-            return shade((132, 94, 62), n + (14 if y < 3 else -10))
+            return shade((132, 94, 62), n + (14 if y < 3 else 0))
         if (x * 3 + y * 5) % 7 == 0:
             return (236, 228, 216)
-        return shade((192, 56, 50), n + (16 if y < 4 else -10))
+        return shade((192, 56, 50), n + (16 if y < 4 else 0))
     if tile in (43, 44):
         t = n
         if (x * 3 + y * 7) % 29 == 0:
@@ -762,15 +942,8 @@ def species_pixel(tile: int, x: int, y: int, n: int) -> tuple[int, int, int] | N
             return shade(base, (n - 9) * 2 - 34)
         ring = -22 if (int(radius * 1.5) % 2 == 0) else 12
         return shade(base, (n - 9) * 2 + ring)
-    if tile in (124, 125):   # leaves: oak's cluster mask, species colours
-        cluster = variation(x // 2, y // 2, tile, 13)
-        base = (108, 176, 66) if tile == 124 else (58, 96, 66)
-        if cluster == 0 and ((x + y) % 3 == 0):
-            return (0, 0, 0)   # transparent hole, matching alpha_for
-        tone = (n - 9) * 3 + (cluster - 6) * 5
-        if cluster >= 10:
-            tone += 16
-        return shade(base, tone)
+    if tile in (124, 125):   # leaves: oak's cluster mask, neutral like the oak
+        return leaf_detail_pixel(tile, x, y, n)
     return None
 
 
@@ -863,50 +1036,17 @@ def color_for(tile: int, x: int, y: int) -> tuple[int, int, int]:
             tone = (n - 9) if not hole else 0
             return tuple(max(0, min(255, c + tone)) for c in base)
 
-    if tile == 0:  # Grass top: vibrant, classic retro green with crisp tonal grain
-        tone = (n - 9) * 2
-        clump = variation(x // 2, y // 2, 0, 5) - 2
-        tone += clump * 7
-        if (x * 7 + y * 13) % 11 == 0:
-            tone += 12
-        if (x * 3 + y * 5) % 17 == 0:
-            tone -= 14
-        return (max(0, min(255, 98 + tone)),
-                max(0, min(255, 168 + tone)),
-                max(0, min(255, 52 + tone // 2)))
+    if tile == 0:  # Grass top: neutral mottle, the biome tint colours it
+        return grass_top_pixel(x, y, n)
 
-    if tile == 1:  # Grass side: irregular hanging roots / drips over textured dirt
-        # Classic irregular hanging grass fringe (columns hang 3 to 6 pixels down)
-        fringe = 3 + ((x * 3 + (x // 4) * 5 + 1) % 4)
-        if y < fringe:
-            # Grass fringe
-            tone = (n - 9) * 2
-            if y == fringe - 1:  # shadow under fringe
-                tone -= 16
-            return (max(0, min(255, 92 + tone)),
-                    max(0, min(255, 158 + tone)),
-                    max(0, min(255, 48 + tone // 2)))
-        # Dirt below fringe
-        tone = (n - 9) * 2
-        if (x * 5 + y * 7) % 13 == 0:
-            tone += 16
-        if (x * 11 + y * 3) % 17 == 0:
-            tone -= 18
-        return (max(0, min(255, 134 + tone)),
-                max(0, min(255, 90 + tone)),
-                max(0, min(255, 56 + tone // 2)))
+    if tile == 1:  # Grass side: soil wearing a ragged neutral overhang
+        return grass_side_pixel(x, y, n)
 
-    if tile == 2:  # Dirt: rich warm earth with distinct soil grains and pebbles
-        tone = (n - 9) * 2
-        if (x * 5 + y * 7) % 13 == 0:
-            tone += 16
-        if (x * 11 + y * 3) % 17 == 0:
-            tone -= 18
-        if (x == 4 and y == 9) or (x == 11 and y == 3):  # small pebble
-            return (110, 110, 110)
-        return (max(0, min(255, 134 + tone)),
-                max(0, min(255, 90 + tone)),
-                max(0, min(255, 56 + tone // 2)))
+    if tile == 2:  # Dirt: warm clumpy earth, shared with the grass side
+        return dirt_pixel(x, y)
+
+    if tile == 126:  # Grass fringe mask: black, its alpha is the whole point
+        return (0, 0, 0)
 
     if tile == 3:  # Stone: crisp retro stone with defined cracks, dark fissures and varied minerals
         patch = variation(x // 2, y // 2, 3, 5) - 2
@@ -953,17 +1093,8 @@ def color_for(tile: int, x: int, y: int) -> tuple[int, int, int]:
             return (16, 14, 12)
         return (0, 0, 0)  # transparent (alpha 0) via alpha_for
 
-    if tile == 6:  # Leaves: clustered foliage with 3 levels of depth and retro pixel holes
-        cluster = variation(x // 2, y // 2, 7, 13)
-        if cluster == 0 and ((x + y) % 3 == 0):
-            # Deeper shadow / cutout gap (alpha 0)
-            return (0, 0, 0)
-        tone = (n - 9) * 3 + (cluster - 6) * 5
-        if cluster >= 10:
-            tone += 16
-        return (max(0, min(255, 54 + tone)),
-                max(0, min(255, 132 + tone)),
-                max(0, min(255, 44 + tone // 2)))
+    if tile == 6:  # Leaves: neutral clustered foliage, the foliage tint colors it
+        return leaf_detail_pixel(tile, x, y, n)
 
     if tile == 7:  # Oak planks: vertical boards with grain and dark seams
         return plank_pixel(x, y, n - 9)

@@ -82,7 +82,9 @@ if ($Model -and (Test-Path $Profile)) {
 
 $sources = @(
     (Join-Path $root 'tests\automated_benchmark.c'),
+    (Join-Path $root 'src\game\shapes.c') `
     (Join-Path $root 'src\game\game.c'),
+    (Join-Path $root 'src\game\mobs.c'),
     (Join-Path $root 'src\game\save.c'),
     (Join-Path $root 'src\game\world.c'),
     (Join-Path $root 'src\game\region_store.c'),

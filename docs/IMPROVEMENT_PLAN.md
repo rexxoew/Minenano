@@ -23,7 +23,7 @@ Este documento estabelece as prioridades de intervenção no código do Minenano
 | IMP-09 | **P2** | Mundo/Blocos | Adição de `BLOCK_SAND` e `BLOCK_WATER` (fluido com física e render próprio) | **FEITO** (+ areia selecionável e tint subaquático) |
 | IMP-10 | **P2** | UI/Hotbar | Ícones texturizados na hotbar em vez de cores sólidas monocromáticas | **FEITO** |
 | IMP-11 | **P2** | Física | Suíte com os 6 testes obrigatórios de colisão (árvore, teto, degrau, desnível, água) | **FEITO** (+ arena determinística e sanidade do mundo) |
-| IMP-12 | **P3** | Mundo | Melhoria na variação procedural do relevo (praias, elevações naturais) | **FEITO** (mundo 128×48×128, seed, cavernas, minério) |
+| IMP-12 | **P3** | Mundo | Melhoria na variação procedural do relevo (praias, elevações naturais) | **FEITO** (mundo 864×864×128 em 54×54 colunas de 16×16, seed de 32 bits, streaming MNR2, cavernas, minérios, biomas, árvores e estruturas) |
 | IMP-13 | **P3** | UX | Opções de Inverter Eixo Y e sensibilidade no menu de pausa | **FEITO** (+ Inverter X, RENDER SIZE, FPS LIMIT) |
 | IMP-14 | **P4** | Áudio/Mobs | Sons e entidades dinâmicas (postergados para preservar CPU/RAM) | **PENDENTE** (segue postergado) |
 

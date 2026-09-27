@@ -36,10 +36,14 @@ int main(int argc, char **argv) {
         entry_vertical 0/1 (argv[18]): conditional section-entry vertical
              occupancy (default FAR preset). 0/1 forces it off/on so an A/B
              pair differs in this flag only; must be byte-identical.
+       hud 0/1 (argv[19]): the HUD layer (hotbar, held item, overlays). Absent
+             leaves it on, as the device shows it; 0 takes it off so a
+             material capture is only the world, which is what the staged
+             scenes (grass) measure.
        Camera scenes (overlay slot): seam, region, worldgen, flat, low, high,
-            far, sky, climbing, descending, water, border - see
+            far, sky, climbing, descending, water, border, grass - see
             tests/preview_scenes.c. UI overlays stay in this file. */
-    if (argc < 3 || argc > 19) return 2;
+    if (argc < 3 || argc > 20) return 2;
     if (!voxel_renderer_load_atlas(argv[2])) return 3;
     if (argc > 13) {
         const int pixels = atoi(argv[13]);
@@ -59,6 +63,7 @@ int main(int argc, char **argv) {
        off/on so an A/B capture pair differs in this one flag only. With the
        FAR pin below (steps/fog) both captures run the same budget. */
     if (argc > 18) voxel_renderer_set_section_entry_vertical(atoi(argv[18]) != 0);
+    if (argc > 19) voxel_renderer_set_hud_enabled(atoi(argv[19]) != 0);
     Fbdev fb = {0};
     fb.width = 240;
     fb.height = 240;
@@ -112,11 +117,10 @@ int main(int argc, char **argv) {
     if (argc > 6 && strcmp(argv[6], "mining") == 0) {
         /* Deterministic mining scene: a flat stone platform, a mid-progress
            target and live debris so capture shows cracks plus particles. */
-        const int cx = 432, cz = 432;
-        for (int z = cz - 4; z <= cz + 12; ++z)
-            for (int x = cx - 8; x <= cx + 8; ++x)
-                for (int y = 1; y < 40; ++y)
-                    (void)game_set_block(&game, x, y, z, BLOCK_AIR);
+        const int cx = 432, cz = 432;            for (int z = cz - 4; z <= cz + 12; ++z)
+                for (int x = cx - 8; x <= cx + 8; ++x)
+                    for (int y = 1; y < 40; ++y)
+                        (void)game_set_block(&game, x, y, z, BLOCK_AIR);
         for (int z = cz - 4; z <= cz + 12; ++z)
             for (int x = cx - 8; x <= cx + 8; ++x)
                 (void)game_set_block(&game, x, 4, z, BLOCK_STONE);

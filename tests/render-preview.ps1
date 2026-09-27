@@ -3,7 +3,7 @@ param(
     [double]$Pitch = -0.18,
     [double]$DayPhase = 0.35,
     [string]$OutputName = 'renderer-preview',
-    [ValidateSet('none', 'mining', 'crafting', 'furnace', 'inventory', 'worldgen', 'seam', 'region', 'flat', 'low', 'high', 'far', 'sky', 'climbing', 'descending', 'water', 'border', 'mainmenu', 'settings', 'status', 'modifier', 'perf')]
+    [ValidateSet('none', 'mining', 'crafting', 'furnace', 'inventory', 'worldgen', 'seam', 'region', 'flat', 'low', 'high', 'far', 'sky', 'climbing', 'descending', 'water', 'border', 'grass', 'beach', 'overlook', 'forest', 'mainmenu', 'settings', 'status', 'modifier', 'perf')]
     [string]$Overlay = 'none',
     [ValidateRange(0, 2)]
     [int]$RenderDist = 0,
@@ -40,7 +40,12 @@ param(
     # it off/on. Capture A and B must differ in this flag only, and the two
     # frames must be byte-identical.
     [ValidateRange(-1, 1)]
-    [int]$WaterResume = -1
+    [int]$WaterResume = -1,
+    # HUD layer: -1 leaves it on, as the device shows it; 0 takes it off so a
+    # material capture is world pixels only. The staged `grass` scene asks for
+    # 0: the hotbar sits exactly where its near ground is.
+    [ValidateRange(-1, 1)]
+    [int]$Hud = -1
 )
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
@@ -60,7 +65,9 @@ $png = Join-Path $root "build\$OutputName.png"
     -I (Join-Path $root 'src\renderer') `
     (Join-Path $root 'tests\render_preview.c') `
     (Join-Path $root 'tests\preview_scenes.c') `
+    (Join-Path $root 'src\game\shapes.c') `
     (Join-Path $root 'src\game\game.c') `
+    (Join-Path $root 'src\game\mobs.c') `
     (Join-Path $root 'src\game\save.c') `
     (Join-Path $root 'src\game\world.c') `
     (Join-Path $root 'src\game\region_store.c') `
@@ -91,6 +98,16 @@ if ($WaterResume -ge 0) {
     if ($PostFogCap -lt 0) { $exeArgs += '1' }
     if ($FrameCache -lt 0) { $exeArgs += '1' }
     $exeArgs += $WaterResume.ToString()
+}
+if ($Hud -ge 0) {
+    # hud is argv[19]: entry_vertical (argv[18]) has no "leave it alone" value
+    # in this harness, so its preset default is spelled out to keep the slots
+    # contiguous. Both optional slots ahead of it get filled too.
+    if ($PostFogCap -lt 0) { $exeArgs += '1' }
+    if ($FrameCache -lt 0) { $exeArgs += '1' }
+    if ($WaterResume -lt 0) { $exeArgs += '1' }
+    $exeArgs += '1'
+    $exeArgs += $Hud.ToString()
 }
 & $exe @exeArgs
 if ($LASTEXITCODE -ne 0) { throw 'Renderer preview failed.' }

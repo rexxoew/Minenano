@@ -11,7 +11,9 @@ $exe = Join-Path $testDir 'profile_stages.exe'
     -I (Join-Path $root 'include') -I (Join-Path $root 'src\game') `
     -I (Join-Path $root 'src\renderer') `
     (Join-Path $root 'tests\profile_stages.c') `
+    (Join-Path $root 'src\game\shapes.c') `
     (Join-Path $root 'src\game\game.c') `
+    (Join-Path $root 'src\game\mobs.c') `
     (Join-Path $root 'src\game\save.c') `
     (Join-Path $root 'src\renderer\sky.c') `
     (Join-Path $root 'src\renderer\voxel_renderer.c') -lm -o $exe

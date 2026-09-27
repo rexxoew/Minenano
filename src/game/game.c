@@ -1,4 +1,5 @@
 #include "game.h"
+#include "shapes.h"
 #include "worldgen.h"
 
 #include <math.h>
@@ -690,15 +691,54 @@ static int item_try_store(Game *game, const ItemEntity *item) {
     return take == item->count;
 }
 
-static int ground_support_y(const Game *game, float x, float y, float z) {
+/* Declared here because the surface helper below needs it and the collision
+   helpers that own it live further down the file. */
+static int block_volume_y(const Game *game, int bx, int y, int bz, float *lo,
+                          float *hi);
+
+/* Top of the collision volume supporting (x, z) at or below y, in world
+   coordinates. A full cube reports the cell top; a partial shape reports its
+   own, so an item dropped on a slab comes to rest at y+0.5 instead of floating
+   at y+1. The candidate is the first cell whose volume starts at or below y,
+   which is the same rule the player's own support uses. */
+static float ground_support_surface(const Game *game, float x, float y, float z) {
     const int bx = minenano_floorf(x);
     const int bz = minenano_floorf(z);
     int by = minenano_floorf(y - 0.05f);
     if (by < 0) by = 0;
-    if (by >= WORLD_HEIGHT) return WORLD_HEIGHT - 1;
-    for (int cy = by; cy >= 0; --cy)
-        if (game_block_is_solid(game_block(game, bx, cy, bz))) return cy + 1;
-    return 1;
+    if (by >= WORLD_HEIGHT) by = WORLD_HEIGHT - 1;
+    for (int cy = by; cy >= 0; --cy) {
+        float lo, hi;
+        if (!block_volume_y(game, bx, cy, bz, &lo, &hi)) continue;
+        if (lo <= y + 0.05f) return hi;
+    }
+    return 1.0f;
+}
+
+/* The same surface rounded up to a whole cell, for the mob module, whose
+   callback returns an int. Rounding up is what keeps mob behaviour identical
+   to what it was before shapes existed: a full cube's top is already whole, and
+   a slab or a snow layer still reports the cell above it. */
+static int ground_support_y(const Game *game, float x, float y, float z) {
+    return (int)ceilf(ground_support_surface(game, x, y, z));
+}
+
+/* A door is two cells tall, so breaking either half takes the other with it:
+   without this a broken door leaves its upper panel hanging in the air. It
+   returns untouched when the cell is not a door, so both break paths can call
+   it unconditionally. */
+static void remove_door_pair(Game *game, int x, int y, int z) {
+    if (shape_kind(game_block(game, x, y, z)) != SHAPE_KIND_DOOR) return;
+    uint8_t meta = 0;
+    if (world_get_meta(game->world, x, y, z, &meta) != WORLD_ACCESS_OK)
+        meta = 0;
+    const int other = (meta & SHAPE_META_DOOR_UPPER) ? y - 1 : y + 1;
+    (void)game_set_block(game, x, y, z, BLOCK_AIR);
+    (void)game_set_meta(game, x, y, z, 0);
+    if (other < 0 || other >= WORLD_HEIGHT) return;
+    if (shape_kind(game_block(game, x, other, z)) != SHAPE_KIND_DOOR) return;
+    (void)game_set_block(game, x, other, z, BLOCK_AIR);
+    (void)game_set_meta(game, x, other, z, 0);
 }
 
 static void item_entities_update(Game *game, float dt) {
@@ -718,9 +758,10 @@ static void item_entities_update(Game *game, float dt) {
         item->vy -= ITEM_GRAVITY * dt;
         if (item->vy < ITEM_TERMINAL_VY) item->vy = ITEM_TERMINAL_VY;
         float next_y = item->y + item->vy * dt;
-        const int ground = ground_support_y(game, item->x, next_y, item->z);
-        if (next_y < (float)ground + 0.05f && item->vy < 0.0f) {
-            next_y = (float)ground + 0.05f;
+        const float ground =
+            ground_support_surface(game, item->x, next_y, item->z);
+        if (next_y < ground + 0.05f && item->vy < 0.0f) {
+            next_y = ground + 0.05f;
             item->vy = 0.0f;
             item->vx *= 0.55f;
             item->vz *= 0.55f;
@@ -758,6 +799,134 @@ static void item_entities_update(Game *game, float dt) {
     for (int i = 0; i < ITEM_ENTITY_LIMIT; ++i)
         if (game->items[i].alive) highest = i + 1;
     game->item_count = (uint8_t)highest;
+}
+
+/* ------------------------------------------------------------------------- */
+/* Mobs (B5 wiring)                                                          */
+/* ------------------------------------------------------------------------- */
+
+/* Night is the quarter of the cycle around midnight: sunrise is 0.25, noon is
+   0.5 and sunset is 0.75, so the day runs 0.25..0.75 and the rest is dark. */
+static int mob_is_night(const Game *game) {
+    return game != NULL &&
+           (game->day_phase >= 0.75f || game->day_phase < 0.25f);
+}
+
+/* A quiet world repopulates slowly: one ambient spawn check every 20 s with
+   three deterministic attempts, so a full 24-mob pool takes on the order of
+   two in-game days to fill — and it stays well inside the render budget. */
+#define MOB_SPAWN_INTERVAL_SECONDS 20.0f
+#define MOB_SPAWN_ATTEMPTS 3
+/* Melee range: one block past the block-mining reach, so a mob can be hit
+   without standing close enough to be hit back first. */
+#define MOB_MELEE_REACH 4.0f
+
+static int mobs_solid_at(void *ctx, int x, int y, int z) {
+    const Game *game = (const Game *)ctx;
+    if (!game) return 0;
+    const uint8_t id = game_block(game, x, y, z);
+    return id != BLOCK_AIR && id != BLOCK_WATER &&
+           id != BLOCK_FLOWING_WATER && id != BLOCK_FLOWING_LAVA &&
+           id != BLOCK_STATIONARY_LAVA && id != BLOCK_FIRE &&
+           game_block_is_solid(id);
+}
+
+static int mobs_free_at(void *ctx, int x, int y, int z) {
+    const Game *game = (const Game *)ctx;
+    if (!game) return 0;
+    if (y < 0 || y >= WORLD_HEIGHT) return 0;
+    return !mobs_solid_at(ctx, x, y, z);
+}
+
+static int mobs_ground_y(void *ctx, float x, float z, float from_y) {
+    const Game *game = (const Game *)ctx;
+    if (!game || !game->world) return -1000000;
+    /* Only the resident window has honest terrain: an unloaded column reads
+       back as bedrock at every height, which would perch mobs on a fake
+       ceiling at the streaming border. */
+    if (!world_chunk_is_ready(game->world, minenano_floorf(x) >> 4,
+                              minenano_floorf(z) >> 4))
+        return -1000000;
+    return ground_support_y(game, x, from_y, z);
+}
+
+static int mobs_light_at(void *ctx, int x, int y, int z) {
+    const Game *game = (const Game *)ctx;
+    uint8_t value = 0;
+    if (!game || !game->world) return 15;
+    if (world_get_light(game->world, x, y, z, &value) != WORLD_ACCESS_OK) {
+        /* No light volume here (or lighting off): fall back to what the sky
+           says, so day still counts as lit for the spawn rules. */
+        return mob_is_night(game) ? 0 : 15;
+    }
+    const int sky = (value & WORLD_LIGHT_SKY_MASK) >> WORLD_LIGHT_SKY_SHIFT;
+    const int block = value & WORLD_LIGHT_BLOCK_MASK;
+    return sky > block ? sky : block;
+}
+
+static int mobs_damage_player(void *ctx, int amount) {
+    Game *game = (Game *)ctx;
+    if (!game) return 0;
+    /* game_damage already refuses creative and announces a death, so the
+       callback is one line: the rules live in one place. */
+    game_damage(game, amount);
+    return 1;
+}
+
+/* What a death leaves behind. The item system (B1) can only express what it
+   can store, and that is eight materials plus the placeable block catalog:
+   wool is exactly representable (a sheep), marrow for the rest is not (no
+   feathers, string, gunpowder, leather or porkchop ids), so every other kill
+   is a clean kill with no drop. EXPANDING the material table is the named
+   next step; it needs a tail in the save format for the new ids. */
+static void mobs_on_death(void *ctx, uint8_t type, float x, float y, float z) {
+    Game *game = (Game *)ctx;
+    if (!game || type != MOB_SHEEP) return;
+    (void)game_spawn_item(game, RECIPE_BLOCK, BLOCK_WOOL, 1, x + 0.5f,
+                          y + 0.6f, z + 0.5f);
+}
+
+static MobContext mobs_context(Game *game) {
+    MobContext ctx;
+    memset(&ctx, 0, sizeof(ctx));
+    ctx.ctx = game;
+    ctx.solid_at = mobs_solid_at;
+    ctx.free_at = mobs_free_at;
+    ctx.light_at = mobs_light_at;
+    ctx.ground_y = mobs_ground_y;
+    if (game) {
+        ctx.player_x = game->x;
+        ctx.player_y = game->y - PLAYER_EYE_HEIGHT;
+        ctx.player_z = game->z;
+    }
+    ctx.damage_player = mobs_damage_player;
+    ctx.on_death = mobs_on_death;
+    return ctx;
+}
+
+static void mobs_update_game(Game *game, float dt) {
+    MobContext ctx = mobs_context(game);
+    mobs_update(&game->mobs, &ctx, dt);
+    game->mob_spawn_timer -= dt;
+    if (game->mob_spawn_timer > 0.0f) return;
+    game->mob_spawn_timer = MOB_SPAWN_INTERVAL_SECONDS;
+    mobs_try_spawn(&game->mobs, &ctx, game->seed, mob_is_night(game),
+                   MOB_SPAWN_ATTEMPTS);
+}
+
+/* Whole-heart damage by tool. Beta used half-heart steps; whole hearts are
+   what reads on a 240x240 health bar. Swords carry the tool's tier; every
+   other held object (and bare hands) hits for one, exactly like digging air
+   with it would suggest. */
+static int mob_melee_damage(const Game *game) {
+    if (!game || game->tool_kind != TOOL_SWORD) return 1;
+    switch (game->pickaxe_tier) {
+        case PICKAXE_WOOD: return 2;
+        case PICKAXE_STONE: return 3;
+        case PICKAXE_IRON: return 3;
+        case PICKAXE_DIAMOND: return 4;
+        default: return 1;
+    }
 }
 
 /* ------------------------------------------------------------------------- */
@@ -870,6 +1039,7 @@ WorldAccess game_set_meta(Game *game, int x, int y, int z, uint8_t value) {
    fills in over the following frames. */
 static void game_step_lod(Game *game) {
     if (game && game->lod) (void)lod_stream_step(game->lod);
+    if (game && game->lod2) (void)lod2_stream_step(game->lod2);
 }
 
 /* Resident set size in KiB, or 0 where the platform cannot say. On Linux the
@@ -975,22 +1145,56 @@ static uint32_t hash_u32(uint32_t value) {
 /* Collision helpers                                                         */
 /* ------------------------------------------------------------------------- */
 
-/* Finds the solid ground block directly supporting (x, z) at or below feet_y */
-static int ground_y_at(const Game *game, float x, float z, float feet_y) {
+/* Vertical extent of the collision volume at (bx, y, bz), in world
+   coordinates. A full cube spans its whole cell; a partial shape spans its own
+   boxes, so a bottom slab runs y..y+0.5 rather than y..y+1. Returns 0 for a
+   block with no collision volume. Metadata is read only for blocks that
+   actually have a partial shape, which is a handful of cells per frame. */
+static int block_volume_y(const Game *game, int bx, int y, int bz, float *lo,
+                          float *hi) {
+    const uint8_t id = game_block(game, bx, y, bz);
+    if (!game_block_is_solid(id)) return 0;
+    if (shape_is_full(id)) {
+        *lo = (float)y;
+        *hi = (float)(y + 1);
+        return 1;
+    }
+    uint8_t meta = 0;
+    if (world_get_meta(game->world, bx, y, bz, &meta) != WORLD_ACCESS_OK)
+        meta = 0;
+    ShapeBox boxes[SHAPE_MAX_BOXES];
+    const int count = shape_boxes(id, meta, boxes, SHAPE_MAX_BOXES);
+    if (count <= 0) return 0;
+    float lowest = boxes[0].y0, highest = boxes[0].y1;
+    for (int i = 1; i < count; ++i) {
+        if (boxes[i].y0 < lowest) lowest = boxes[i].y0;
+        if (boxes[i].y1 > highest) highest = boxes[i].y1;
+    }
+    *lo = (float)y + lowest;
+    *hi = (float)y + highest;
+    return 1;
+}
+
+/* Returns the top surface Y of the solid ground beneath (x, z).
+   The candidate is the first cell whose collision volume STARTS at or below
+   the feet, and the surface is that volume's top. Testing the bottom rather
+   than the top is what makes both edge cases come out right: a player standing
+   in the empty lower half of an upper slab's cell is not caught by it and
+   falls to the floor underneath, while a player who overshot a landing (up to
+   a full step's fall, which is far larger than any tolerance) is inside the
+   volume he is falling onto and is caught by it. */
+static float ground_surface_at(const Game *game, float x, float z, float feet_y) {
     const int bx = minenano_floorf(x);
     const int bz = minenano_floorf(z);
     int start_y = minenano_floorf(feet_y - 0.01f);
     if (start_y >= WORLD_HEIGHT - 1) start_y = WORLD_HEIGHT - 2;
     if (start_y < 0) start_y = 0;
     for (int y = start_y; y >= 0; --y) {
-        if (game_block_is_solid(game_block(game, bx, y, bz))) return y;
+        float lo, hi;
+        if (!block_volume_y(game, bx, y, bz, &lo, &hi)) continue;
+        if (lo <= feet_y + 0.05f) return hi;
     }
-    return 0;
-}
-
-/* Returns the top surface Y of the solid ground beneath (x, z) */
-static float ground_surface_at(const Game *game, float x, float z, float feet_y) {
-    return (float)(ground_y_at(game, x, z, feet_y) + 1);
+    return 1.0f;   /* no support found: the world floor, as before the shapes */
 }
 
 /* Evaluates the highest solid support surface beneath the player's base */
@@ -1008,23 +1212,46 @@ static float player_support_surface(const Game *game, float x, float z, float fe
     return highest;
 }
 
-/* Checks clearance for 2-block tall player body (feet to head) at the given feet level */
+/* Checks clearance for 2-block tall player body (feet to head) at the given feet level.
+   A full cube blocks its whole cell; a partial shape blocks only its own
+   boxes, so a body can stand in the empty half of a slab's cell and the corner
+   of a fence's. The solidity gate stays game_block_is_solid(), which is what
+   keeps the torch passable: it carries no SOLID flag and so never reaches the
+   geometry test. */
 static int clear_player_at(const Game *game, float x, float z, float feet_y) {
-    const float offsets[4][2] = {{-PLAYER_RADIUS, -PLAYER_RADIUS},
-                                 {-PLAYER_RADIUS,  PLAYER_RADIUS},
-                                 { PLAYER_RADIUS, -PLAYER_RADIUS},
-                                 { PLAYER_RADIUS,  PLAYER_RADIUS}};
-    const int bottom = minenano_floorf(feet_y + 0.02f);
-    const int top = minenano_floorf(feet_y + PLAYER_HEIGHT - 0.02f);
+    const float lo_x = x - PLAYER_RADIUS, hi_x = x + PLAYER_RADIUS;
+    const float lo_z = z - PLAYER_RADIUS, hi_z = z + PLAYER_RADIUS;
+    const float lo_y = feet_y + 0.02f;
+    const float hi_y = feet_y + PLAYER_HEIGHT - 0.02f;
     /* Must use the live world height (128), not the legacy 48-block alias:
        clamping to the old ceiling rejected every pose above y~46 and froze
        movement and jumping at any normal spawn. */
+    const int bottom = minenano_floorf(lo_y);
+    const int top = minenano_floorf(hi_y);
     if (bottom < 0 || top >= WORLD_HEIGHT) return 0;
-    for (int i = 0; i < 4; ++i) {
-        const int bx = minenano_floorf(x + offsets[i][0]);
-        const int bz = minenano_floorf(z + offsets[i][1]);
-        for (int y = bottom; y <= top; ++y) {
-            if (game_block_is_solid(game_block(game, bx, y, bz))) return 0;
+    const int bx0 = minenano_floorf(lo_x), bx1 = minenano_floorf(hi_x);
+    const int bz0 = minenano_floorf(lo_z), bz1 = minenano_floorf(hi_z);
+    for (int bx = bx0; bx <= bx1; ++bx) {
+        for (int bz = bz0; bz <= bz1; ++bz) {
+            for (int y = bottom; y <= top; ++y) {
+                const uint8_t id = game_block(game, bx, y, bz);
+                if (!game_block_is_solid(id)) continue;
+                if (shape_is_full(id)) return 0;
+                uint8_t meta = 0;
+                if (world_get_meta(game->world, bx, y, bz, &meta) !=
+                    WORLD_ACCESS_OK)
+                    meta = 0;
+                ShapeBox boxes[SHAPE_MAX_BOXES];
+                const int count =
+                    shape_boxes(id, meta, boxes, SHAPE_MAX_BOXES);
+                for (int i = 0; i < count; ++i) {
+                    const ShapeBox *b = &boxes[i];
+                    if (hi_x > (float)bx + b->x0 && lo_x < (float)bx + b->x1 &&
+                        hi_y > (float)y + b->y0 && lo_y < (float)y + b->y1 &&
+                        hi_z > (float)bz + b->z0 && lo_z < (float)bz + b->z1)
+                        return 0;
+                }
+            }
         }
     }
     return 1;
@@ -1262,6 +1489,15 @@ int game_alloc(Game *game) {
         game->world = NULL;
         return 0;
     }
+    /* LOD2 visual-only cache (prototype): same seed, rebuilt on demand,
+       never saved. Failure here must not take down LOD1/world. */
+    {
+        Lod2Config lod2_config;
+        memset(&lod2_config, 0, sizeof(lod2_config));
+        lod2_config.seed = 0;
+        lod2_config.generator_version = MINENANO_WORLDGEN_VERSION;
+        if (!lod2_create(&lod2_config, &game->lod2)) game->lod2 = NULL;
+    }
     game_attach_storage(game);
     game->seed = 0;
     game->day_phase = 0.25f;
@@ -1317,6 +1553,8 @@ int game_alloc(Game *game) {
     memset(game->items, 0, sizeof(game->items));
     game->item_count = 0;
     memset(game->break_particles, 0, sizeof(game->break_particles));
+    mobs_init(&game->mobs);
+    game->mob_spawn_timer = MOB_SPAWN_INTERVAL_SECONDS;
     game->changed_blocks = 0;
     game->saved_changed_blocks = 0;
     game->state_revision = 0;
@@ -1351,6 +1589,10 @@ void game_free(Game *game) {
         lod_destroy(game->lod);
         game->lod = NULL;
     }
+    if (game->lod2) {
+        lod2_destroy(game->lod2);
+        game->lod2 = NULL;
+    }
 }
 
 int game_new_world(Game *game, uint32_t seed) {
@@ -1368,6 +1610,10 @@ int game_new_world(Game *game, uint32_t seed) {
     if (game->lod) {
         lod_set_seed(game->lod, seed);
         lod_request_window(game->lod, WORLD_WIDTH / 2, WORLD_DEPTH / 2);
+    }
+    if (game->lod2) {
+        lod2_set_seed(game->lod2, seed);
+        lod2_request_window(game->lod2, WORLD_WIDTH / 2, WORLD_DEPTH / 2);
     }
     /* Spawn selection reads terrain, so it cannot run yet: it waits for the
        window, exactly like a load's pose recovery. The frame loop streams the
@@ -1431,6 +1677,8 @@ int game_new_world(Game *game, uint32_t seed) {
     memset(game->items, 0, sizeof(game->items));
     game->item_count = 0;
     memset(game->break_particles, 0, sizeof(game->break_particles));
+    mobs_init(&game->mobs);
+    game->mob_spawn_timer = MOB_SPAWN_INTERVAL_SECONDS;
     return 1;
 }
 
@@ -1827,6 +2075,49 @@ static int furnace_transfer(Game *game, FurnaceEntity *f, int slot) {
     return 0;
 }
 
+/* 1 when a cell ends a targeting ray. Water, lava, fire and the portal are
+   looked through so the ray reaches whatever is behind them; a plant or a pane
+   is not, which is what makes tall grass snag the crosshair the way it does in
+   the era. One list, so the block target and the mob aim stop in the same
+   place. */
+static int ray_stops_at(uint8_t id) {
+    switch (id) {
+        case BLOCK_AIR:
+        case BLOCK_WATER:
+        case BLOCK_FLOWING_WATER:
+        case BLOCK_FLOWING_LAVA:
+        case BLOCK_STATIONARY_LAVA:
+        case BLOCK_FIRE:
+        case BLOCK_MOVING_BLOCK:
+        case BLOCK_NETHER_PORTAL:
+            return 0;
+        default:
+            return 1;
+    }
+}
+
+/* 1 when nothing solid stands between two points. A 0.25-block march: finer
+   than a cell, so it cannot tunnel through a one-block wall, and only run when
+   there is a living body to reach in the first place. */
+static int game_line_of_sight(const Game *game, float x0, float y0, float z0,
+                              float x1, float y1, float z1) {
+    const float dx = x1 - x0;
+    const float dy = y1 - y0;
+    const float dz = z1 - z0;
+    const int steps = (int)(sqrtf(dx * dx + dy * dy + dz * dz) * 4.0f) + 1;
+    /* `i < steps` deliberately stops one sample short: the far end is the open
+       air the mob's own body occupies. */
+    for (int i = 1; i < steps; ++i) {
+        const float t = (float)i / (float)steps;
+        const uint8_t id =
+            game_block(game, minenano_floorf(x0 + dx * t),
+                       minenano_floorf(y0 + dy * t),
+                       minenano_floorf(z0 + dz * t));
+        if (ray_stops_at(id)) return 0;
+    }
+    return 1;
+}
+
 int game_ray_target(const Game *game, int *hit_x, int *hit_y, int *hit_z,
                     int *last_x, int *last_y, int *last_z) {
     const float dx = sinf(game->yaw) * cosf(game->pitch);
@@ -1844,20 +2135,37 @@ int game_ray_target(const Game *game, int *hit_x, int *hit_y, int *hit_z,
     float ty = dy < 0.0f ? (game->y - (float)y) * ddy : ((float)y + 1.0f - game->y) * ddy;
     float tz = dz < 0.0f ? (game->z - (float)z) * ddz : ((float)z + 1.0f - game->z) * ddz;
     *last_x = x; *last_y = y; *last_z = z;
+    /* Distance at which the ray entered the current cell, so a partial shape
+       can be tested against the cell's own passage rather than the whole ray. */
+    float travelled = 0.0f;
     for (int step = 0; step < 32; ++step) {
         if (tx > REACH && ty > REACH && tz > REACH) break;
-        const uint8_t b = game_block(game, x, y, z);
-        if (b != BLOCK_AIR && b != BLOCK_WATER &&
-            b != BLOCK_FLOWING_WATER && b != BLOCK_FLOWING_LAVA &&
-            b != BLOCK_STATIONARY_LAVA && b != BLOCK_FIRE &&
-            b != BLOCK_MOVING_BLOCK && b != BLOCK_NETHER_PORTAL) {
-            *hit_x = x; *hit_y = y; *hit_z = z;
-            return 1;
+        const uint8_t id = game_block(game, x, y, z);
+        if (ray_stops_at(id)) {
+            int stops = 1;
+            /* A block that does not fill its cell only stops the ray when the
+               ray actually meets its geometry, so a slab is not targetable
+               through the half of the cell it leaves empty. */
+            if (!shape_is_full(id)) {
+                uint8_t meta = 0;
+                if (world_get_meta(game->world, x, y, z, &meta) !=
+                    WORLD_ACCESS_OK)
+                    meta = 0;
+                const float cell_exit =
+                    tx < ty ? (tx < tz ? tx : tz) : (ty < tz ? ty : tz);
+                stops = shape_ray_hits(id, meta, (float)x, (float)y, (float)z,
+                                       game->x, game->y, game->z, dx, dy, dz,
+                                       travelled, cell_exit);
+            }
+            if (stops) {
+                *hit_x = x; *hit_y = y; *hit_z = z;
+                return 1;
+            }
         }
         *last_x = x; *last_y = y; *last_z = z;
-        if (tx < ty && tx < tz) { x += sx; tx += ddx; }
-        else if (ty < tz) { y += sy; ty += ddy; }
-        else { z += sz; tz += ddz; }
+        if (tx < ty && tx < tz) { x += sx; travelled = tx; tx += ddx; }
+        else if (ty < tz) { y += sy; travelled = ty; ty += ddy; }
+        else { z += sz; travelled = tz; tz += ddz; }
     }
     return 0;
 }
@@ -1944,6 +2252,7 @@ static void break_target(Game *game) {
             /* Stone by hand: it still breaks (and wears the tool), but the
                drop rules say nothing comes out. Gated ores and obsidian stay
                intact — break_will_remove already sent those back above. */
+            remove_door_pair(game, hx, hy, hz);
             (void)game_set_block(game, hx, hy, hz, BLOCK_AIR);
             (void)game_set_meta(game, hx, hy, hz, 0);
             emit_break_particles(game, harvested, hx, hy, hz,
@@ -1971,6 +2280,7 @@ static void break_target(Game *game) {
         }
         /* The block always breaks; drops land as item entities so a full
            inventory never erases the harvest. */
+        remove_door_pair(game, hx, hy, hz);
         (void)game_set_block(game, hx, hy, hz, BLOCK_AIR);
         (void)game_set_meta(game, hx, hy, hz, 0);
         emit_break_particles(game, harvested, hx, hy, hz,
@@ -2000,6 +2310,23 @@ static void break_target(Game *game) {
     }
 }
 
+/* Metadata a newly placed block carries. Only stairs and doors are oriented,
+   and both use the convention shapes.c documents: the facing is the horizontal
+   half of the cell the player is looking INTO, counter-clockwise seen from
+   above — 0 = -Z, 1 = +X, 2 = +Z, 3 = -X. A staircase's step therefore lands
+   on the far side from the player, so it can be walked up from where they
+   stand, and a door's hinge edge follows the same rule. Every other block
+   stores 0, which is exactly what every block stored before this existed. */
+static uint8_t placement_meta(const Game *game) {
+    const int kind = shape_kind(game->selected_block);
+    if (kind != SHAPE_KIND_STAIRS && kind != SHAPE_KIND_DOOR) return 0;
+    const float dx = sinf(game->yaw);
+    const float dz = cosf(game->yaw);
+    const int facing = fabsf(dx) > fabsf(dz) ? (dx > 0.0f ? 1 : 3)
+                                             : (dz > 0.0f ? 2 : 0);
+    return (uint8_t)(kind == SHAPE_KIND_DOOR ? (facing << 2) : facing);
+}
+
 /* Returns why the block did not appear, so the caller can say so. */
 static InteractResult place_target(Game *game) {
     int hx, hy, hz, lx, ly, lz;
@@ -2024,10 +2351,22 @@ static InteractResult place_target(Game *game) {
         lz < 0 || lz >= WORLD_DEPTH)
         return INTERACT_REFUSED;
     /* UNLOADED must reject placement: outside bounds already filtered. */
+    const uint8_t meta = placement_meta(game);
     if (game_set_block(game, lx, ly, lz, game->selected_block) !=
         WORLD_ACCESS_OK)
         return INTERACT_REFUSED;
-    (void)game_set_meta(game, lx, ly, lz, 0);
+    (void)game_set_meta(game, lx, ly, lz, meta);
+    /* A door is two cells tall: the upper half is the same block with the upper
+       bit set, so the panel spans both and the doorway is a body high. It goes
+       in only when there is room — a door with a block above stays one cell,
+       which is exactly what it was before this existed. */
+    if (shape_kind(game->selected_block) == SHAPE_KIND_DOOR &&
+        ly + 1 < WORLD_HEIGHT && game_block(game, lx, ly + 1, lz) == BLOCK_AIR) {
+        if (game_set_block(game, lx, ly + 1, lz, game->selected_block) ==
+            WORLD_ACCESS_OK)
+            (void)game_set_meta(game, lx, ly + 1, lz,
+                                (uint8_t)(meta | SHAPE_META_DOOR_UPPER));
+    }
     /* Creative has unlimited blocks; survival consumes one from the stack. */
     if (!creative_place && game->inventory[game->selected_block] > 0)
         game->inventory[game->selected_block]--;
@@ -2387,6 +2726,10 @@ void game_update(Game *game, uint32_t held, uint32_t pressed, float dt) {
     furnace_tick(game, dt);
     autosave_update(game, dt);
     survival_tick(game, dt);
+    /* Ambient mobs are behind `mobs_enabled`. When 1 they spawn and update
+       before the item physics, which is the order that makes a fresh kill's
+       drops settle in the same frame. */
+    if (game->mobs_enabled) mobs_update_game(game, dt);
     item_entities_update(game, dt);
     /* Debris only ages during play: pause and inventory frames already
        returned above, matching the item-entity behavior. */
@@ -2425,6 +2768,9 @@ void game_update(Game *game, uint32_t held, uint32_t pressed, float dt) {
     if (game->lod)
         lod_request_window(game->lod, minenano_floorf(game->x),
                            minenano_floorf(game->z));
+    if (game->lod2)
+        lod2_request_window(game->lod2, minenano_floorf(game->x),
+                            minenano_floorf(game->z));
 
     if (game->inventory_open) {
         const uint32_t nav_pressed = pressed |
@@ -2707,7 +3053,28 @@ void game_update(Game *game, uint32_t held, uint32_t pressed, float dt) {
         game_notify(game, STATUS_NEEDS_PICKAXE);
     if (action_bits & INPUT_BREAK) {
         const int has_target = game->target_x >= 0;
-        if (!has_target) {
+        /* Melee first: a living body within reach and in the open air in front
+           of the crosshair makes the press a swing instead of a dig. Reach is
+           the mob module's rule (it owns bodies) and the line of sight is this
+           layer's (it owns the world), so a mob behind a wall can neither take
+           the hit nor steal the press from the block behind it. */
+        MobContext mctx = mobs_context(game);
+        const int aim_slot =
+            mobs_nearest_within(&game->mobs, &mctx, MOB_MELEE_REACH);
+        const int swing =
+            aim_slot >= 0 &&
+            game_line_of_sight(game, game->x, game->y, game->z,
+                               game->mobs.mobs[aim_slot].x,
+                               game->mobs.mobs[aim_slot].y + 1.0f,
+                               game->mobs.mobs[aim_slot].z) &&
+            mobs_damage_slot(&game->mobs, &mctx, aim_slot,
+                             mob_melee_damage(game));
+        if (swing) {
+            game->held_swing = 1.0f;   /* view-model pulse */
+            game->mining_progress = 0.0f;
+            game->mining_x = game->mining_y = game->mining_z = -1;
+            game->mining_block = BLOCK_AIR;
+        } else if (!has_target) {
             game->mining_progress = 0.0f;
             game->mining_x = game->mining_y = game->mining_z = -1;
             game->mining_block = BLOCK_AIR;

@@ -6,6 +6,8 @@
 
 #include "calib.h"
 #include "lod.h"
+#include "lod2.h"
+#include "mobs.h"
 #include "world.h"
 
 /* The legacy 128x48x128 aliases (WORLD_X/WORLD_Y/WORLD_Z/WORLD_VOLUME) were
@@ -505,6 +507,10 @@ typedef struct Game {
        coordinates alone so it can show terrain far outside `world`'s window
        without adding a single detailed column. May be NULL when disabled. */
     Lod *lod;
+    /* Distant LOD2 visual-only aggregation (PROTOTYPE, default off in the
+       renderer). Rebuilt from the seed like LOD1; never saved, never gameplay.
+       May be NULL when disabled. */
+    struct Lod2 *lod2;
     /* Streaming state for the boot overlay / pause HUD. */
     uint8_t loading_window;
     uint8_t saving_window;
@@ -532,6 +538,19 @@ typedef struct Game {
     /* Counts down while a hardness block is being mined so the mining loop
        emits one flake per MINING_PARTICLE_INTERVAL. Never serialized. */
     float mining_particle_timer;
+    /* B5 mobs: a tiny deterministic population driven by the world seed. The
+       pool is value state (never allocated) and is deliberately not saved:
+       living things scatter on reload, which old region files kept as blocks
+       stay as blocks — nobody ever depends on a mob being where they were. */
+    MobPool mobs;
+    /* Spawn cadence in seconds; counts down while the window is resident. */
+    float mob_spawn_timer;
+    /* B5 wiring gate. 0 is a quiet world — what every host suite wants, since
+       unprompted entities that stumble into melee range would make pre-existing
+       checks (mining, drops, saves) flaky by changing the targeted-block and
+       inventory outcomes. 1 lets ambient spawning and ambient mob AI run, and
+       is what `src/main.c` sets for the shipping session. */
+    uint8_t mobs_enabled;
     /* The currently equipped tool: which one (`tool_kind`) and its material
        tier plus remaining uses. Crafting a tool equips it; a tool that reaches
        zero durability is lost and the slot empties. */
