@@ -34,7 +34,7 @@ static int failures;
 
 static void drain(Game *game) {
     for (int i = 0; i < STREAM_BUDGET; ++i) {
-        const WorldStepResult r = game_world_stream_step(game);
+        const WorldStepResult r = game_load_progress(game);
         if (r == WORLD_STEP_READY && world_light_pending(game->world) == 0)
             return;
         if (r == WORLD_STEP_ERROR) break;

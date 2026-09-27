@@ -73,7 +73,7 @@ static void stream_windows(Game *game) {
     world_request_window(game->world, minenano_floorf(game->x) >> 4,
                          minenano_floorf(game->z) >> 4);
     for (int i = 0; i < 300000; ++i) {
-        const WorldStepResult r = game_world_stream_step(game);
+        const WorldStepResult r = game_load_progress(game);
         if (r == WORLD_STEP_READY || r == WORLD_STEP_ERROR) break;
     }
     lod_request_window(game->lod, minenano_floorf(game->x),

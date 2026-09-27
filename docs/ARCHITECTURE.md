@@ -62,10 +62,20 @@ Minenano separates its systems into modular layers designed for zero external de
      `clear_player_at` guards the body volume against low ceilings and overhangs.
    - `BLOCK_WATER` is not solid: it resists movement, allows swimming, and is
      detected at the feet, waist and eye so the renderer can tint the screen.
-   - `interact` drives both breaking (stone drops cobblestone) and placing, and is
-     called on an initial press plus a repeat timer while the button is held.
+   - Breaking and placing are **separate functions with separate contracts**.
+     `break_target` returns nothing: a broken block is its own feedback (it
+     disappears, and the crack overlay makes the wait visible). `place_target`
+     returns an `InteractResult` — `NO_TARGET`, `BLOCKED` (the player's own
+     body), `NO_STOCK` (survival, empty stack), `REFUSED` (occupied, outside
+     the world, not placeable) — because a block that never appears is
+     invisible without one. `placement_status` is the single mapping from that
+     result to the toast, and `game_update` announces a refusal once per press
+     (a held button repeats every 0.22 s and must not repeat the sentence).
+   - `game_notify` / `game_notify_for` are the only writers of the status
+     toast; `game_status_is_bad` is the only list of which messages are
+     failures, and both the in-game HUD and the title screen read it.
    - `game_update` also owns the pause-menu state machine, the autosave timer and
-     the transient status toast.
+     the expiry of the transient status toast.
 
 2. **World layer (`src/game/world.c`, `src/game/worldgen.c`):**
    - `World` owns a fixed pool of 25 chunk columns (5x5 window), a scratch
@@ -88,7 +98,27 @@ Minenano separates its systems into modular layers designed for zero external de
      structures) that matches section generation byte for byte, which is what
      keeps chunk borders seam-free.
 
-3. **Persistence (`src/game/save.c`, `src/game/region_store.c`):**
+3. **Starting and loading a world (one owner each):**
+   - `game_new_world(game, seed)` **requests** a world and returns: it re-keys
+     the region layer and the distant cache, resets the player state and sets
+     `needs_spawn_search`. It does not stream, and it does not choose a spawn.
+     Choosing a spawn reads terrain, so it waits for the window like every
+     other decision that needs resident data.
+   - `game_load_progress` is the single streaming entry point. One call is one
+     unit of world work plus one of distant work; when the requested window is
+     resident it runs the deferred pose decision (`settle_pose_after_window`:
+     the spawn search for a new world, the safe-pose recovery for a load) and
+     sets `world_ready`, which is what lets physics resume. The frame loop, the
+     boot/continue overlay and the save/exit drains all pump this one function;
+     there is deliberately no second, "raw" streaming call, because a caller
+     that pumped the world without it would leave the player at an unresolved
+     pose (the two-function split used to hide exactly that).
+   - Consequence: creating a world no longer blocks the frame loop for the
+     whole 5x5 window. `game_init` still returns a playable world by draining
+     through the same function, so a headless caller keeps its contract while
+     the interactive path stays frame-by-frame.
+
+4. **Persistence (`src/game/save.c`, `src/game/region_store.c`):**
    - **MNR2** replaces the old full-world v12 format. `world.dat` holds the
      global manifest (magic/version, 864/128/864 dimensions, seed, generator
      version, player pose, inventories, tools, bounded drops and day phase)
@@ -102,7 +132,7 @@ Minenano separates its systems into modular layers designed for zero external de
      parsed. `resolve_save_dir` still probes a ladder of writable directories,
      and player preferences stay in `minenano.cfg`.
 
-4. **Software Renderer (`src/renderer/voxel_renderer.c`):**
+5. **Software Renderer (`src/renderer/voxel_renderer.c`):**
    - Builds the camera basis (`fw`, `rt`, `up`) once per frame and walks the screen
      with an affine per-pixel ray increment.
    - `cast` resolves the resident chunk column once and indexes its contiguous
@@ -152,6 +182,12 @@ Minenano separates its systems into modular layers designed for zero external de
    - The internal resolution is a runtime value; when it matches the framebuffer
      the frame is written directly into the back buffer, otherwise the allocated
      scaling tables resample it.
+   - **`world_ready == 0` draws the loading screen, not the world.** While a
+     window streams, every unloaded cell reads as bedrock, so a world frame is
+     mostly haze and cannot tell the player whether the microSD is slow or the
+     process is wedged. `draw_loading_screen` shows which transition is running
+     (`needs_spawn_search` → GENERATING, otherwise LOADING) and the real
+     progress: `world_ready_count` out of `WORLD_CACHE_COLUMNS`.
    - `src/renderer/sky.c` prepares palette, sun/moon directions and six face
      lights once per frame. Missed rays sample the sky gradient, moving pixel
      clouds, square sun/moon and night stars; DDA hits naturally cover these
@@ -170,13 +206,13 @@ Minenano separates its systems into modular layers designed for zero external de
    - HUD, hotbar, inventory and the pause menu are drawn with a 5x7 bitmap font
      plus 8x8 textured item icons sampled from the atlas.
 
-5. **Framebuffer Interface (`src/platform/rg_nano/fbdev.c`):**
+6. **Framebuffer Interface (`src/platform/rg_nano/fbdev.c`):**
    - Memory-maps `/dev/fb0` and queries its geometry and channel bitfields.
    - Uses a dedicated 16-bit RGB565 fast path with bit shifts (eliminating 172,800
      integer divisions per frame), a 32-bit XRGB8888 path, and an arbitrary
      bitfield fallback.
 
-6. **Frame Loop & Input (`src/main.c`, `src/platform/rg_nano/input_events.c`,
+7. **Frame Loop & Input (`src/main.c`, `src/platform/rg_nano/input_events.c`,
    `input_map.c`):**
    - Accumulates real time into fixed 1/60 s simulation steps (capped at five per
      frame), passing button edges only to the first step, so physics stays

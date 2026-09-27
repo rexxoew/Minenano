@@ -307,7 +307,7 @@ static void place_camera(Game *game, CamKind kind, int *out_x, int *out_z) {
 static void stream_site(Game *game, int x, int z) {
     world_request_window(game->world, x >> 4, z >> 4);
     for (int i = 0; i < 300000; ++i) {
-        const WorldStepResult r = game_world_stream_step(game);
+        const WorldStepResult r = game_load_progress(game);
         if (r == WORLD_STEP_READY || r == WORLD_STEP_ERROR) break;
     }
     if (game->lod) {

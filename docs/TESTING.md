@@ -85,8 +85,10 @@ and an explicit seed so collisions can be asserted exactly, and covers:
 26. **Startup menu** — navigation wraps, Continue without a save reports
    `NO WORLD` and keeps the menu open, the Game Mode row toggles the mode used
    by the next world, New World creates a world with that mode and closes the
-   menu, the settings page toggles the first settings entry and B returns to
-   the main list, and Quit requests exit.
+   menu **without draining it** (the window streams through `game_load_progress`
+   and the spawn is chosen when the terrain lands), the settings page toggles
+   the first settings entry and B returns to the main list, and Quit requests
+   exit.
 27. **Game mode persistence** — a creative world reloads as creative, and a
    manifest written without the appended mode byte still loads as survival.
 28. **LOD1 post-fog cap** — twelve shared camera scenes render twice (cap off
@@ -131,6 +133,13 @@ and an explicit seed so collisions can be asserted exactly, and covers:
   either order and once decided stay decided until L is released; two taps are
   two placements; 40 spam taps are 40 placements; and a `SELECT`+`L` system
   chord suppresses the tap entirely.
+- `tests/playtest_session.c` — the scripted player: five scenarios (cold start,
+  relaunch, survival, creative build, crafting table) driven only by button
+  events through the real input layer, with a PPM capture at every checkpoint
+  and a defect count as its exit code. It is the only check that fails when the
+  *player's* path breaks rather than a function's contract. See
+  [PLAYTEST_SESSION.md](PLAYTEST_SESSION.md) for what each flow covers, the
+  defects it found and the numbers it records.
 - `tests/test_controls_integration.c` — menu, inventory and pause behaviour
   driven through the real input layer, plus an end-to-end placement: a tap
   places a block in the world and a hold does not.

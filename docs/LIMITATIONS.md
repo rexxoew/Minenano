@@ -83,6 +83,23 @@
 * Leaves, glass, plants and rails use binary cutout (clear texels continue the
   ray); there is still no sorted translucency for water or ice.
 * There are no entities beyond fixed-pool item drops, audio or multiplayer.
+  The absence of sound is felt most on break and place: on a 240x240 screen the
+  only feedback for those two actions is the pixels, and the refusal toasts
+  added in iteration 34 exist precisely because "nothing happened" is invisible.
+* **Creating and loading a world both take ~354 streaming units** (5.9 s on the
+  host; the device is slower) before physics resumes. The panel now draws a
+  loading screen with the real column count instead of freezing on the title
+  screen, but the wait itself is unchanged: one 16^3 section of work per frame,
+  no worker thread.
+* **Editing a block costs one long frame.** The dirty column commits with a
+  payload sync and an index sync, measured at 94–125 ms in a single frame on the
+  host. On a microSD that is a visible hitch on top of a 60–95 ms frame; the fix
+  changes the durability contract and has not been decided.
+* Walking into the edge of the resident window stops the player until the
+  nearest columns land (the window shift is deferred while anything is dirty),
+  behind a `LOADING` banner: measured at 20 frames (0.33 s) on open ground on
+  the host, and the 7x7 cache that would hide it stays disabled pending the
+  device benchmark.
 * Host benchmark numbers do not establish RG Nano FPS and were measured on a
   shared workstation with a few percent of run-to-run variance. Peak application
   RAM and compatibility across OS variants are unknown.

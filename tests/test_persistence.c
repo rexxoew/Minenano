@@ -156,6 +156,11 @@ int main(void) {
     memset(&a, 0, sizeof(a));
     CHECK(game_alloc(&a));
     CHECK(game_new_world(&a, TEST_SEED));
+    /* Creating a world requests it; the window streams through the frame
+       loop's own function. Drain it the way the loop would, then the world
+       is playable and the spawn has been chosen against real terrain. */
+    CHECK(!a.world_ready);
+    drain_window(&a);
     CHECK(a.world_ready == 1);
     CHECK(game_probe_save() == SAVE_PROBE_MISSING);
 

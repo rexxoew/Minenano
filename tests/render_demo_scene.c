@@ -20,7 +20,7 @@ int main(int argc, char **argv) {
     memset(&game, 0, sizeof(game));
     if (!game_init(&game, 0x51ed2701u)) { free(fb.pixels); return 6; }
     for (int i = 0; i < 300000; ++i) {
-        const WorldStepResult r = game_world_stream_step(&game);
+        const WorldStepResult r = game_load_progress(&game);
         if (r == WORLD_STEP_READY || r == WORLD_STEP_ERROR) break;
     }
 

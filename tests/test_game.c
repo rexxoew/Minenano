@@ -29,7 +29,7 @@ static void flat_arena(Game *game) {
     game->vertical_velocity = 0.0f;
     world_request_window(game->world, 0, 0);
     for (int i = 0; i < 300000; ++i) {
-        const WorldStepResult result = game_world_stream_step(game);
+        const WorldStepResult result = game_load_progress(game);
         if (result == WORLD_STEP_READY || result == WORLD_STEP_ERROR) break;
     }
     for (int z = 0; z < 16; ++z) {
@@ -45,7 +45,7 @@ static void flat_arena(Game *game) {
 
 static void drain_window(Game *game) {
     for (int i = 0; i < 300000; ++i) {
-        const WorldStepResult result = game_world_stream_step(game);
+        const WorldStepResult result = game_load_progress(game);
         if (result == WORLD_STEP_READY || result == WORLD_STEP_ERROR) return;
     }
 }
@@ -836,12 +836,19 @@ int main(void) {
         game_update(&game, INPUT_MENU_CONFIRM, INPUT_MENU_CONFIRM, 0.05f);
         CHECK(game.game_mode == GAME_MODE_CREATIVE);
 
-        /* New World creates a world with that mode and closes the menu. */
+        /* New World creates a world with that mode and closes the menu. The
+           window then streams through the frame loop: creating a world must
+           not block the loop for a whole 5x5 window, and the spawn search
+           waits for the terrain exactly the way a load's pose recovery does. */
         game.main_menu_index = MAIN_NEW_WORLD;
         game_update(&game, INPUT_MENU_CONFIRM, INPUT_MENU_CONFIRM, 0.05f);
         CHECK(!game.main_menu);
         CHECK(game_is_creative(&game));
+        CHECK(!game.world_ready);
+        CHECK(game.needs_spawn_search);
+        drain_window(&game);
         CHECK(game.world_ready);
+        CHECK(!game.needs_spawn_search);
         CHECK(game.x > 0.0f && game.x < WORLD_WIDTH);
         CHECK(game.y > 1.0f && game.y < WORLD_HEIGHT);
         game_free(&game);

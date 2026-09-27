@@ -360,7 +360,12 @@ extern const uint8_t MAIN_SETTINGS_ITEMS[];
 extern const int MAIN_SETTINGS_ITEM_COUNT;
 
 /* Transient on-screen feedback. Text must stay within the 5x7 bitmap font
-   (A-Z, 0-9, space and a few symbols). */
+   (A-Z, 0-9, space and a few symbols).
+
+   Every refused player action gets an entry: a block that does not appear and
+   a pickaxe that takes 15 seconds to do nothing are both invisible without
+   one, and "nothing happened" is the one message a 240x240 screen cannot
+   give. */
 enum {
     STATUS_NONE = 0,
     STATUS_SAVED,
@@ -377,6 +382,12 @@ enum {
     STATUS_SAVING,
     STATUS_SURVIVAL_MODE,
     STATUS_CREATIVE_MODE,
+    STATUS_NOTHING_TO_BUILD_ON,
+    STATUS_NO_BLOCKS_LEFT,
+    STATUS_TOO_CLOSE,
+    STATUS_CANNOT_PLACE,
+    STATUS_NEEDS_PICKAXE,
+    STATUS_RESPAWNED,
     STATUS_COUNT
 };
 
@@ -461,6 +472,10 @@ typedef struct Game {
     /* Set by game_load: run game_recover_player_pose once the requested
        window finishes streaming. Cleared by game_load_progress. */
     uint8_t needs_pose_recovery;
+    /* Set by game_new_world: choose the spawn once the spawn-centred window is
+       resident. Both flags are settled by game_load_progress, which is the
+       single owner of "the window is up, finish the pose". */
+    uint8_t needs_spawn_search;
     uint8_t inventory[BLOCK_COUNT];
     uint8_t material_inventory[ITEM_COUNT];
     /* Progressive mining: progress is 0..1 against the hardness table. */
@@ -538,8 +553,15 @@ typedef struct Game {
 
 /* `game` must be zeroed before the first game_init (e.g. memset). */
 int game_alloc(Game *game);
+/* Headless entry point: allocates and streams the spawn window to completion
+   before returning, so the caller starts with a playable world. The
+   interactive path must NOT use it — see game_new_world. */
 int game_init(Game *game, uint32_t seed);
 void game_free(Game *game);
+/* Requests a brand-new world and returns immediately: the window streams
+   through game_load_progress, one unit per call, exactly like a load. The
+   spawn is chosen once the terrain is resident (game->needs_spawn_search), so
+   creating a world never blocks the frame loop. */
 int game_new_world(Game *game, uint32_t seed);
 void game_update(Game *game, uint32_t held, uint32_t pressed, float dt);
 /* Block reads return BLOCK_BEDROCK for UNLOADED cells so an unstreamed
@@ -551,14 +573,26 @@ int game_block_is_solid(uint8_t id);
 int game_block_is_placeable(uint8_t id);
 int game_ray_target(const Game *game, int *hit_x, int *hit_y, int *hit_z,
                     int *last_x, int *last_y, int *last_z);
-/* One bounded streaming unit for the frame loop (boot, play and save drains). */
-WorldStepResult game_world_stream_step(Game *game);
+
 /* Accumulates one frame into the performance overlay. Called from the frame
    loop for every frame, including menus, so the numbers describe the frame
    rate the player actually sees. `dt` is the measured frame time. */
 void game_perf_sample(Game *game, float dt, int stalled);
-/* Runs the safe-pose recovery once the loaded window is resident; returns
-   WORLD_STEP_READY when gameplay may resume. */
+/* The one place that raises a transient status toast: message, duration and
+   expiry policy live here instead of at every call site. */
+void game_notify(Game *game, uint8_t message);
+void game_notify_for(Game *game, uint8_t message, float seconds);
+/* 1 for the messages that report a failure, which the HUD paints in the
+   error colour. One list, shared by the in-game HUD and the title screen. */
+int game_status_is_bad(uint8_t message);
+/* One bounded streaming unit: the single entry point for every drain in the
+   tree — the frame loop, the boot/continue overlay, the save/exit drains and
+   the tests. It advances exactly one unit of world work (plus one of distant
+   work), and once the requested window is resident it settles the deferred
+   pose decision (a new world's spawn search or a load's safe-pose recovery)
+   and lets gameplay resume. There is no second, "raw" variant: a caller that
+   pumped the world without this step would leave the player standing at an
+   unresolved pose, which is a bug the split API used to hide. */
 WorldStepResult game_load_progress(Game *game);
 
 /* MNR2 persistence: world.dat plus region files in the save directory. */

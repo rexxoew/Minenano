@@ -1253,12 +1253,11 @@ static void draw_main_menu(Fbdev *fb, const Game *game) {
         }
     }
     if (game->status_message != STATUS_NONE) {
-        const int bad = game->status_message == STATUS_LOAD_FAILED ||
-                        game->status_message == STATUS_NO_WORLD ||
-                        game->status_message == STATUS_SAVE_FAILED;
         draw_text_centered(fb, fb->height - 30,
                            game_status_text(game->status_message),
-                           bad ? TEXT_BAD : TEXT_GOOD, 1);
+                           game_status_is_bad(game->status_message) ? TEXT_BAD
+                                                                    : TEXT_GOOD,
+                           1);
     }
     draw_text_centered(fb, fb->height - 16, "A SELECT   B BACK", 0x9fb0ba, 1);
 }
@@ -3338,6 +3337,40 @@ static void draw_held_item(uint32_t *target, int w, int h, const Game *game) {
     draw_held_cube(target, w, h, x, y, size, tile_for_block(id, 1, 1));
 }
 
+/* Shown while the requested window streams (game->world_ready == 0). The
+   counter is the real progress — resident columns out of the window the
+   camera needs — because a spinner on a 240x240 panel cannot tell a player
+   whether the microSD is slow or the process is wedged. */
+static void draw_loading_screen(Fbdev *fb, const Game *game) {
+    rectangle(fb, 0, 0, fb->width, fb->height, 0x0b1218);
+    draw_text_centered(fb, fb->height / 2 - 40, "MINENANO", TEXT_GOLD, 3);
+    draw_text_centered(fb, fb->height / 2 - 10,
+                       game->needs_spawn_search ? "GENERATING WORLD"
+                                                : "LOADING WORLD",
+                       TEXT_WHITE, 1);
+    const int ready = game->world ? world_ready_count(game->world) : 0;
+    const int columns = WORLD_CACHE_COLUMNS;
+    const int bar_width = fb->width * 3 / 5;
+    const int left = (fb->width - bar_width) / 2;
+    const int top = fb->height / 2 + 6;
+    const int filled =
+        ready >= columns ? bar_width : bar_width * ready / columns;
+    rectangle(fb, left, top, bar_width, 4, 0x24313d);
+    if (filled > 0) rectangle(fb, left, top, filled, 4, TEXT_GOLD);
+    char label[24];
+    const int written =
+        snprintf(label, sizeof(label), "%d/%d COLUMNS", ready, columns);
+    if (written > 0 && (size_t)written < sizeof(label))
+        draw_text_centered(fb, top + 14, label, 0x9fb0ba, 1);
+    /* A load that fails leaves the game on this screen; the reason has to be
+       on it, or the player is looking at a progress bar that never moves. */
+    if (game->status_message != STATUS_NONE)
+        draw_text_centered(fb, top + 30, game_status_text(game->status_message),
+                           game_status_is_bad(game->status_message) ? TEXT_BAD
+                                                                    : TEXT_GOOD,
+                           1);
+}
+
 void voxel_renderer_draw(Fbdev *fb, const Game *game) {
     /* The startup menu is a full-screen title: no world is resident yet, so
        rendering it would only show haze and waste a frame. */
@@ -3347,6 +3380,15 @@ void voxel_renderer_draw(Fbdev *fb, const Game *game) {
     }
     if (game->calibrating) {
         draw_calibration(fb, game);
+        return;
+    }
+    /* Creating or loading a world streams a whole 5x5 window before gameplay
+       resumes. Every unloaded cell reads as bedrock, so a frame drawn during
+       that window is mostly haze and says nothing about progress — the player
+       cannot tell loading from a hang. The window streams one unit per frame,
+       so the honest thing to draw is the load. */
+    if (!game->world_ready) {
+        draw_loading_screen(fb, game);
         return;
     }
     const int w = render_width, h = render_height;
@@ -3596,11 +3638,10 @@ void voxel_renderer_draw(Fbdev *fb, const Game *game) {
            drawn a size up from the reference hints. */
         if (game->loading_window) {
             draw_text_bar_centered(fb, 20, "LOADING", TEXT_WHITE, 2);
-        } else if (game->status_message != STATUS_NONE) {
-            const uint32_t color = game->status_message == STATUS_SAVE_FAILED ||
-                                   game->status_message == STATUS_LOAD_FAILED ||
-                                   game->status_message == STATUS_INVENTORY_FULL ||
-                                   game->status_message == STATUS_NEED_MATERIALS
+        } else        if (game->status_message != STATUS_NONE) {
+            /* The failure list lives in game.c, so the HUD and the title
+               screen cannot disagree about which messages are bad news. */
+            const uint32_t color = game_status_is_bad(game->status_message)
                                        ? TEXT_BAD : TEXT_GOOD;
             draw_text_bar_centered(fb, 20, game_status_text(game->status_message),
                                    color, 2);
@@ -3623,6 +3664,7 @@ void voxel_renderer_draw_boot(Fbdev *fb, const char *title, const char *subtitle
     draw_text_centered(fb, fb->height / 2 - 14, title, TEXT_GOLD, 3);
     draw_text_centered(fb, fb->height / 2 + 14, subtitle, TEXT_WHITE, 1);
 }
+
 
 /* ------------------------------------------------------------------------- */
 /* Runtime self-calibration                                                  */

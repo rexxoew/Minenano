@@ -114,6 +114,12 @@ int main(int argc, char **argv) {
     memset(&game, 0, sizeof(game));
     CHECK(game_alloc(&game), "game_alloc failed");
     CHECK(game_new_world(&game, 0x51ed2701u), "game_new_world failed");
+    /* Creating a world requests the spawn window; the frame loop is what fills
+       it. Pump it here (the one call that also settles the spawn and lets the
+       renderer draw the world instead of the loading screen) before scanning
+       the terrain below for a vantage point. */
+    for (int i = 0; i < 400000; ++i)
+        if (game_load_progress(&game) == WORLD_STEP_READY) break;
 
     /* Vantage pose, found from real terrain (same idea as render_preview's
        "worldgen" scene): stand on the highest column of the box and look at

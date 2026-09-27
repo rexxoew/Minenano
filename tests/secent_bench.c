@@ -32,7 +32,7 @@ static unsigned long long now_ns(void){struct timespec v;
 static int cmpu64(const void*a,const void*b){unsigned long long l=*(unsigned long long*)a,r=*(unsigned long long*)b;
  return l<r?-1:l>r?1:0;}
 static void recenter(Game*g){world_request_window(g->world,((int)g->x)>>4,((int)g->z)>>4);
- for(int i=0;i<300000;++i){WorldStepResult r=game_world_stream_step(g);
+ for(int i=0;i<300000;++i){WorldStepResult r=game_load_progress(g);
   if(r==WORLD_STEP_READY||r==WORLD_STEP_ERROR)break;}
  if(g->lod){lod_request_window(g->lod,(int)g->x,(int)g->z);
   for(int i=0;i<100000;++i)if(!lod_stream_step(g->lod))break;}}

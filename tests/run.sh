@@ -205,6 +205,32 @@ zig cc -target x86_64-linux-gnu -O2 -Wall -Wextra \
 
 "$root/build/tests/test_input_tap_hold"
 
+# The scripted session drives the shipping chain through real button presses:
+# cold start, new world, walk, mine, place, craft, save, relaunch, a fall, a
+# drowning and a creative build. Every other suite here calls game functions;
+# this one is the only check that fails when the *player's* path breaks. Its
+# captures land in build/tests/playtest, and the save directory is pinned so a
+# session cannot leak into the test tree.
+zig cc -target x86_64-linux-gnu -O2 -Wall -Wextra -DMINENANO_TESTING \
+  -I"$root/include" -I"$root/src/game" -I"$root/src/renderer" \
+  -I"$root/src/platform/rg_nano" -I"$root/tests" \
+  "$root/tests/playtest_session.c" "$root/tests/preview_scenes.c" \
+  "$root/src/game/game.c" "$root/src/game/save.c" "$root/src/game/world.c" \
+  "$root/src/game/region_store.c" "$root/src/game/worldgen.c" \
+  "$root/src/game/lod.c" \
+  "$root/src/renderer/sky.c" "$root/src/renderer/voxel_renderer.c" \
+  "$root/src/platform/rg_nano/input_events.c" \
+  "$root/src/platform/rg_nano/input_map.c" \
+  -lm -o "$root/build/tests/playtest_session"
+playtest_dir="$root/build/tests/playtest"
+# The scenarios chain through one save and the first-run probes need a cold
+# start; a leftover save from a previous run turns them into false defects.
+rm -rf "$playtest_dir/save"
+mkdir -p "$playtest_dir/save"
+MINENANO_SAVE_DIR="$playtest_dir/save" \
+  "$root/build/tests/playtest_session" "$root/assets/minenano-atlas.ppm" \
+  "$playtest_dir" all
+
 zig cc -target x86_64-linux-gnu -O2 -Wall -Wextra \
   -I"$root/src/game" -I"$root/src/platform/rg_nano" \
   "$root/tests/test_controls_integration.c" \

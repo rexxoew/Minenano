@@ -306,6 +306,45 @@ if ($LASTEXITCODE -ne 0) { throw 'Could not compile the LOD input scenario.' }
 & $lodInputExe
 if ($LASTEXITCODE -ne 0) { throw 'LOD input scenario failed.' }
 
+# The scripted session drives the shipping chain through real button presses:
+# cold start, new world, walk, mine, place, craft, save, relaunch, a fall, a
+# drowning and a creative build. Every other suite here calls game functions;
+# this one is the only check that fails when the *player's* path breaks. Its
+# captures are written to build\tests\playtest for inspection, and the save
+# directory is pinned so a session cannot leak into the test tree.
+$playtestExe = Join-Path $testDir 'playtest_session.exe'
+& $zig.Source cc -target x86_64-windows-gnu -O2 -Wall -Wextra `
+    -DMINENANO_TESTING `
+    -I (Join-Path $root 'include') -I (Join-Path $root 'src\game') `
+    -I (Join-Path $root 'src\renderer') `
+    -I (Join-Path $root 'src\platform\rg_nano') `
+    -I (Join-Path $root 'tests') `
+    (Join-Path $root 'tests\playtest_session.c') `
+    (Join-Path $root 'tests\preview_scenes.c') `
+    (Join-Path $root 'src\game\game.c') `
+    (Join-Path $root 'src\game\save.c') `
+    (Join-Path $root 'src\game\world.c') `
+    (Join-Path $root 'src\game\region_store.c') `
+    (Join-Path $root 'src\game\worldgen.c') `
+    (Join-Path $root 'src\game\lod.c') `
+    (Join-Path $root 'src\renderer\sky.c') `
+    (Join-Path $root 'src\renderer\voxel_renderer.c') `
+    (Join-Path $root 'src\platform\rg_nano\input_events.c') `
+    (Join-Path $root 'src\platform\rg_nano\input_map.c') `
+    -lm -o $playtestExe
+if ($LASTEXITCODE -ne 0) { throw 'Playtest session build failed.' }
+$playtestDir = Join-Path $testDir 'playtest'
+New-Item -ItemType Directory -Force -Path $playtestDir | Out-Null
+$env:MINENANO_SAVE_DIR = Join-Path $playtestDir 'save'
+# The session's scenarios chain through one save directory and its first-run
+# probes require a cold start; a leftover save from a previous suite run turns
+# `first-run` and the survival probes into false defects. Start from nothing.
+Remove-Item -Recurse -Force $env:MINENANO_SAVE_DIR -ErrorAction SilentlyContinue
+New-Item -ItemType Directory -Force -Path $env:MINENANO_SAVE_DIR | Out-Null
+& $playtestExe (Join-Path $root 'assets\minenano-atlas.ppm') $playtestDir all
+Remove-Item Env:MINENANO_SAVE_DIR
+if ($LASTEXITCODE -ne 0) { throw "Playtest session reported $LASTEXITCODE defect(s)." }
+
 $controlsExe = Join-Path $testDir 'test_controls_integration.exe'
 & $zig.Source cc -target x86_64-windows-gnu -O2 -Wall -Wextra `
     -I (Join-Path $root 'src\game') `

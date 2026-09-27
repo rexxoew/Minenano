@@ -33,7 +33,7 @@ static int cmpu64(const void *a, const void *b) {
 static void recenter(Game *g) {
     world_request_window(g->world, ((int)g->x) >> 4, ((int)g->z) >> 4);
     for (int i = 0; i < 300000; ++i) {
-        WorldStepResult r = game_world_stream_step(g);
+        WorldStepResult r = game_load_progress(g);
         if (r == WORLD_STEP_READY || r == WORLD_STEP_ERROR) break;
     }
     if (g->lod) {

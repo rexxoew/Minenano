@@ -567,8 +567,8 @@ int game_load(Game *game) {
         if (game->items[i].alive) game->item_count = (uint8_t)(i + 1);
 
     /* Re-key the streaming window to the loaded seed and request the spawn
-       neighborhood; the caller pumps game_world_stream_step until the
-       window is ready before gameplay resumes. */
+       neighborhood; the caller pumps game_load_progress until the window is
+       ready before gameplay resumes. */
     world_set_seed(game->world, seed);
     world_request_window(game->world, (int)x >> 4, (int)z >> 4);
     game->mining_progress = 0.0f;

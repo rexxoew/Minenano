@@ -29,6 +29,29 @@ reference for scope, not evidence that all Beta blocks are implemented. See
   block registry, but most blocks do not yet have faithful geometry, metadata,
   recipes, drops, or behavior. This is not a claim of a complete Beta game.
 
+## What a first hour looks like today (scripted playtest, iteration 34)
+
+Measured with `tests/playtest_session.c` — real button presses, no function
+calls, captures in `build/tests/playtest/`:
+
+- The starter kit (20 dirt, 8 planks) is **one plank short of a crafting table
+  plus a wooden pickaxe**, so the first task in every new world is felling a
+  tree. Deliberate or not, that is the tutorial the game currently writes; two
+  more planks (or 2 logs) would make the opening craftable.
+- The crafting table's browser is honest — it lists each ingredient as
+  `have/need` in green/red with `READY` / `NEED ITEMS` — but with the starter
+  kit every one of the 19 recipes reads `NEED ITEMS` until the tree is felled.
+- Survival has no teeth yet: food never drains, health regenerates, there are no
+  mobs, so night is a lighting change and nothing else. Health, damage, drowning,
+  falls, respawn and tool wear are all implemented and measured; the pressure is
+  what is missing.
+- Chests and beds are craftable and placeable but inert (no storage UI, no
+  sleeping), and there is no audio at all — break and place are silent, which is
+  the largest missing feedback channel on a handheld.
+- The world comes up in ~354 streaming units (5.9 s on the host), now behind a
+  loading screen with real progress, and a block edit costs one 94–125 ms frame
+  (region commit). Both are performance items rather than gameplay ones.
+
 ## Next milestones
 
 1. **Define the Beta block state model:** no nominal block IDs are missing, but

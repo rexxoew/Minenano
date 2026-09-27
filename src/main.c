@@ -233,11 +233,9 @@ int main(int argc, char **argv) {
     game.main_menu = 1;
     game.world_ready = 0;
     if (probe == SAVE_PROBE_CORRUPT || probe == SAVE_PROBE_IO_ERROR) {
-        game.status_message = STATUS_LOAD_FAILED;
-        game.status_timer = 4.0f;
+        game_notify_for(&game, STATUS_LOAD_FAILED, 4.0f);
     } else if (probe == SAVE_PROBE_MISSING && game_legacy_save_exists()) {
-        game.status_message = STATUS_LEGACY_KEPT;
-        game.status_timer = 4.0f;
+        game_notify_for(&game, STATUS_LEGACY_KEPT, 4.0f);
     }
     if (game.settings.render_size != RENDER_AUTO) {
         const int pixels = game_render_size_pixels(game.settings.render_size);
@@ -314,10 +312,8 @@ int main(int argc, char **argv) {
             ++substeps;
             /* One bounded streaming unit per simulation step: a section
                generation, read, or write — never a whole ring. */
-            if (game_load_progress(&game) == WORLD_STEP_ERROR) {
-                game.status_message = STATUS_LOAD_FAILED;
-                game.status_timer = 2.0f;
-            }
+            if (game_load_progress(&game) == WORLD_STEP_ERROR)
+                game_notify(&game, STATUS_LOAD_FAILED);
             if (game.exit_requested) break;
         }
         if (substeps == 0 && !game.exit_requested) {
@@ -347,19 +343,17 @@ int main(int argc, char **argv) {
             adapt_samples = 0;
         }
 
-        if (pressed & INPUT_SAVE) {
-            game.status_message = game_save(&game) ? STATUS_SAVED : STATUS_SAVE_FAILED;
-            game.status_timer = 2.0f;
-        }
+        if (pressed & INPUT_SAVE)
+            game_notify(&game, game_save(&game) ? STATUS_SAVED
+                                                : STATUS_SAVE_FAILED);
         if (pressed & INPUT_LOAD) {
-            int load_ok = game_load(&game);
+            const int load_ok = game_load(&game);
             if (load_ok) {
                 for (int i = 0; i < 300000; ++i) {
                     if (game_load_progress(&game) == WORLD_STEP_READY) break;
                 }
             }
-            game.status_message = load_ok ? STATUS_LOADED : STATUS_LOAD_FAILED;
-            game.status_timer = 2.0f;
+            game_notify(&game, load_ok ? STATUS_LOADED : STATUS_LOAD_FAILED);
         }
         if (game.exit_requested) {
             (void)game_save(&game);   /* drains dirty columns first */

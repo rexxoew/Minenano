@@ -1,5 +1,65 @@
 # Changelog
 
+## Iteration 34 — Sessão de playtest sem dispositivo: o que o jogador vê (2026-09-26)
+
+Sessão roteirizada nova (`tests/playtest_session.c`, ligada em `tests/run.ps1`
+e `tests/run.sh`): dirige a cadeia de produção por **pressões de botão reais**
+— evdev → `input_events` (L toque/acorde) → `input_map` → `game_update` →
+streaming → renderer — e escreve uma captura PPM por ponto de checagem. Cinco
+cenários: instalação limpa (título → novo mundo → andar → minerar → craftar →
+salvar), segunda abertura, sobrevivência (queda, afogamento, morte), build
+criativo, mesa de craft. Nada nele chama função de jogo direto: só botão.
+
+**Defeitos encontrados e corrigidos**
+
+- **Criar mundo travava o frame loop.** `game_new_world` drenava a janela 5x5
+  inteira e buscava o spawn por conta própria: 1 frame, 0 frames de renderização
+  de progresso (medido: 109–187 ms num só frame no host; no aparelho, segundos)
+  enquanto a tela do título ficava congelada. Agora ele **pede** o mundo
+  (`needs_spawn_search`) e `game_load_progress` faz o streaming, 1 unidade por
+  frame, exatamente como um load. A decisão de pose (busca de spawn ou
+  recuperação de pose) tem um dono só: `settle_pose_after_window`.
+- **A tela não dizia que estava carregando.** Enquanto `world_ready == 0` o
+  renderer desenhava o mundo (célula não carregada lê como bedrock ⇒ névoa) e
+  nada mais. Agora desenha `draw_loading_screen`: GENERATING/LOADING WORLD e o
+  progresso real (`world_ready_count`/`WORLD_CACHE_COLUMNS`).
+- **Morrer mostrava "NEW WORLD".** `game_damage` reusava o status de criação de
+  mundo no respawn. Agora é `STATUS_RESPAWNED`.
+- **Colocar bloco em silêncio.** `interact` falhava em cinco caminhos sem dizer
+  nada (sem alvo, corpo no caminho, pilha vazia, célula ocupada, borda do
+  mundo). Agora `place_target` devolve `InteractResult` e o HUD mostra NOTHING
+  TO BUILD ON / TOO CLOSE / NO BLOCKS LEFT / CANNOT PLACE, **uma vez por
+  pressão** (o botão segurado repete a cada 0,22 s). Minerar sem picareta
+  suficiente passou a avisar NEEDS A PICKAXE na pressão, em vez de 15 s de
+  silêncio.
+- **Duas APIs de streaming com significados diferentes.**
+  `game_world_stream_step` avançava a fila sem nunca terminar a transição de
+  carga (pose não resolvida, `world_ready` intacto); quem a usasse ficava com o
+  jogador na pose provisória. Removida: `game_load_progress` é a única entrada
+  (o teste de jogo falhava exatamente por essa diferença latente).
+- **Um dono para o toast de status**: `game_notify` / `game_notify_for`
+  substituem 20 atribuições duplicadas de `status_message`/`status_timer`
+  (`src/game/game.c`, `src/main.c`); `game_status_is_bad` é a única lista de
+  mensagens de falha, lida pelo HUD e pela tela de título.
+
+**Medições novas (host, sinais de regressão)**
+
+- Novo mundo: 354 unidades de streaming = 5,90 s de tela de carregamento, com
+  o frame mais lento em 109 ms (antes: 1 frame bloqueado de 109–187 ms).
+- Editar um bloco custa **94–125 ms num único frame** (commit da coluna: dois
+  `fsync`); é o item de performance aberto que sobrou deste passe.
+- **Robustez contra sementes novas**: cada NEW WORLD usa `fresh_seed()`
+  (tempo), então cada execução da sessão anda em terreno diferente. As sondas
+  foram endurecidas para isso: a caminhada tem até 3 pernas com virada entre
+  elas (spawn bloqueado é fato da seed, não defeito), stall ignora frames sob
+  o banner LOADING (segurar na borda de streaming é comportamento anunciado,
+  não parede silenciosa), a queda pousa em coluna seca achada pelo oráculo do
+  gerador (água cancela dano de queda), o afogamento entra no mar do oráculo
+  quando a chegada é rasa, e a mesa de craft quebra a planta que rouba a mira
+  (TALL GRASS/DEAD BUSH pegam o raio antes da mesa). O guard de colocação usa
+  `changed_blocks` (em criativo a pilha não diminui por design). Três
+  execuções seguidas do `all` com 0 defeitos.
+
 ## Iteration 33 — LOD0 conditional section-entry vertical occupancy **ADOPTED (FAR-only)** (2026-09-27)
 
 Reuso do metadado `section_min/max` (Iteração 32, NOT ADOPTED por custo

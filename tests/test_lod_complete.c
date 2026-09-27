@@ -189,7 +189,7 @@ int main(int argc, char **argv) {
                 world_request_window(game.world, places[p].x >> 4,
                                      places[p].z >> 4);
                 for (int i = 0; i < 300000; ++i) {
-                    const WorldStepResult r = game_world_stream_step(&game);
+                    const WorldStepResult r = game_load_progress(&game);
                     if (r == WORLD_STEP_READY || r == WORLD_STEP_ERROR) break;
                 }
                 lod_request_window(game.lod, places[p].x, places[p].z);
@@ -249,7 +249,7 @@ int main(int argc, char **argv) {
             game.pitch = -0.25f;
             world_request_window(game.world, edges[i].x >> 4, edges[i].z >> 4);
             for (int k = 0; k < 300000; ++k) {
-                const WorldStepResult r = game_world_stream_step(&game);
+                const WorldStepResult r = game_load_progress(&game);
                 if (r == WORLD_STEP_READY || r == WORLD_STEP_ERROR) break;
             }
             lod_request_window(game.lod, edges[i].x, edges[i].z);
@@ -289,7 +289,7 @@ int main(int argc, char **argv) {
         game.pitch = -0.25f;
         world_request_window(game.world, wx >> 4, wz >> 4);
         for (int k = 0; k < 300000; ++k) {
-            const WorldStepResult r = game_world_stream_step(&game);
+            const WorldStepResult r = game_load_progress(&game);
             if (r == WORLD_STEP_READY || r == WORLD_STEP_ERROR) break;
         }
         lod_request_window(game.lod, wx, wz);

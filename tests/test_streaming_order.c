@@ -80,7 +80,7 @@ static uint32_t hash_columns(const Game *game) {
 
 static void drain(Game *game) {
     for (int i = 0; i < 400000; ++i)
-        if (game_world_stream_step(game) == WORLD_STEP_READY) return;
+        if (game_load_progress(game) == WORLD_STEP_READY) return;
     (void)fprintf(stderr, "window never became ready\n");
 }
 
@@ -127,6 +127,10 @@ int main(int argc, char **argv) {
         memset(&game, 0, sizeof(game));
         CHECK(game_alloc(&game));
         CHECK(game_new_world(&game, 0x51ed2701u));
+        /* Requesting a world does not fill it: the frame loop streams the
+           window through this same call. The boot path is therefore one
+           request plus a drain, and every other path walks from there. */
+        drain(&game);
 
         switch (p) {
             case 0:   /* radial: the boot path, one request */
@@ -171,7 +175,7 @@ int main(int argc, char **argv) {
         CHECK(game_set_block(&game, 26 * 16 + 2, 70, 28 * 16 + 9,
                              BLOCK_WOOD) == WORLD_ACCESS_OK);
         drain(&game);
-        /* Equalise the LOD cache: game_world_stream_step pumps one LOD chunk
+        /* Equalise the LOD cache: game_load_progress pumps one LOD chunk
            per world step, so paths with more steps arrive with a fuller
            horizon and a fair frame comparison must fill every path's cache
            to the same 7x7 state (the render loop does the same). */

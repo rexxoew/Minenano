@@ -144,7 +144,7 @@ int main(int argc, char **argv) {
     world_request_window(game.world, (WORLD_WIDTH / 2) >> 4,
                          (WORLD_DEPTH / 2) >> 4);
     for (int i = 0; i < 300000; ++i) {
-        const WorldStepResult r = game_world_stream_step(&game);
+        const WorldStepResult r = game_load_progress(&game);
         if (r == WORLD_STEP_READY || r == WORLD_STEP_ERROR) break;
     }
     if (game.lod) {

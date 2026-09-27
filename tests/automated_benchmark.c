@@ -643,7 +643,7 @@ static void pump(Game *game) {
     world_request_window(game->world, bx >> 4, bz >> 4);
     if (game->lod) lod_request_window(game->lod, bx, bz);
     for (int i = 0; i < 4; ++i) {
-        if (game_world_stream_step(game) == WORLD_STEP_READY) break;
+        if (game_load_progress(game) == WORLD_STEP_READY) break;
     }
     if (game->lod) (void)lod_stream_step(game->lod);
 }
@@ -652,7 +652,7 @@ static void pump(Game *game) {
    and the first frames of a block are not measuring generation. */
 static void drain(Game *game) {
     for (int i = 0; i < 300000; ++i) {
-        const WorldStepResult r = game_world_stream_step(game);
+        const WorldStepResult r = game_load_progress(game);
         if (r == WORLD_STEP_READY || r == WORLD_STEP_ERROR) break;
     }
     if (game->lod)

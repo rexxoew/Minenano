@@ -402,11 +402,43 @@ const char *game_block_name(uint8_t id) {
 static const char *const status_texts[STATUS_COUNT] = {
     "", "SAVED", "SAVE FAILED", "LOADED", "NO SAVE FOUND", "NEW WORLD",
     "CRAFTED", "NEED MATERIALS", "INVENTORY FULL", "NO WORLD",
-    "OLD SAVE KEPT", "LOADING", "SAVING", "SURVIVAL MODE", "CREATIVE MODE"
+    "OLD SAVE KEPT", "LOADING", "SAVING", "SURVIVAL MODE", "CREATIVE MODE",
+    "NOTHING TO BUILD ON", "NO BLOCKS LEFT", "TOO CLOSE", "CANNOT PLACE",
+    "NEEDS A PICKAXE", "RESPAWNED"
 };
 
 const char *game_status_text(uint8_t message) {
     return message < STATUS_COUNT ? status_texts[message] : "";
+}
+
+/* One list, two readers (the in-game HUD and the title screen), so a new
+   refusal message cannot end up painted as success on one of them. */
+int game_status_is_bad(uint8_t message) {
+    switch (message) {
+        case STATUS_SAVE_FAILED:
+        case STATUS_LOAD_FAILED:
+        case STATUS_NO_WORLD:
+        case STATUS_INVENTORY_FULL:
+        case STATUS_NEED_MATERIALS:
+        case STATUS_NOTHING_TO_BUILD_ON:
+        case STATUS_NO_BLOCKS_LEFT:
+        case STATUS_TOO_CLOSE:
+        case STATUS_CANNOT_PLACE:
+        case STATUS_NEEDS_PICKAXE:
+            return 1;
+        default:
+            return 0;
+    }
+}
+
+void game_notify_for(Game *game, uint8_t message, float seconds) {
+    if (!game) return;
+    game->status_message = message < STATUS_COUNT ? message : STATUS_NONE;
+    game->status_timer = seconds;
+}
+
+void game_notify(Game *game, uint8_t message) {
+    game_notify_for(game, message, STATUS_SECONDS);
 }
 
 /* Settings page of the startup menu, in display order. */
@@ -425,9 +457,8 @@ void game_set_game_mode(Game *game, uint8_t mode) {
     if (!game || mode >= GAME_MODE_COUNT) return;
     if (game->game_mode == mode) return;
     game->game_mode = mode;
-    game->status_message = mode == GAME_MODE_CREATIVE ? STATUS_CREATIVE_MODE
-                                                      : STATUS_SURVIVAL_MODE;
-    game->status_timer = STATUS_SECONDS;
+    game_notify(game, mode == GAME_MODE_CREATIVE ? STATUS_CREATIVE_MODE
+                                                 : STATUS_SURVIVAL_MODE);
     mark_persistent_change(game);
 }
 
@@ -588,8 +619,9 @@ void game_damage(Game *game, int amount) {
         game->air_timer = 0.0f;
         game->grounded = 1;
         game_recover_player_pose(game);
-        game->status_message = STATUS_NEW_WORLD;
-        game->status_timer = STATUS_SECONDS;
+        /* A death toast must describe a death: "NEW WORLD" here read as if the
+           world had just been created. */
+        game_notify(game, STATUS_RESPAWNED);
     }
 }
 
@@ -718,24 +750,39 @@ void game_perf_sample(Game *game, float dt, int stalled) {
     game->perf_accum_frames = 0;
 }
 
-WorldStepResult game_world_stream_step(Game *game) {
-    if (!game || !game->world) return WORLD_STEP_ERROR;
-    game_step_lod(game);
-    return world_stream_step(game->world);
+/* Both deferred pose decisions need resident terrain, and both are made here:
+   a fresh world searches for a spawn, a loaded world repairs an embedded or
+   unsupported pose. Keeping them in one function is what makes "the window is
+   up, finish the pose" a single rule rather than one per entry point. */
+static void settle_pose_after_window(Game *game) {
+    if (game->needs_spawn_search) {
+        float spawn_x = 0.0f, spawn_z = 0.0f;
+        int spawn_y = WORLD_SEA_LEVEL + 2;
+        find_spawn(game, &spawn_x, &spawn_z, &spawn_y);
+        game->x = spawn_x;
+        game->z = spawn_z;
+        game->y = (float)spawn_y + PLAYER_EYE_HEIGHT;
+        game->vertical_velocity = 0.0f;
+        game->grounded = 1;
+        game->needs_spawn_search = 0;
+        game_recover_player_pose(game);   /* embedded-spawn safety net */
+    }
+    if (game->needs_pose_recovery) {
+        game_recover_player_pose(game);
+        game->needs_pose_recovery = 0;
+    }
 }
 
 /* Gameplay may resume only when the requested window is resident and the
-   deferred safe-pose recovery has run against real terrain. */
+   deferred pose decision has run against real terrain. */
 WorldStepResult game_load_progress(Game *game) {
     if (!game || !game->world) return WORLD_STEP_ERROR;
     game_step_lod(game);
     WorldStepResult result = world_stream_step(game->world);
     if (result == WORLD_STEP_PENDING) return WORLD_STEP_PENDING;
     if (result == WORLD_STEP_ERROR) return WORLD_STEP_ERROR;
-    if (game->needs_pose_recovery) {
-        game_recover_player_pose(game);
-        game->needs_pose_recovery = 0;
-    }
+    if (game->needs_spawn_search || game->needs_pose_recovery)
+        settle_pose_after_window(game);
     game->world_ready = 1;   /* gameplay may resume */
     return WORLD_STEP_READY;
 }
@@ -1121,7 +1168,16 @@ int game_init(Game *game, uint32_t seed) {
         game_free(game);
         return 0;
     }
-    return 1;
+    /* Drains through game_load_progress, not through a second streaming loop:
+       the caller gets the world the frame loop would eventually have reached,
+       with the pose already settled. Bounded like every other drain here. */
+    for (int i = 0; i < 100000; ++i) {
+        const WorldStepResult result = game_load_progress(game);
+        if (result == WORLD_STEP_READY) return 1;
+        if (result == WORLD_STEP_ERROR) break;
+    }
+    game_free(game);
+    return 0;
 }
 
 void game_free(Game *game) {
@@ -1151,14 +1207,15 @@ int game_new_world(Game *game, uint32_t seed) {
         lod_set_seed(game->lod, seed);
         lod_request_window(game->lod, WORLD_WIDTH / 2, WORLD_DEPTH / 2);
     }
-    /* Spawn selection reads terrain, so the spawn-centered window must be
-       resident before the search runs. This drain is bounded by the fixed
-       5x5 window and stays under the boot screen on the device. */
-    for (int i = 0; i < 100000; ++i) {
-        const WorldStepResult result = world_stream_step(game->world);
-        if (result == WORLD_STEP_READY || result == WORLD_STEP_ERROR) break;
-    }
-    game->world_ready = 1;
+    /* Spawn selection reads terrain, so it cannot run yet: it waits for the
+       window, exactly like a load's pose recovery. The frame loop streams the
+       window one unit per step and game_load_progress runs the search when the
+       terrain lands. Draining here instead would block the frame loop for the
+       whole 5x5 window, which is the one thing the streaming design exists to
+       avoid. */
+    game->world_ready = 0;
+    game->needs_spawn_search = 1;
+    game->needs_pose_recovery = 0;
     game->seed = seed;
     game->day_phase = 0.25f;
     for (size_t i = 0; i < BLOCK_COUNT; ++i) game->inventory[i] = 0;
@@ -1174,15 +1231,14 @@ int game_new_world(Game *game, uint32_t seed) {
     game->inventory[BLOCK_DIRT] = 20;
     game->inventory[BLOCK_PLANKS] = 8;
     game->selected_block = BLOCK_DIRT;
-    float spawn_x = 0.0f, spawn_z = 0.0f;
-    int spawn_y = WORLD_SEA_LEVEL + 2;
-    find_spawn(game, &spawn_x, &spawn_z, &spawn_y);
-    game->x = spawn_x;
-    game->z = spawn_z;
-    game->y = (float)spawn_y + PLAYER_EYE_HEIGHT;
+    /* Provisional pose: physics does not run until the window is resident and
+       the spawn search has moved the player onto real terrain, so this value
+       is never simulated or shown. */
+    game->x = (float)WORLD_WIDTH * 0.5f;
+    game->z = (float)WORLD_DEPTH * 0.5f;
+    game->y = (float)WORLD_HEIGHT * 0.5f;
     game->vertical_velocity = 0.0f;
     game->grounded = 1;
-    game_recover_player_pose(game);   /* embedded-spawn safety net */
     game->changed_blocks = 0;
     game->saved_changed_blocks = 0;
     game->state_revision = 1;
@@ -1514,10 +1570,8 @@ static void autosave_update(Game *game, float dt) {
     game->autosave_timer -= dt;
     if (game->autosave_timer > 0.0f) return;
     game->autosave_timer = AUTOSAVE_SECONDS;
-    if (game->state_revision != game->saved_state_revision && game_save(game)) {
-        game->status_message = STATUS_SAVED;
-        game->status_timer = STATUS_SECONDS;
-    }
+    if (game->state_revision != game->saved_state_revision && game_save(game))
+        game_notify(game, STATUS_SAVED);
 }
 
 static int furnace_transfer(Game *game, FurnaceEntity *f, int slot) {
@@ -1637,10 +1691,47 @@ int game_ray_target(const Game *game, int *hit_x, int *hit_y, int *hit_z,
     return 0;
 }
 
-static void interact(Game *game, int place) {
+/* Why an action did not happen.
+
+   Breaking explains itself: the block disappears, or its crack overlay makes
+   the wait visible. Placement does not — the block simply never appears — so
+   the refusal has to travel back to the caller, which is the only place that
+   knows whether the player just pressed or is still holding. */
+typedef enum {
+    INTERACT_OK = 0,
+    INTERACT_NO_TARGET,     /* nothing in reach */
+    INTERACT_BLOCKED,       /* the player's own body is in the way */
+    INTERACT_NO_STOCK,      /* survival, and the selected stack is empty */
+    INTERACT_REFUSED        /* occupied, outside the world, not placeable */
+} InteractResult;
+
+/* The tool-tier rule, in one place. Returns 1 when the action removes the
+   block: everything in creative, anything whose required tier the pickaxe
+   meets, and stone by hand (Beta breaks it and yields nothing). Returns 0 for
+   a block this tool cannot remove at all, which is the case the player has to
+   be told about — holding the button for the full 15 seconds otherwise ends
+   exactly where it started, with no drop and no explanation. */
+static int break_will_remove(const Game *game, uint8_t block) {
+    if (game->game_mode == GAME_MODE_CREATIVE) return 1;
+    if (mining_required_tier(block) <= game->pickaxe_tier) return 1;
+    return block == BLOCK_STONE;
+}
+
+/* Chooses the toast for a refused placement. One place decides, so the two
+   call sites cannot disagree about what "no target" reads as. */
+static uint8_t placement_status(InteractResult result) {
+    switch (result) {
+        case INTERACT_NO_TARGET: return STATUS_NOTHING_TO_BUILD_ON;
+        case INTERACT_BLOCKED: return STATUS_TOO_CLOSE;
+        case INTERACT_NO_STOCK: return STATUS_NO_BLOCKS_LEFT;
+        default: return STATUS_CANNOT_PLACE;
+    }
+}
+
+static void break_target(Game *game) {
     int hx, hy, hz, lx, ly, lz;
     if (!game_ray_target(game, &hx, &hy, &hz, &lx, &ly, &lz)) return;
-    if (!place) {
+    {
         const uint8_t harvested = game_block(game, hx, hy, hz);
         if (harvested == BLOCK_BEDROCK || harvested == BLOCK_AIR ||
             harvested == BLOCK_PISTON_HEAD || harvested == BLOCK_MOVING_BLOCK ||
@@ -1668,11 +1759,11 @@ static void interact(Game *game, int place) {
             else drops_block = 0;
         }
         const int creative = game->game_mode == GAME_MODE_CREATIVE;
-        const int required_tier = mining_required_tier(harvested);
-        if (!creative && required_tier > game->pickaxe_tier) {
-            /* Stone can still be broken slowly by hand, but gated ores and
-               obsidian stay intact until the right pickaxe is equipped. */
-            if (harvested != BLOCK_STONE) return;
+        if (!break_will_remove(game, harvested)) return;
+        if (!creative && mining_required_tier(harvested) > game->pickaxe_tier) {
+            /* Stone by hand: it still breaks (and wears the tool), but the
+               drop rules say nothing comes out. Gated ores and obsidian stay
+               intact — break_will_remove already sent those back above. */
             (void)game_set_block(game, hx, hy, hz, BLOCK_AIR);
             (void)game_set_meta(game, hx, hy, hz, 0);
             emit_break_particles(game, harvested, hx, hy, hz);
@@ -1694,8 +1785,7 @@ static void interact(Game *game, int place) {
             drops_block = 0;
         }
         if (furnace && !furnace_contents_fit(game, furnace)) {
-            game->status_message = STATUS_INVENTORY_FULL;
-            game->status_timer = STATUS_SECONDS;
+            game_notify(game, STATUS_INVENTORY_FULL);
             return;
         }
         /* The block always breaks; drops land as item entities so a full
@@ -1726,6 +1816,13 @@ static void interact(Game *game, int place) {
         mark_persistent_change(game);
         return;
     }
+}
+
+/* Returns why the block did not appear, so the caller can say so. */
+static InteractResult place_target(Game *game) {
+    int hx, hy, hz, lx, ly, lz;
+    if (!game_ray_target(game, &hx, &hy, &hz, &lx, &ly, &lz))
+        return INTERACT_NO_TARGET;
     const float feet = game->y - PLAYER_EYE_HEIGHT;
     const float head = feet + PLAYER_HEIGHT;
     const int overlaps_player = game->x + PLAYER_RADIUS > (float)lx &&
@@ -1734,16 +1831,20 @@ static void interact(Game *game, int place) {
                                 game->z - PLAYER_RADIUS < (float)(lz + 1) &&
                                 head > (float)ly && feet < (float)(ly + 1);
     const int creative_place = game->game_mode == GAME_MODE_CREATIVE;
-    if (!game_block_is_placeable(game->selected_block) || overlaps_player ||
-        game_block_is_solid(game_block(game, lx, ly, lz)) ||
-        lx < 0 || lx >= WORLD_WIDTH || ly < 1 || ly >= WORLD_HEIGHT - 1 ||
-        lz < 0 || lz >= WORLD_DEPTH ||
-        (!creative_place && game->inventory[game->selected_block] == 0))
-        return;
+    if (overlaps_player) return INTERACT_BLOCKED;
+    if (!game_block_is_placeable(game->selected_block))
+        return INTERACT_REFUSED;
+    if (!creative_place && game->inventory[game->selected_block] == 0)
+        return INTERACT_NO_STOCK;
+    if (game_block_is_solid(game_block(game, lx, ly, lz)))
+        return INTERACT_REFUSED;
+    if (lx < 0 || lx >= WORLD_WIDTH || ly < 1 || ly >= WORLD_HEIGHT - 1 ||
+        lz < 0 || lz >= WORLD_DEPTH)
+        return INTERACT_REFUSED;
     /* UNLOADED must reject placement: outside bounds already filtered. */
     if (game_set_block(game, lx, ly, lz, game->selected_block) !=
         WORLD_ACCESS_OK)
-        return;
+        return INTERACT_REFUSED;
     (void)game_set_meta(game, lx, ly, lz, 0);
     /* Creative has unlimited blocks; survival consumes one from the stack. */
     if (!creative_place && game->inventory[game->selected_block] > 0)
@@ -1751,6 +1852,7 @@ static void interact(Game *game, int place) {
     game->held_swing = 1.0f;   /* view-model pulse */
     game->changed_blocks++;
     mark_persistent_change(game);
+    return INTERACT_OK;
 }
 
 /* ------------------------------------------------------------------------- */
@@ -1770,14 +1872,10 @@ static void menu_activate(Game *game) {
             game->paused = 0;
             break;
         case MENU_SAVE:
-            game->status_message = game_save(game) ? STATUS_SAVED
-                                                   : STATUS_SAVE_FAILED;
-            game->status_timer = STATUS_SECONDS;
+            game_notify(game, game_save(game) ? STATUS_SAVED : STATUS_SAVE_FAILED);
             break;
         case MENU_LOAD:
-            game->status_message = game_load(game) ? STATUS_LOADED
-                                                   : STATUS_LOAD_FAILED;
-            game->status_timer = STATUS_SECONDS;
+            game_notify(game, game_load(game) ? STATUS_LOADED : STATUS_LOAD_FAILED);
             break;
         case MENU_NEW_WORLD:
             if (!game->menu_confirm) {
@@ -1785,9 +1883,8 @@ static void menu_activate(Game *game) {
                 return;
             }
             game->menu_confirm = 0;
-            game->status_message = game_new_world(game, fresh_seed())
-                                       ? STATUS_NEW_WORLD : STATUS_NO_WORLD;
-            game->status_timer = STATUS_SECONDS;
+            game_notify(game, game_new_world(game, fresh_seed()) ? STATUS_NEW_WORLD
+                                                                 : STATUS_NO_WORLD);
             break;
         case MENU_INVERT_Y:
             game->settings.invert_pitch = !game->settings.invert_pitch;
@@ -1937,13 +2034,11 @@ static void main_menu_activate(Game *game) {
     switch (game->main_menu_index) {
         case MAIN_CONTINUE:
             if (!game->main_menu_has_save) {
-                game->status_message = STATUS_NO_WORLD;
-                game->status_timer = STATUS_SECONDS;
+                game_notify(game, STATUS_NO_WORLD);
                 return;
             }
             if (!game_load(game)) {
-                game->status_message = STATUS_LOAD_FAILED;
-                game->status_timer = STATUS_SECONDS;
+                game_notify(game, STATUS_LOAD_FAILED);
                 game->main_menu_has_save = 0;
                 return;
             }
@@ -1951,8 +2046,7 @@ static void main_menu_activate(Game *game) {
             break;
         case MAIN_NEW_WORLD:
             if (!game_new_world(game, fresh_seed())) {
-                game->status_message = STATUS_NO_WORLD;
-                game->status_timer = STATUS_SECONDS;
+                game_notify(game, STATUS_NO_WORLD);
                 return;
             }
             game->main_menu = 0;
@@ -2208,10 +2302,7 @@ void game_update(Game *game, uint32_t held, uint32_t pressed, float dt) {
                 ++game->changed_blocks;
                 mark_persistent_change(game);
             }
-            else {
-                game->status_message = STATUS_NEED_MATERIALS;
-                game->status_timer = STATUS_SECONDS;
-            }
+            else game_notify(game, STATUS_NEED_MATERIALS);
         }
         return;
     }
@@ -2229,12 +2320,10 @@ void game_update(Game *game, uint32_t held, uint32_t pressed, float dt) {
         else if (nav_pressed & INPUT_BACK)
             game->crafting_selection = (uint8_t)((game->crafting_selection + 1) %
                                                   MINENANO_CRAFT_RECIPE_COUNT);
-        if (pressed & INPUT_MENU_CONFIRM) {
-            if (game_craft_recipe(game, game->crafting_selection)) {
-                game->status_message = STATUS_CRAFTED;
-            } else game->status_message = STATUS_NEED_MATERIALS;
-            game->status_timer = STATUS_SECONDS;
-        }
+        if (pressed & INPUT_MENU_CONFIRM)
+            game_notify(game, game_craft_recipe(game, game->crafting_selection)
+                                 ? STATUS_CRAFTED
+                                 : STATUS_NEED_MATERIALS);
         return;
     }
     if (pressed & INPUT_INVENTORY) {
@@ -2259,16 +2348,11 @@ void game_update(Game *game, uint32_t held, uint32_t pressed, float dt) {
                 game->furnace_open = 1;
                 game->furnace_selection = 0;
                 game->nav_repeat_timer = -1.0f;
-            } else {
-                game->status_message = STATUS_INVENTORY_FULL;
-                game->status_timer = STATUS_SECONDS;
-            }
+            } else game_notify(game, STATUS_INVENTORY_FULL);
             return;
         }
-        if (game_craft(game)) {
-            game->status_message = STATUS_CRAFTED;
-        } else game->status_message = STATUS_NEED_MATERIALS;
-        game->status_timer = STATUS_SECONDS;
+        game_notify(game, game_craft(game) ? STATUS_CRAFTED
+                                           : STATUS_NEED_MATERIALS);
     }
 
     /* Camera rotation */
@@ -2445,6 +2529,13 @@ void game_update(Game *game, uint32_t held, uint32_t pressed, float dt) {
        instant block still uses the short auto-repeat so soft plants feel
        snappy without deleting a whole tree in one held press. */
     const uint32_t action_bits = held | pressed;
+    /* A block this tool cannot remove at all gets one sentence on the press:
+       a 15-second hold that changes nothing must not be a mystery. Said once
+       per press, not on every frame of the hold. */
+    if ((pressed & INPUT_BREAK) && game->target_x >= 0 &&
+        !break_will_remove(game, game_block(game, game->target_x,
+                                            game->target_y, game->target_z)))
+        game_notify(game, STATUS_NEEDS_PICKAXE);
     if (action_bits & INPUT_BREAK) {
         const int has_target = game->target_x >= 0;
         if (!has_target) {
@@ -2467,7 +2558,7 @@ void game_update(Game *game, uint32_t held, uint32_t pressed, float dt) {
             const float seconds = game_mining_seconds(game, target_block);
             if (seconds == 0.0f) {
                 if (game->break_cooldown <= 0.0f) {
-                    interact(game, 0);
+                    break_target(game);
                     game->break_cooldown = BREAK_REPEAT;
                     game->mining_progress = 0.0f;
                     game->mining_x = game->mining_y = game->mining_z = -1;
@@ -2476,7 +2567,7 @@ void game_update(Game *game, uint32_t held, uint32_t pressed, float dt) {
             } else if (seconds > 0.0f) {
                 game->mining_progress += dt / seconds;
                 if (game->mining_progress >= 1.0f) {
-                    interact(game, 0);
+                    break_target(game);
                     game->mining_progress = 0.0f;
                     game->mining_x = game->mining_y = game->mining_z = -1;
                     game->mining_block = BLOCK_AIR;
@@ -2491,15 +2582,19 @@ void game_update(Game *game, uint32_t held, uint32_t pressed, float dt) {
         game->mining_block = BLOCK_AIR;
     }
     if ((action_bits & INPUT_PLACE) && game->place_cooldown <= 0.0f) {
-        interact(game, 1);
+        const InteractResult placed = place_target(game);
+        /* Announce a refusal once per press: the held button repeats every
+           0.22 s and must not repeat the same sentence on the panel. */
+        if (placed != INTERACT_OK && (pressed & INPUT_PLACE))
+            game_notify(game, placement_status(placed));
         game->place_cooldown = PLACE_REPEAT;
     }
     if (pressed & INPUT_HOTBAR_NEXT) hotbar_cycle(game, 1);
     if (pressed & INPUT_HOTBAR_PREV) hotbar_cycle(game, -1);
 
     /* First-person swing: a sawtooth while the mine button is held on a
-       target, one pulse per placement (set in interact), and an ease back to
-       rest otherwise. Cosmetic only — never saved or serialized. */
+       target, one pulse per placement (set in place_target), and an ease back
+       to rest otherwise. Cosmetic only — never saved or serialized. */
     if ((action_bits & INPUT_BREAK) && game->target_x >= 0) {
         game->held_swing += dt * 5.5f;
         if (game->held_swing >= 1.0f) game->held_swing -= 1.0f;
