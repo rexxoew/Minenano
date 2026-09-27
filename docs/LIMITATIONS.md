@@ -69,19 +69,30 @@
    RG Nano still needs hands-on testing; the states are exercised by
    `tests/test_input_tap_hold.c` and `tests/test_lod_input.c`.
 * The inventory browser lists placeable block types, eight material counts and
-  equipped pickaxe durability. Pickaxes now cover wood (60 uses), stone (132),
-  iron (251) and diamond (1562), and the recipe browser can make all four
-  tiers. A contextual furnace accepts iron/gold ore and coal, planks/logs or
-  sticks as fuel, then produces ingots; up to 16 sparse furnace records persist
-  in v10+ saves. Crafting remains a quick sequence/browser, not the Beta
-  2x2/3x3 grid. The 97 internal IDs map to Beta IDs 0–96, but many textures,
-  metadata/states, geometry, collision rules, mining drops and interactions are
-  still generic or absent. A full inventory keeps a block in place when its
-  drop cannot be collected.
+  the equipped tool. One equipped slot holds a tool **kind** (pickaxe, axe,
+  shovel, sword, shears) and a **material tier** (wood 60 uses, stone 132, iron
+  251, diamond 1562; shears 238). Pickaxe, axe, shovel and sword exist in all
+  four tiers and shears in iron; a hoe does not exist because there is no
+  farming to use it on. Crafting a different tool **replaces** what is equipped,
+  and re-crafting the same tool at an equal or worse tier is refused — there is
+  one slot, not a tool rack. A contextual furnace accepts iron/gold ore, sand
+  and cobblestone plus coal, planks/logs or sticks as fuel, then produces ingots,
+  glass or stone; up to 16 sparse furnace records persist in v10+ saves.
+  Crafting is a recipe-first browser of 45 selectable recipes with page jumps,
+  not the Beta 2x2/3x3 grid. The 97 internal IDs map to Beta IDs 0–96, but many
+  textures, metadata/states, geometry, collision rules, mining drops and
+  interactions are still generic or absent. A full inventory keeps a block in
+  place when its drop cannot be collected.
 * Water is non-solid but fully opaque when rendered, and there is no bucket, so it
   cannot be placed. Static water does not flow.
 * Leaves, glass, plants and rails use binary cutout (clear texels continue the
   ray); there is still no sorted translucency for water or ice.
+* **Slabs, stairs, fences, doors, beds, snow layers, cake and torches render and
+  collide as full cubes.** `src/game/shapes.[ch]` already describes their real
+  cell-local collision boxes and `tests/test_shapes.c` passes, but nothing reads
+  it yet: wiring it in needs a ray-vs-box intersection inside the DDA loop plus
+  a matching collision sweep, which is a renderer phase of its own. Until then
+  the shape data is a validated, unused description.
 * There are no entities beyond fixed-pool item drops, audio or multiplayer.
   The absence of sound is felt most on break and place: on a 240x240 screen the
   only feedback for those two actions is the pixels, and the refusal toasts

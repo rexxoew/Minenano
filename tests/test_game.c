@@ -477,15 +477,24 @@ int main(void) {
 
         game_update(&game, 0, INPUT_MENU, 0.05f);
         CHECK(game.paused);
-        float frozen_age = 0.0f;
-        for (int i = 0; i < BREAK_PARTICLE_LIMIT; ++i)
-            if (game.break_particles[i].alive)
-                frozen_age = game.break_particles[i].age;
+        /* Pausing freezes debris. The assertion is per-slot: flakes shed while
+           the block was being mined share the pool with the break burst and
+           legitimately have different ages, so a single captured age would be
+           comparing the wrong fragments. */
+        float frozen_age[BREAK_PARTICLE_LIMIT];
+        int had_alive = 0;
+        for (int i = 0; i < BREAK_PARTICLE_LIMIT; ++i) {
+            frozen_age[i] = game.break_particles[i].alive
+                                ? game.break_particles[i].age
+                                : -1.0f;
+            if (game.break_particles[i].alive) had_alive = 1;
+        }
+        CHECK(had_alive);
         game_update(&game, 0, 0, 0.5f);
         int still_frozen = 1;
         for (int i = 0; i < BREAK_PARTICLE_LIMIT; ++i)
             if (game.break_particles[i].alive &&
-                game.break_particles[i].age != frozen_age)
+                game.break_particles[i].age != frozen_age[i])
                 still_frozen = 0;
         CHECK(still_frozen);
         game_update(&game, 0, INPUT_MENU_CONFIRM, 0.05f);

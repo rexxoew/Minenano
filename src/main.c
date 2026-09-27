@@ -35,7 +35,7 @@ _Static_assert(MAX_INPUTS == RG_NANO_MAX_INPUTS,
    panel redraws in between. 12 ms keeps the screen above 30 FPS even when a
    single measured chunk is slow. */
 #define CALIB_FRAME_BUDGET_NS 12000000ull
-static const int adapt_ladder[] = {240, 200, 176, 160};
+static const int adapt_ladder[] = {240, 200, 176, 160, 144};
 #define ADAPT_STEPS ((int)(sizeof(adapt_ladder) / sizeof(adapt_ladder[0])))
 
 _Static_assert(KEY_MAX == RG_NANO_INPUT_KEY_MAX,
@@ -371,18 +371,6 @@ int main(int argc, char **argv) {
                    adapt_ladder[adapt_index] > voxel_renderer_width()) ++adapt_index;
             while (adapt_index > 0 &&
                    adapt_ladder[adapt_index] < voxel_renderer_width()) --adapt_index;
-        }
-
-        /* PERFORMANCE CALIBRATION. The pause menu raises `calibrating`; this
-           loop owns the run from there: begin it once, service it in bounded
-           slices so the panel keeps redrawing, and let game_update clear the
-           flag when the player leaves. The measured numbers are device
-           nanoseconds per unit of work; see src/game/calib.h. */
-        if (game.calibrating) {
-            if (!game.calib.active && !game.calib.finished)
-                calib_begin(&game.calib, game.seed);
-            if (game.calib.active)
-                calib_service(&game.calib, &game, &fb, CALIB_FRAME_BUDGET_NS);
         }
 
         const double render_start = now_seconds();

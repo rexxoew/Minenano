@@ -219,6 +219,18 @@ multiples of their fixed chunk size, and `nano_profile.txt` must carry every
 measured key. The renderer does not link `calib.c` — the panel reads the struct
 only — so the renderer suites stay free of it.
 
+`tests/test_shapes.c` covers the block-shape geometry (it runs first, right
+after the atlas check, and links nothing but `shapes.c`): every shape's boxes
+must sit inside the cell with `lo < hi` on every axis, the default and
+`BLOCK_DOUBLE_SLAB` must read as a full cube, `BLOCK_SLAB` must flip between the
+lower and upper half through `SHAPE_META_SLAB_TOP`, stairs must return exactly
+two boxes, a fence at least three, a door must stay a thin panel of the
+documented thickness, a snow layer must grow monotonically with its metadata
+layers, the passable table must list air, plants, fluids, rails, wires, ladders
+and signs as non-solid, and an out-of-range id must degrade to a full cube
+without crashing. It is a description module: nothing in the shipping path reads
+it yet (see `docs/LIMITATIONS.md`).
+
 Not part of the suite, but kept for reproducibility:
 
 - `./run-performance-suite.sh` (and `.ps1`) — builds and runs
@@ -299,8 +311,12 @@ The ARMv7 static build and `dist/minenano.opk` were produced and the SHA-256 in
 
 No RG Nano or emulator is available in this workspace, so nothing on this page is
 a device run. Device boot, framebuffer rendering and menu input are no longer
-open questions — the handheld has produced a `nano_profile.txt` from its own
-`CALIBRATE` screen, which it cannot do without all three — and FPS and peak RAM
-are measured there (`docs/NANO_PERFORMANCE_PROFILE.md` §2, `docs/NANO_MEMORY.md`
-§5). microSD save latency, region compaction and the 7x7 cache remain NOT RUN /
-NOT MEASURED. A successful host suite and a valid OPK are not device validation.
+open questions — the handheld produced two `nano_profile.txt` files from its own
+CALIBRATE screen while that entry still existed in the pause menu — and FPS and
+peak RAM are measured there (`docs/NANO_PERFORMANCE_PROFILE.md` §2,
+`docs/NANO_MEMORY.md` §5). The CALIBRATE menu entry has since been removed on
+request; `src/game/calib.c`, the renderer stages and `tests/test_calib.c` remain
+and still run in this suite, so the instrument can be reattached to any debug
+build without re-deriving it. microSD save latency, region compaction and the
+7x7 cache remain NOT RUN / NOT MEASURED. A successful host suite and a valid OPK
+are not device validation.

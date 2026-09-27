@@ -68,14 +68,45 @@ const CraftRecipe MINENANO_CRAFT_RECIPES[] = {
      {RB(BLOCK_PLANKS, 6)}, {1,1,1, 1,1,1, 0,0,0}},
     {"WOOD DOOR x3", RECIPE_BLOCK, BLOCK_WOOD_DOOR, 3, 1,
      {RB(BLOCK_PLANKS, 6)}, {1,1,0, 1,1,0, 1,1,0}},
-    {"WOOD PICKAXE", RECIPE_PICKAXE, PICKAXE_WOOD, 1, 2,
+    {"WOOD PICKAXE", RECIPE_TOOL, TOOL_OUTPUT(TOOL_PICKAXE, PICKAXE_WOOD), 1, 2,
      {RB(BLOCK_PLANKS, 3), RM(ITEM_STICK, 2)}, {1,1,1, 0,2,0, 0,2,0}},
-    {"STONE PICKAXE", RECIPE_PICKAXE, PICKAXE_STONE, 1, 2,
+    {"STONE PICKAXE", RECIPE_TOOL, TOOL_OUTPUT(TOOL_PICKAXE, PICKAXE_STONE), 1, 2,
      {RB(BLOCK_COBBLESTONE, 3), RM(ITEM_STICK, 2)}, {1,1,1, 0,2,0, 0,2,0}},
-    {"IRON PICKAXE", RECIPE_PICKAXE, PICKAXE_IRON, 1, 2,
+    {"IRON PICKAXE", RECIPE_TOOL, TOOL_OUTPUT(TOOL_PICKAXE, PICKAXE_IRON), 1, 2,
      {RM(ITEM_IRON_INGOT, 3), RM(ITEM_STICK, 2)}, {1,1,1, 0,2,0, 0,2,0}},
-    {"DIAMOND PICKAXE", RECIPE_PICKAXE, PICKAXE_DIAMOND, 1, 2,
+    {"DIAMOND PICKAXE", RECIPE_TOOL,
+     TOOL_OUTPUT(TOOL_PICKAXE, PICKAXE_DIAMOND), 1, 2,
      {RM(ITEM_DIAMOND, 3), RM(ITEM_STICK, 2)}, {1,1,1, 0,2,0, 0,2,0}},
+    /* B4: the rest of the classic tool set. Every tool shares the tier
+       durability table and the tier speed curve; what differs is which blocks
+       it is the right tool for (mining_best_tool) and the recipe shape. */
+    {"WOOD AXE", RECIPE_TOOL, TOOL_OUTPUT(TOOL_AXE, PICKAXE_WOOD), 1, 2,
+     {RB(BLOCK_PLANKS, 3), RM(ITEM_STICK, 2)}, {1,1,0, 1,2,0, 0,2,0}},
+    {"STONE AXE", RECIPE_TOOL, TOOL_OUTPUT(TOOL_AXE, PICKAXE_STONE), 1, 2,
+     {RB(BLOCK_COBBLESTONE, 3), RM(ITEM_STICK, 2)}, {1,1,0, 1,2,0, 0,2,0}},
+    {"IRON AXE", RECIPE_TOOL, TOOL_OUTPUT(TOOL_AXE, PICKAXE_IRON), 1, 2,
+     {RM(ITEM_IRON_INGOT, 3), RM(ITEM_STICK, 2)}, {1,1,0, 1,2,0, 0,2,0}},
+    {"DIAMOND AXE", RECIPE_TOOL, TOOL_OUTPUT(TOOL_AXE, PICKAXE_DIAMOND), 1, 2,
+     {RM(ITEM_DIAMOND, 3), RM(ITEM_STICK, 2)}, {1,1,0, 1,2,0, 0,2,0}},
+    {"WOOD SHOVEL", RECIPE_TOOL, TOOL_OUTPUT(TOOL_SHOVEL, PICKAXE_WOOD), 1, 2,
+     {RB(BLOCK_PLANKS, 1), RM(ITEM_STICK, 2)}, {0,1,0, 0,2,0, 0,2,0}},
+    {"STONE SHOVEL", RECIPE_TOOL, TOOL_OUTPUT(TOOL_SHOVEL, PICKAXE_STONE), 1, 2,
+     {RB(BLOCK_COBBLESTONE, 1), RM(ITEM_STICK, 2)}, {0,1,0, 0,2,0, 0,2,0}},
+    {"IRON SHOVEL", RECIPE_TOOL, TOOL_OUTPUT(TOOL_SHOVEL, PICKAXE_IRON), 1, 2,
+     {RM(ITEM_IRON_INGOT, 1), RM(ITEM_STICK, 2)}, {0,1,0, 0,2,0, 0,2,0}},
+    {"DIAMOND SHOVEL", RECIPE_TOOL,
+     TOOL_OUTPUT(TOOL_SHOVEL, PICKAXE_DIAMOND), 1, 2,
+     {RM(ITEM_DIAMOND, 1), RM(ITEM_STICK, 2)}, {0,1,0, 0,2,0, 0,2,0}},
+    {"WOOD SWORD", RECIPE_TOOL, TOOL_OUTPUT(TOOL_SWORD, PICKAXE_WOOD), 1, 2,
+     {RB(BLOCK_PLANKS, 2), RM(ITEM_STICK, 1)}, {0,1,0, 0,1,0, 0,2,0}},
+    {"STONE SWORD", RECIPE_TOOL, TOOL_OUTPUT(TOOL_SWORD, PICKAXE_STONE), 1, 2,
+     {RB(BLOCK_COBBLESTONE, 2), RM(ITEM_STICK, 1)}, {0,1,0, 0,1,0, 0,2,0}},
+    {"IRON SWORD", RECIPE_TOOL, TOOL_OUTPUT(TOOL_SWORD, PICKAXE_IRON), 1, 2,
+     {RM(ITEM_IRON_INGOT, 2), RM(ITEM_STICK, 1)}, {0,1,0, 0,1,0, 0,2,0}},
+    {"DIAMOND SWORD", RECIPE_TOOL, TOOL_OUTPUT(TOOL_SWORD, PICKAXE_DIAMOND), 1, 2,
+     {RM(ITEM_DIAMOND, 2), RM(ITEM_STICK, 1)}, {0,1,0, 0,1,0, 0,2,0}},
+    {"SHEARS", RECIPE_TOOL, TOOL_OUTPUT(TOOL_SHEARS, TIER_SHEARS), 1, 1,
+     {RM(ITEM_IRON_INGOT, 2)}, {0,1,0, 1,0,0, 0,0,0}},
     {"IRON BLOCK", RECIPE_BLOCK, BLOCK_IRON_BLOCK, 1, 1,
      {RM(ITEM_IRON_INGOT, 9)}, {1,1,1, 1,1,1, 1,1,1}},
     {"GOLD BLOCK", RECIPE_BLOCK, BLOCK_GOLD_BLOCK, 1, 1,
@@ -87,7 +118,43 @@ const CraftRecipe MINENANO_CRAFT_RECIPES[] = {
     {"JUKEBOX", RECIPE_BLOCK, BLOCK_JUKEBOX, 1, 2,
      {RB(BLOCK_PLANKS, 8), RM(ITEM_DIAMOND, 1)}, {1,1,1, 1,2,1, 1,1,1}},
     {"NOTE BLOCK", RECIPE_BLOCK, BLOCK_NOTE_BLOCK, 1, 2,
-     {RB(BLOCK_PLANKS, 8), RM(ITEM_REDSTONE_DUST, 1)}, {1,1,1, 1,2,1, 1,1,1}}
+     {RB(BLOCK_PLANKS, 8), RM(ITEM_REDSTONE_DUST, 1)}, {1,1,1, 1,2,1, 1,1,1}},
+    /* --- B7 expansion -----------------------------------------------------
+       The device is too small for a manual 3x3 grid, so crafting stays
+       recipe-first: every entry below is browsable and made with A. Each one
+       uses only ingredients that exist in the 97-id catalog and only materials
+       the world can actually yield, so nothing here is a dead end. Three
+       ingredients is the panel's limit (draw_crafting prints one line per
+       ingredient inside a 142 px panel). */
+    {"SANDSTONE", RECIPE_BLOCK, BLOCK_SANDSTONE, 1, 1,
+     {RB(BLOCK_SAND, 4)}, {1,1,0, 1,1,0, 0,0,0}},
+    {"WOOD SLAB x6", RECIPE_BLOCK, BLOCK_SLAB, 6, 1,
+     {RB(BLOCK_PLANKS, 3)}, {1,1,1, 0,0,0, 0,0,0}},
+    {"COBBLE SLAB x6", RECIPE_BLOCK, BLOCK_SLAB, 6, 1,
+     {RB(BLOCK_COBBLESTONE, 3)}, {1,1,1, 0,0,0, 0,0,0}},
+    {"STONE SLAB x6", RECIPE_BLOCK, BLOCK_SLAB, 6, 1,
+     {RB(BLOCK_STONE, 3)}, {1,1,1, 0,0,0, 0,0,0}},
+    {"SANDSTONE SLAB x6", RECIPE_BLOCK, BLOCK_SLAB, 6, 1,
+     {RB(BLOCK_SANDSTONE, 3)}, {1,1,1, 0,0,0, 0,0,0}},
+    {"IRON DOOR x3", RECIPE_BLOCK, BLOCK_IRON_DOOR, 3, 1,
+     {RM(ITEM_IRON_INGOT, 6)}, {1,1,0, 1,1,0, 1,1,0}},
+    {"SIGN x3", RECIPE_BLOCK, BLOCK_STANDING_SIGN, 3, 2,
+     {RB(BLOCK_PLANKS, 6), RM(ITEM_STICK, 1)}, {1,1,1, 1,1,1, 0,2,0}},
+    {"LEVER", RECIPE_BLOCK, BLOCK_LEVER, 1, 2,
+     {RM(ITEM_STICK, 1), RB(BLOCK_COBBLESTONE, 1)}, {0,0,0, 0,1,0, 0,2,0}},
+    {"STONE BUTTON", RECIPE_BLOCK, BLOCK_STONE_BUTTON, 1, 1,
+     {RB(BLOCK_STONE, 1)}, {0,0,0, 0,1,0, 0,0,0}},
+    {"WOOD PLATE", RECIPE_BLOCK, BLOCK_WOOD_PRESSURE_PLATE, 1, 1,
+     {RB(BLOCK_PLANKS, 2)}, {0,0,0, 1,1,0, 0,0,0}},
+    {"STONE PLATE", RECIPE_BLOCK, BLOCK_STONE_PRESSURE_PLATE, 1, 1,
+     {RB(BLOCK_STONE, 2)}, {0,0,0, 1,1,0, 0,0,0}},
+    {"REDSTONE TORCH", RECIPE_BLOCK, BLOCK_REDSTONE_TORCH_ON, 1, 2,
+     {RM(ITEM_STICK, 1), RM(ITEM_REDSTONE_DUST, 1)}, {0,1,0, 0,2,0, 0,0,0}},
+    {"RAIL x16", RECIPE_BLOCK, BLOCK_RAIL, 16, 2,
+     {RM(ITEM_IRON_INGOT, 6), RM(ITEM_STICK, 1)}, {1,1,1, 0,2,0, 1,1,1}},
+    {"POWERED RAIL x6", RECIPE_BLOCK, BLOCK_POWERED_RAIL, 6, 3,
+     {RM(ITEM_GOLD_INGOT, 6), RM(ITEM_STICK, 1), RM(ITEM_REDSTONE_DUST, 1)},
+     {1,1,1, 0,2,0, 0,3,0}}
 };
 const int MINENANO_CRAFT_RECIPE_COUNT =
     (int)(sizeof(MINENANO_CRAFT_RECIPES) / sizeof(MINENANO_CRAFT_RECIPES[0]));
@@ -103,6 +170,8 @@ const int MINENANO_CRAFT_RECIPE_COUNT =
    blocks instead accumulate game_mining_progress against their hardness. */
 #define BREAK_REPEAT 0.18f
 #define PLACE_REPEAT 0.22f
+/* Recipes browsed per left/right press in the crafting table. */
+#define CRAFT_PAGE_STEP 5
 #define MAX_PITCH 1.30f
 /* Item entities pop slightly upward and scatter like classic voxel drops. */
 #define ITEM_SPAWN_VY 2.2f
@@ -122,10 +191,11 @@ static void find_spawn_near(const Game *game, float origin_x, float origin_z,
                             float *out_x, float *out_z, int *out_feet_y);
 static int player_pose_is_safe(const Game *game, float x, float y, float z);
 static void emit_break_particles(Game *game, uint8_t block_id, int x, int y,
-                                 int z);
+                                 int z, int count);
 static void mark_persistent_change(Game *game);
 
-static const int render_size_table[RENDER_SIZE_COUNT] = {0, 240, 200, 176, 160};
+static const int render_size_table[RENDER_SIZE_COUNT] = {0, 240, 200, 176, 160,
+                                                         144};
 static const float frame_seconds_table[FPS_LIMIT_COUNT] = {1.0f / 30.0f,
                                                            1.0f / 60.0f,
                                                            0.0f};
@@ -370,6 +440,79 @@ float game_block_hardness(uint8_t id) {
     }
 }
 
+int tool_durability_for(uint8_t tool_kind, uint8_t tier) {
+    if (tool_kind == TOOL_SHEARS) return SHEARS_DURABILITY;
+    if (tool_kind == TOOL_NONE) return 0;
+    switch (tier) {
+        case PICKAXE_WOOD: return PICKAXE_WOOD_DURABILITY;
+        case PICKAXE_STONE: return PICKAXE_STONE_DURABILITY;
+        case PICKAXE_IRON: return PICKAXE_IRON_DURABILITY;
+        case PICKAXE_DIAMOND: return PICKAXE_DIAMOND_DURABILITY;
+        default: return 0;
+    }
+}
+
+const char *game_tool_name(uint8_t tool_kind) {
+    switch (tool_kind) {
+        case TOOL_PICKAXE: return "PICK";
+        case TOOL_AXE: return "AXE";
+        case TOOL_SHOVEL: return "SHOVEL";
+        case TOOL_SWORD: return "SWORD";
+        case TOOL_SHEARS: return "SHEARS";
+        default: return "";
+    }
+}
+
+const char *game_tier_name(uint8_t tier) {
+    switch (tier) {
+        case PICKAXE_WOOD: return "WOOD";
+        case PICKAXE_STONE: return "STONE";
+        case PICKAXE_IRON: return "IRON";
+        case PICKAXE_DIAMOND: return "DIAMOND";
+        default: return "";
+    }
+}
+
+/* Which tool actually speeds this block up. The stone family is handled by the
+   tier rules instead, because it is the one class a wrong tool cannot harvest
+   at all. Returns TOOL_NONE for blocks no tool helps with. */
+static uint8_t mining_best_tool(uint8_t block) {
+    switch (block) {
+        case BLOCK_WOOD:
+        case BLOCK_BIRCH_WOOD:
+        case BLOCK_SPRUCE_WOOD:
+        case BLOCK_PLANKS:
+        case BLOCK_FENCE:
+        case BLOCK_CHEST:
+        case BLOCK_BOOKSHELF:
+        case BLOCK_CRAFTING_TABLE:
+        case BLOCK_LADDER:
+        case BLOCK_WOOD_DOOR:
+        case BLOCK_TRAPDOOR:
+        case BLOCK_JUKEBOX:
+        case BLOCK_NOTE_BLOCK:
+            return TOOL_AXE;
+        case BLOCK_DIRT:
+        case BLOCK_GRASS:
+        case BLOCK_SAND:
+        case BLOCK_SANDSTONE:
+        case BLOCK_GRAVEL:
+        case BLOCK_CLAY:
+        case BLOCK_FARMLAND:
+        case BLOCK_SNOW_LAYER:
+        case BLOCK_SNOW_BLOCK:
+            return TOOL_SHOVEL;
+        case BLOCK_LEAVES:
+        case BLOCK_BIRCH_LEAVES:
+        case BLOCK_SPRUCE_LEAVES:
+            return TOOL_SHEARS;
+        case BLOCK_COBWEB:
+            return TOOL_SWORD;
+        default:
+            return TOOL_NONE;
+    }
+}
+
 /* Seconds to break `id` with the equipped tool, following the classic
    hardness * 1.5 / speed (harvest) or hardness * 5 (no tool) split. */
 float game_mining_seconds(const Game *game, uint8_t id) {
@@ -379,12 +522,30 @@ float game_mining_seconds(const Game *game, uint8_t id) {
        required tool tier. */
     if (game && game->game_mode == GAME_MODE_CREATIVE) return 0.0f;
     if (hardness == 0.0f) return 0.0f;
+    const int equipped =
+        game->tool_kind != TOOL_NONE && game->pickaxe_tier != PICKAXE_NONE;
     const int required = mining_required_tier(id);
     if (required > PICKAXE_NONE) {
-        if (game->pickaxe_tier == PICKAXE_NONE) return hardness * 5.0f;
+        /* The stone family is pickaxe-only. The tier check used to be the whole
+           rule, which worked while the pickaxe was the only tool; an iron axe
+           must not inherit it. */
+        if (!equipped || game->tool_kind != TOOL_PICKAXE)
+            return hardness * 5.0f;
         static const float pick_speed[PICKAXE_TIER_COUNT] = {
             1.0f, 2.0f, 4.0f, 6.0f, 8.0f};
         return hardness * 1.5f / pick_speed[game->pickaxe_tier];
+    }
+    if (equipped) {
+        /* Shears have no tier: they are simply fast on the foliage they cut. */
+        if (game->tool_kind == TOOL_SHEARS &&
+            mining_best_tool(id) == TOOL_SHEARS)
+            return hardness * 0.25f;
+        if (game->pickaxe_tier < PICKAXE_TIER_COUNT &&
+            mining_best_tool(id) == game->tool_kind) {
+            static const float tool_speed[PICKAXE_TIER_COUNT] = {
+                1.0f, 2.0f, 4.0f, 6.0f, 8.0f};
+            return hardness * 1.5f / tool_speed[game->pickaxe_tier];
+        }
     }
     return hardness * 1.5f;
 }
@@ -1111,6 +1272,7 @@ int game_alloc(Game *game) {
     game->pitch = -0.18f;
     for (size_t i = 0; i < BLOCK_COUNT; ++i) game->inventory[i] = 0;
     memset(game->material_inventory, 0, sizeof(game->material_inventory));
+    game->tool_kind = TOOL_NONE;
     game->pickaxe_tier = PICKAXE_NONE;
     game->pickaxe_durability = 0;
     memset(game->furnaces, 0, sizeof(game->furnaces));
@@ -1220,6 +1382,7 @@ int game_new_world(Game *game, uint32_t seed) {
     game->day_phase = 0.25f;
     for (size_t i = 0; i < BLOCK_COUNT; ++i) game->inventory[i] = 0;
     memset(game->material_inventory, 0, sizeof(game->material_inventory));
+    game->tool_kind = TOOL_NONE;
     game->pickaxe_tier = PICKAXE_NONE;
     game->pickaxe_durability = 0;
     memset(game->furnaces, 0, sizeof(game->furnaces));
@@ -1282,15 +1445,18 @@ static uint32_t particle_spawn_salt(const Game *game, int x, int y, int z,
            (uint32_t)(slot * 0x85ebca77u);
 }
 
-/* Emits a small burst of texture-matched fragments on a successful break.
-   Velocities and atlas sample points derive from a deterministic hash, so the
-   same break always looks identical and the path never calls malloc. */
+/* Emits `count` texture-matched fragments at a block cell. Velocities and
+   atlas sample points derive from a deterministic hash, so the same break
+   always looks identical and the path never calls malloc. A successful break
+   asks for a burst (BREAK_PARTICLES_PER_BREAK); holding the mine button on a
+   hardness block asks for one flake per interval, so the block comes apart on
+   screen while it is being worked. */
 static void emit_break_particles(Game *game, uint8_t block_id, int x, int y,
-                                 int z) {
-    /* Call sites are only the two successful-removal paths, so every break
-       (including instant flora and hand-broken stone) emits here and no
-       rejected attempt can reach this function. */
-    for (int i = 0; i < BREAK_PARTICLES_PER_BREAK; ++i) {
+                                 int z, int count) {
+    /* Call sites are only the two successful-removal paths and the mining
+       loop, so every break (including instant flora and hand-broken stone)
+       emits here and no rejected attempt can reach this function. */
+    for (int i = 0; i < count; ++i) {
         int slot = -1;
         float oldest = -1.0f;
         for (int p = 0; p < BREAK_PARTICLE_LIMIT; ++p) {
@@ -1412,12 +1578,17 @@ static uint32_t block_drop_roll(const Game *game, int x, int y, int z) {
            game->changed_blocks;
 }
 
-static void wear_pickaxe(Game *game) {
+static void wear_tool(Game *game) {
     if (game->game_mode == GAME_MODE_CREATIVE) return;   /* no durability cost */
-    if (game->pickaxe_tier == PICKAXE_NONE || game->pickaxe_durability == 0)
-        return;
+    if (game->tool_kind == TOOL_NONE || game->pickaxe_durability == 0) return;
     game->pickaxe_durability--;
-    if (game->pickaxe_durability == 0) game->pickaxe_tier = PICKAXE_NONE;
+    /* A worn-out tool is gone. Clearing the tier as well as the kind is what
+       lets the HUD and the mining rules read one condition ("no tool") instead
+       of two. */
+    if (game->pickaxe_durability == 0) {
+        game->tool_kind = TOOL_NONE;
+        game->pickaxe_tier = PICKAXE_NONE;
+    }
 }
 
 static FurnaceEntity *furnace_at(Game *game, int x, int y, int z, int create) {
@@ -1713,7 +1884,12 @@ typedef enum {
    exactly where it started, with no drop and no explanation. */
 static int break_will_remove(const Game *game, uint8_t block) {
     if (game->game_mode == GAME_MODE_CREATIVE) return 1;
-    if (mining_required_tier(block) <= game->pickaxe_tier) return 1;
+    const int required = mining_required_tier(block);
+    if (required <= PICKAXE_NONE) return 1;
+    /* The tier now belongs to a tool kind. Without this an iron axe would
+       inherit the pickaxe's tier rule and harvest ore it cannot harvest. */
+    if (game->tool_kind != TOOL_PICKAXE) return block == BLOCK_STONE;
+    if (required <= game->pickaxe_tier) return 1;
     return block == BLOCK_STONE;
 }
 
@@ -1753,8 +1929,12 @@ static void break_target(Game *game) {
             drop = BLOCK_REDSTONE_REPEATER_OFF;
         else if (harvested == BLOCK_WALL_SIGN) drop = BLOCK_STANDING_SIGN;
         else if (harvested == BLOCK_GLASS) drops_block = 0;
-        else if (harvested == BLOCK_LEAVES) {
-            if ((block_drop_roll(game, hx, hy, hz) & 15u) == 0u)
+        else if (harvested == BLOCK_LEAVES || harvested == BLOCK_BIRCH_LEAVES ||
+                 harvested == BLOCK_SPRUCE_LEAVES) {
+            /* Shears cut the foliage itself; by hand the era's rule is a
+               1-in-16 sapling and nothing else. */
+            if (game->tool_kind == TOOL_SHEARS) drop = harvested;
+            else if ((block_drop_roll(game, hx, hy, hz) & 15u) == 0u)
                 drop = BLOCK_SAPLING;
             else drops_block = 0;
         }
@@ -1766,9 +1946,10 @@ static void break_target(Game *game) {
                intact — break_will_remove already sent those back above. */
             (void)game_set_block(game, hx, hy, hz, BLOCK_AIR);
             (void)game_set_meta(game, hx, hy, hz, 0);
-            emit_break_particles(game, harvested, hx, hy, hz);
+            emit_break_particles(game, harvested, hx, hy, hz,
+                                 BREAK_PARTICLES_PER_BREAK);
             game->held_swing = 1.0f;   /* view-model pulse */
-            wear_pickaxe(game);
+            wear_tool(game);
             game->changed_blocks++;
             mark_persistent_change(game);
             return;
@@ -1792,7 +1973,8 @@ static void break_target(Game *game) {
            inventory never erases the harvest. */
         (void)game_set_block(game, hx, hy, hz, BLOCK_AIR);
         (void)game_set_meta(game, hx, hy, hz, 0);
-        emit_break_particles(game, harvested, hx, hy, hz);
+        emit_break_particles(game, harvested, hx, hy, hz,
+                             BREAK_PARTICLES_PER_BREAK);
         game->held_swing = 1.0f;   /* view-model pulse */
         const float drop_x = (float)hx + 0.5f;
         const float drop_y = (float)hy + 0.5f;
@@ -1811,7 +1993,7 @@ static void break_target(Game *game) {
             furnace_collect(game, furnace);
             furnace_remove(game, hx, hy, hz);
         }
-        wear_pickaxe(game);
+        wear_tool(game);
         game->changed_blocks++;
         mark_persistent_change(game);
         return;
@@ -1930,21 +2112,6 @@ static void menu_activate(Game *game) {
             game->perf_accum_seconds = 0.0f;
             game->perf_accum_frames = 0;
             game->perf_stall_frames = 0;
-            break;
-        case MENU_CALIBRATE:
-            /* Runtime only, like the overlay: a calibration describes the
-               device, not the world. The frame loop owns the run — it starts
-               it, services it in bounded slices and stops it — so this file
-               only raises the flag and clears the previous result. Nothing
-               here links the calibration module, which is what keeps every
-               game-logic test free of the renderer. */
-            game->calibrating = 1;
-            game->calib.finished = 0;
-            game->calib.aborted = 0;
-            game->paused = 0;
-            game->inventory_open = 0;
-            game->furnace_open = 0;
-            game->crafting_open = 0;
             break;
         case MENU_QUIT:
             if (!game->menu_confirm) {
@@ -2183,17 +2350,10 @@ void game_update(Game *game, uint32_t held, uint32_t pressed, float dt) {
     if (game->place_cooldown > 0.0f) game->place_cooldown -= dt;
     game->modifier_held = (held & INPUT_MODIFIER) != 0;
 
-    /* The calibration screen owns the frame while it runs: the world does not
-       simulate behind it and the only input accepted is the one that ends the
-       run. The measurement itself is driven by the frame loop, not here. */
-    if (game->calibrating) {
-        if (pressed & (INPUT_MENU_CANCEL | INPUT_MENU)) {
-            game->calibrating = 0;
-            game->calib.active = 0;
-            game->calib.aborted = 1;
-        }
-        return;
-    }
+    /* The calibration screen owned the frame while it ran; the pause-menu
+       button that reached it was removed on request, so the guard is gone and
+       gameplay is never interrupted by an instrument. The module and its host
+       self-test (tests/test_calib.c) remain for a debug build. */
 
     /* The startup menu owns all input until a world is chosen; the world
        simulation does not run behind it. The status toast above still ages. */
@@ -2320,6 +2480,15 @@ void game_update(Game *game, uint32_t held, uint32_t pressed, float dt) {
         else if (nav_pressed & INPUT_BACK)
             game->crafting_selection = (uint8_t)((game->crafting_selection + 1) %
                                                   MINENANO_CRAFT_RECIPE_COUNT);
+        /* The catalog passed thirty selectable recipes, which is far too many
+           to walk one at a time on a 240x240 panel: left/right jumps a page. */
+        else if (nav_pressed & INPUT_STRAFE_LEFT)
+            game->crafting_selection = (uint8_t)((game->crafting_selection +
+                MINENANO_CRAFT_RECIPE_COUNT - CRAFT_PAGE_STEP) %
+                MINENANO_CRAFT_RECIPE_COUNT);
+        else if (nav_pressed & INPUT_STRAFE_RIGHT)
+            game->crafting_selection = (uint8_t)((game->crafting_selection +
+                CRAFT_PAGE_STEP) % MINENANO_CRAFT_RECIPE_COUNT);
         if (pressed & INPUT_MENU_CONFIRM)
             game_notify(game, game_craft_recipe(game, game->crafting_selection)
                                  ? STATUS_CRAFTED
@@ -2554,6 +2723,7 @@ void game_update(Game *game, uint32_t held, uint32_t pressed, float dt) {
                 game->mining_z = game->target_z;
                 game->mining_block = target_block;
                 game->mining_progress = 0.0f;
+                game->mining_particle_timer = 0.0f;
             }
             const float seconds = game_mining_seconds(game, target_block);
             if (seconds == 0.0f) {
@@ -2566,6 +2736,14 @@ void game_update(Game *game, uint32_t held, uint32_t pressed, float dt) {
                 }
             } else if (seconds > 0.0f) {
                 game->mining_progress += dt / seconds;
+                /* One flake per interval from the targeted cell, so the block
+                   is visibly being worked before the crack overlay is dense. */
+                game->mining_particle_timer -= dt;
+                if (game->mining_particle_timer <= 0.0f) {
+                    emit_break_particles(game, target_block, game->target_x,
+                                         game->target_y, game->target_z, 1);
+                    game->mining_particle_timer = MINING_PARTICLE_INTERVAL;
+                }
                 if (game->mining_progress >= 1.0f) {
                     break_target(game);
                     game->mining_progress = 0.0f;
@@ -2580,6 +2758,7 @@ void game_update(Game *game, uint32_t held, uint32_t pressed, float dt) {
         game->mining_progress = 0.0f;
         game->mining_x = game->mining_y = game->mining_z = -1;
         game->mining_block = BLOCK_AIR;
+        game->mining_particle_timer = 0.0f;
     }
     if ((action_bits & INPUT_PLACE) && game->place_cooldown <= 0.0f) {
         const InteractResult placed = place_target(game);
@@ -2639,8 +2818,16 @@ int game_craft(Game *game) {
 int game_can_craft_recipe(const Game *game, uint8_t recipe_id) {
     if (!game || recipe_id >= MINENANO_CRAFT_RECIPE_COUNT) return 0;
     const CraftRecipe *recipe = &MINENANO_CRAFT_RECIPES[recipe_id];
-    if (recipe->output_kind == RECIPE_PICKAXE) {
-        if (game->pickaxe_tier >= recipe->output_id) return 0;
+    if (recipe->output_kind == RECIPE_TOOL) {
+        const uint8_t kind = TOOL_OUTPUT_KIND(recipe->output_id);
+        const uint8_t tier = TOOL_OUTPUT_TIER(recipe->output_id);
+        if (kind <= TOOL_NONE || kind >= TOOL_COUNT || tier > TIER_SHEARS)
+            return 0;
+        /* Refuse a tool the player already has at the same or better tier:
+           there is one equipped slot, so re-making a worse copy of it would
+           only throw the better one away. A different tool is always allowed
+           and replaces what is equipped (see docs/LIMITATIONS.md). */
+        if (game->tool_kind == kind && game->pickaxe_tier >= tier) return 0;
     } else if (recipe->output_kind == RECIPE_BLOCK) {
         if (recipe->output_id >= BLOCK_COUNT ||
             !game_block_is_placeable(recipe->output_id) ||
@@ -2670,15 +2857,12 @@ int game_craft_recipe(Game *game, uint8_t recipe_id) {
                              : &game->material_inventory[ingredient->id];
         *stock -= ingredient->count;
     }
-    if (recipe->output_kind == RECIPE_PICKAXE) {
-        game->pickaxe_tier = recipe->output_id;
-        switch (game->pickaxe_tier) {
-        case PICKAXE_WOOD: game->pickaxe_durability = PICKAXE_WOOD_DURABILITY; break;
-        case PICKAXE_STONE: game->pickaxe_durability = PICKAXE_STONE_DURABILITY; break;
-        case PICKAXE_IRON: game->pickaxe_durability = PICKAXE_IRON_DURABILITY; break;
-        case PICKAXE_DIAMOND: game->pickaxe_durability = PICKAXE_DIAMOND_DURABILITY; break;
-        default: game->pickaxe_durability = 0; break;
-        }
+    if (recipe->output_kind == RECIPE_TOOL) {
+        const uint8_t kind = TOOL_OUTPUT_KIND(recipe->output_id);
+        const uint8_t tier = TOOL_OUTPUT_TIER(recipe->output_id);
+        game->tool_kind = kind;
+        game->pickaxe_tier = tier;
+        game->pickaxe_durability = (uint16_t)tool_durability_for(kind, tier);
     } else {
         game->inventory[recipe->output_id] += recipe->output_count;
     }

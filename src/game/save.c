@@ -407,10 +407,14 @@ int game_save(Game *game) {
         /* Appended after the furnace block; an older MNR2 manifest simply
            ends here and is read back as survival mode. */
         write_bytes(file, &game->game_mode, sizeof(game->game_mode)) &&
-        /* Generator version closes the manifest. A loader that cannot
-           reproduce this terrain must refuse the world (see game_load)
-           instead of rendering shifted columns from stale records. */
-        write_u32(file, (uint32_t)MINENANO_WORLDGEN_VERSION);
+        /* The generator version is written before the appended tail. A loader
+           that cannot reproduce this terrain must refuse the world (see
+           game_load) instead of rendering shifted columns from stale records. */
+        write_u32(file, (uint32_t)MINENANO_WORLDGEN_VERSION) &&
+        /* Appended after the generator version, which used to close the file
+           (B4). A manifest written before the tool set existed simply ends
+           here and is read back as the pickaxe its tier already described. */
+        write_bytes(file, &game->tool_kind, sizeof(game->tool_kind));
     if (write_ok) {
         (void)sync_file(file);
         fclose(file);
@@ -449,6 +453,7 @@ int game_load(Game *game) {
     uint8_t materials[ITEM_COUNT];
     uint8_t pickaxe_tier = PICKAXE_NONE;
     uint16_t pickaxe_durability = 0;
+    uint8_t tool_kind = TOOL_NONE;
     uint8_t furnace_count = 0;
     FurnaceEntity furnaces[FURNACE_ENTITY_LIMIT];
     uint32_t changed_blocks = 0;
@@ -500,7 +505,7 @@ int game_load(Game *game) {
         grounded <= 1 && x >= 1.0f && x < (float)WORLD_WIDTH - 1.0f &&
         z >= 1.0f && z < (float)WORLD_DEPTH - 1.0f && y >= 1.0f &&
         y < (float)WORLD_HEIGHT &&
-        pickaxe_tier <= PICKAXE_DIAMOND && health <= MAX_PLAYER_HEALTH &&
+        pickaxe_tier <= TIER_SHEARS && health <= MAX_PLAYER_HEALTH &&
         food <= MAX_PLAYER_FOOD &&
         furnace_count <= FURNACE_ENTITY_LIMIT;
     /* Game mode was appended after the furnace block: an older MNR2 manifest
@@ -521,6 +526,16 @@ int game_load(Game *game) {
             fclose(file);
             return 0;
         }
+        /* Appended after the generator version (B4). A manifest that ends here
+           predates the tool set, so the equipped tool can only have been the
+           pickaxe the tier and durability already describe. */
+        uint8_t saved_tool = TOOL_NONE;
+        if (read_bytes(file, &saved_tool, sizeof(saved_tool))) {
+            if (saved_tool >= TOOL_COUNT) saved_tool = TOOL_PICKAXE;
+        } else {
+            saved_tool = pickaxe_tier == PICKAXE_NONE ? TOOL_NONE : TOOL_PICKAXE;
+        }
+        tool_kind = saved_tool;
         for (uint8_t i = 0; i < furnace_count; ++i) {
             const FurnaceEntity *f = &furnaces[i];
             if (f->x < 0 || f->x >= WORLD_WIDTH || f->y < 0 ||
@@ -554,6 +569,10 @@ int game_load(Game *game) {
            sizeof(game->material_inventory));
     game->pickaxe_tier = pickaxe_tier;
     game->pickaxe_durability = pickaxe_durability;
+    /* The invariant every tool reader relies on: a non-empty slot implies a
+       non-zero tier. A manifest that disagrees is treated as empty rather than
+       loading a tool the mining rules would misread. */
+    game->tool_kind = pickaxe_tier == PICKAXE_NONE ? TOOL_NONE : tool_kind;
     game->changed_blocks = changed_blocks;
     game->saved_changed_blocks = changed_blocks;
     game->health = health;

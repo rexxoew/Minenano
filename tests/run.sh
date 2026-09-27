@@ -3,6 +3,15 @@ set -euo pipefail
 root="$(cd "$(dirname "$0")/.." && pwd)"
 mkdir -p "$root/build/tests"
 python3 "$root/tests/test_texture_atlas.py"
+# Block-shape geometry: cell-local collision boxes for the partial blocks
+# (slabs, stairs, fences, doors, beds, snow layers, cake, torch) plus the
+# solid/passable classification. Pure table lookups with no world state, so it
+# links nothing but itself.
+zig cc -target x86_64-linux-gnu -O2 -Wall -Wextra \
+  -I"$root/src/game" \
+  "$root/tests/test_shapes.c" "$root/src/game/shapes.c" \
+  -lm -o "$root/build/tests/test_shapes"
+"$root/build/tests/test_shapes"
 zig cc -target x86_64-linux-gnu -O2 -Wall -Wextra \
   -I"$root/src/game" "$root/tests/test_game.c" "$root/src/game/game.c" \
   "$root/src/game/save.c" "$root/src/game/world.c" \

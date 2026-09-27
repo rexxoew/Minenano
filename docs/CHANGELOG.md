@@ -1,5 +1,83 @@
 # Changelog
 
+## Iteration 35 — ferramentas completas, receitas e o hitch do fsync (2026-09-26)
+
+Pedido do jogador desta rodada: **A1** (hitch de edição), **A2** (orçamento de
+frame no aparelho), **B4** (ferramentas), **B7** (receitas escolhíveis, sem
+grade manual porque a tela é 240×240), partículas saindo do bloco ao minerar, e
+remover o botão `CALIBRATE` do menu de pause.
+
+**A1 — um `fsync` por commit de coluna.** `region_store_commit_write_column`
+fazia dois: um depois do payload e outro depois do índice. O `fsync` descarrega
+todas as páginas sujas do mesmo arquivo, então o segundo já tornava durável o
+payload escrito antes; um crash entre os dois deixava *nem* payload *nem* índice
+duráveis, e o slot de índice anterior continuava válido. O sync redundante caiu
+e o contrato de durabilidade é o mesmo: ou os dois são duráveis, ou a coluna
+recarrega como estava. Medição aberta que isto ataca: **94–125 ms num único
+frame** para editar um bloco.
+
+**A2 — um degrau abaixo de 160.** Mesmo a 160×160 o modelo calibrado dá ~27 ms,
+que já é o orçamento de 30 FPS inteiro. `RENDER_144` entrou na escada `AUTO` e no
+menu (`AUTO / 240 / 200 / 176 / 160 / 144`); o valor é **anexado** ao enum, então
+todo `render_size` já gravado continua significando o mesmo.
+
+**B7 — receitas escolhíveis: 19 → 45.** Treze receitas de bloco/itens que o
+mundo realmente entrega: sandstone, três lajes (`BLOCK_SLAB` de tábuas, pedregulho
+e arenito), porta de ferro, placa, alavanca, botão, duas placas de pressão,
+tocha de redstone, trilho e trilho energizado. O navegador ganhou **paginação**:
+esquerda/direita pula 5 receitas (`CRAFT_PAGE_STEP`), porque 45 entradas a uma
+por vez é inutilizável num painel de 240 px. O painel cresceu de 142 para 152 px
+para caber o rodapé em duas linhas (`UP DOWN RECIPE   LEFT RIGHT PAGE` /
+`A MAKE   B CLOSE`).
+
+**B4 — o conjunto clássico de ferramentas.** O slot equipado passou a ter
+**tipo** (`tool_kind`: picareta, machado, pá, espada, tesoura) além do tier de
+material, que agora é compartilhado por todas: `tool_durability_for()` dá a
+durabilidade (60/132/251/1562 e 238 para a tesoura) e a curva de velocidade é a
+mesma. O que muda é para que bloco cada uma serve (`mining_best_tool`): machado
+em madeira, pá em terra/areia/arenito/cascalho/argila/neve, tesoura em folhas,
+espada em teia.
+
+- **Correção de regra que a generalização expôs:** `break_will_remove` comparava
+  só o tier. Com um machado de diamante, minério de ferro (`required = IRON`)
+  era colhido por um machado. A família de pedra passou a exigir
+  `tool_kind == TOOL_PICKAXE`; sem isso o tier mais alto do jogo herdava uma
+  regra de picareta.
+- **Tesoura funcional:** com tesoura equipada, folhas dropam folhas em vez de
+  1-em-16 muda. O drop de folhas agora cobre as três espécies
+  (`BLOCK_LEAVES`, `BLOCK_BIRCH_LEAVES`, `BLOCK_SPRUCE_LEAVES`), não só a
+  original.
+- **HUD:** `pickaxe_label` virou `tool_label` com nomes curtos
+  (`DIA SHOV 1562/1562`, `SHEAR 238/238`, `NO TOOL`), dimensionado para o pior
+  caso na fonte scale 2.
+- **Save:** `tool_kind` foi **anexado ao fim do manifesto**, depois da versão do
+  gerador, seguindo o mesmo padrão de `game_mode`. Um manifesto antigo termina
+  antes e é lido de volta como a picareta que o tier já descrevia — sem bump de
+  versão e sem perder mundo.
+- **Um slot, documentado:** craftar outra ferramenta substitui a equipada;
+  recraftar a mesma em tier igual ou pior é recusado. Ver `docs/LIMITATIONS.md`.
+
+**Mineração mostra o bloco se desfazendo.** O burst de quebra continua, e agora
+`emit_break_particles` recebe uma contagem: com o botão de minerar segurado num
+bloco de dureza, sai **uma lasca a cada 0,11 s** (`MINING_PARTICLE_INTERVAL`)
+da célula mirada, então o progresso é visível antes da rachadura ficar densa. O
+teste de partículas do `test_game.c` foi endurecido no caminho: ele capturava
+**uma** idade e comparava todas as partículas vivas com ela, o que só valia
+enquanto todas nasciam no mesmo frame; agora compara **por slot**.
+
+**`CALIBRATE` saiu do menu de pause**, a pedido. O módulo (`src/game/calib.c`),
+os estágios do renderer e o auto-teste de host (`tests/test_calib.c`)
+permanecem e continuam rodando na suíte, então o instrumento pode ser religado a
+um build de depuração sem redescobrir nada.
+
+**B2 — módulo de geometria de bloco (novo, testado).** `src/game/shapes.[ch]`
+descreve as caixas de colisão célula-local de lajes, escadas, cercas, portas,
+camas, camadas de neve, bolo e tocha, mais a classificação sólido/passável, com
+`SHAPE_MAX_BOXES` para o chamador dimensionar buffer sem alocar. `tests/test_shapes.c`
+passa. **Ainda não está ligado** ao raycaster nem à colisão: fazer isso exige
+interseção raio-caixa por célula no DDA e é a próxima fase (lajes e escadas hoje
+colidem e são desenhadas como cubos cheios).
+
 ## Iteration 34 — Sessão de playtest sem dispositivo: o que o jogador vê (2026-09-26)
 
 Sessão roteirizada nova (`tests/playtest_session.c`, ligada em `tests/run.ps1`

@@ -273,12 +273,11 @@ escolha**, então abrir o jogo nunca toca um `minenano-save.dat` legado.
 | **INVERT Y** | Inverte o eixo vertical (ON/OFF) |
 | **INVERT X** | Inverte o eixo horizontal (ON/OFF) |
 | **SENSITIVITY** | LOW / NORMAL / HIGH |
-| **RENDER SIZE** | AUTO / 240 / 200 / 176 / 160 (240 = nativo) |
+| **RENDER SIZE** | AUTO / 240 / 200 / 176 / 160 / 144 (240 = nativo). AUTO desce a escada 240→144 conforme o tempo de frame medido; 144 existe porque mesmo 160×160 fica acima do orçamento de 30 FPS quando há trabalho extra de frame |
 | **FPS LIMIT** | 30 / 60 / OFF (30 economiza bateria) |
 | **RENDER DIST** | SHORT / NORMAL / FAR — controla orçamento de raio, névoa e distância de textura juntos. FAR é o preset que usa o horizonte LOD1 (96 blocos de névoa) |
 | **GAME MODE** | Alterna **SURVIVAL** / **CREATIVE** no mundo atual (fica salvo) |
 | **PERF OVERLAY** | ON/OFF — **só em tempo de execução**, nunca gravado. Mostra no painel `FPS <n> <ms>MS`, `RAM <n>K` (RSS do processo; `RAM --` quando a plataforma não sabe informar) e `STALL <n>`, que conta os frames em que o laço de passo fixo descartou trabalho por um frame ter estourado o orçamento de subpassos. É o instrumento de medição no aparelho: `tests/benchmark-device.md` §6 |
-| **CALIBRATE** | **Só em tempo de execução**, nunca gravado. Abre a tela **PERFORMANCE CALIBRATION**: mede 14 primitivas por um orçamento fixo de tempo cada (400 ms) e grava `nano_profile.txt` no diretório do save, ao lado de `world.dat`. O arquivo traz **nanossegundos do aparelho por unidade de trabalho** — não proporções e nenhum número do PC — mais `resident_kib` e a configuração em que o frame foi medido (`render_dist`, `steps`, `fog`, `lod_distance`, `section_skip`, posição e ângulo da câmera). O setup de cada estágio roda **fora** da região cronometrada, e o perfil é escrito como `profile_version 2`: é isso que faz cada `ns/unit` ser a operação e não a preparação dela. É o instrumento que substitui “joguei dez minutos e pareceu 15 FPS”: abra, espere cerca de dez segundos, saia e copie o arquivo. `B` cancela. Ver `docs/NANO_PERFORMANCE_PROFILE.md` |
 | **QUIT** | Salva e sai (pede confirmação) |
 
 Rodapé do menu no HUD: `A SELECT  B RESUME  Y INVERT Y` (ou

@@ -192,11 +192,12 @@ The RG Nano controls follow the Nintendo button diamond (confirmed in
   recipe browser.
 - **Start:** Pause menu (D-pad moves the cursor, A activates or changes the
   value, B resumes, Y inverts the Y axis). Options cover invert X/Y,
-  sensitivity, internal render size, FPS limit, render distance, game mode, a
-  `PERF OVERLAY` (live FPS, ms/frame, resident memory and stall counter) and
-  `CALIBRATE` (the device measurement screen, which writes `nano_profile.txt`).
-  Preferences persist in `minenano.cfg`; the overlay and the calibration are
-  runtime instruments and are never persisted.
+  sensitivity, internal render size, FPS limit, render distance, game mode and
+  a `PERF OVERLAY` (live FPS, ms/frame, resident memory and stall counter).
+  Preferences persist in `minenano.cfg`; the overlay is a runtime instrument
+  and is never persisted. The `CALIBRATE` entry was removed from this menu on
+  request; `src/game/calib.c` and its host self-test remain for a debug build
+  that links them directly.
 - **Hold L (Action Modifier, shown as `[L]` in the HUD):**
   - `L + A`: Jump
   - `L + B`: Sprint

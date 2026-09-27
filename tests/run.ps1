@@ -6,6 +6,18 @@ if (-not $zig) { throw 'Zig is required to build the host game-logic checks.' }
 if ($LASTEXITCODE -ne 0) { throw 'Atlas crack-mask checks failed.' }
 $testDir = Join-Path $root 'build\tests'
 New-Item -ItemType Directory -Force -Path $testDir | Out-Null
+# Block-shape geometry: cell-local collision boxes for the partial blocks
+# (slabs, stairs, fences, doors, beds, snow layers, cake, torch) plus the
+# solid/passable classification. Pure table lookups with no world state, so it
+# links nothing but itself.
+$shapesExe = Join-Path $testDir 'test_shapes.exe'
+& $zig.Source cc -target x86_64-windows-gnu -O2 -Wall -Wextra `
+    -I (Join-Path $root 'src\game') `
+    (Join-Path $root 'tests\test_shapes.c') `
+    (Join-Path $root 'src\game\shapes.c') -lm -o $shapesExe
+if ($LASTEXITCODE -ne 0) { throw 'Block-shape test build failed.' }
+& $shapesExe
+if ($LASTEXITCODE -ne 0) { throw "Block-shape checks failed (exit $LASTEXITCODE)." }
 $exe = Join-Path $testDir 'test_game.exe'
 $env:HOME = $testDir
 & $zig.Source cc -target x86_64-windows-gnu -O2 -Wall -Wextra `

@@ -56,7 +56,7 @@ enum {
     ITEM_COUNT
 };
 
-enum { RECIPE_BLOCK = 0, RECIPE_MATERIAL = 1, RECIPE_PICKAXE = 2 };
+enum { RECIPE_BLOCK = 0, RECIPE_MATERIAL = 1, RECIPE_TOOL = 2 };
 enum {
     CRAFT_RECIPE_FURNACE = 0,
     CRAFT_RECIPE_CHEST,
@@ -105,10 +105,44 @@ enum {
     PICKAXE_DIAMOND = 4,
     PICKAXE_TIER_COUNT = 5
 };
+
+/* Which tool occupies the single equipped slot. The material tier lives in the
+   enum above, so an iron axe and an iron pickaxe differ here and share a
+   durability table with every other iron tool, exactly as the era did. */
+enum {
+    TOOL_NONE = 0,
+    TOOL_PICKAXE,
+    TOOL_AXE,
+    TOOL_SHOVEL,
+    TOOL_SWORD,
+    TOOL_SHEARS,
+    TOOL_COUNT
+};
+
 #define PICKAXE_WOOD_DURABILITY 60
 #define PICKAXE_STONE_DURABILITY 132
 #define PICKAXE_IRON_DURABILITY 251
 #define PICKAXE_DIAMOND_DURABILITY 1562
+/* Beta gave shears their own number; they have no tier. */
+#define SHEARS_DURABILITY 238
+/* Shears have no material tier, but the equipped slot still needs a non-zero
+   tier for the "no tool" test to mean one thing. They use one past the tier
+   table, and every tier-indexed lookup guards on `< PICKAXE_TIER_COUNT`. */
+#define TIER_SHEARS 5
+
+/* Durability a freshly crafted tool starts with. `tier` is a PICKAXE_* value;
+   for TOOL_SHEARS the tier is ignored. Returns 0 for no tool. */
+int tool_durability_for(uint8_t tool_kind, uint8_t tier);
+const char *game_tool_name(uint8_t tool_kind);
+const char *game_tier_name(uint8_t tier);
+
+/* A RECIPE_TOOL output packs which tool and which tier into the existing
+   uint8_t output_id field, so the compile-time recipe table needs no new
+   members and nothing about the save layout changes. */
+#define TOOL_OUTPUT(kind, tier) ((uint8_t)(((kind) << 4) | (tier)))
+#define TOOL_OUTPUT_KIND(id) ((uint8_t)((id) >> 4))
+#define TOOL_OUTPUT_TIER(id) ((uint8_t)((id) & 0x0fu))
+
 #define FURNACE_ENTITY_LIMIT 16
 
 /* Standard Minecraft Beta 1.7.3 player dimensions:
@@ -283,6 +317,12 @@ enum {
     RENDER_200,
     RENDER_176,
     RENDER_160,
+    /* Appended for the device pass. The calibrated model puts 160x160 at
+       ~27 ms, which is already over the 30 FPS budget (33.3 ms) once any
+       frame work is added, so the ladder and the menu both need one rung
+       below it. Appending keeps every persisted render_size value meaning
+       exactly what it meant before. */
+    RENDER_144,
     RENDER_SIZE_COUNT
 };
 
@@ -327,10 +367,6 @@ enum {
        physical RG Nano session can be measured without a shell. Not persisted
        (it is a measuring instrument, not a preference). */
     MENU_PERF_OVERLAY,
-    /* Runtime-only: runs the deterministic device calibration and writes
-       nano_profile.txt. The screen is the only way to get device numbers on a
-       handheld with no shell. Never persisted. */
-    MENU_CALIBRATE,
     MENU_QUIT,
     MENU_COUNT
 };
@@ -432,6 +468,9 @@ typedef struct {
    removal emits fragments whose color the renderer samples from the block's
    own atlas tile. Particles never collide, drop, or persist in saves. */
 #define BREAK_PARTICLE_LIMIT 16
+/* A held mine button also sheds one flake this often, so a hardness block
+   visibly comes apart while it is worked, before the break burst lands. */
+#define MINING_PARTICLE_INTERVAL 0.11f
 typedef struct {
     float x, y, z;
     float vx, vy, vz;
@@ -490,8 +529,13 @@ typedef struct Game {
     ItemEntity items[ITEM_ENTITY_LIMIT];
     uint8_t item_count;
     BreakParticle break_particles[BREAK_PARTICLE_LIMIT];
-    /* The currently equipped pickaxe. Crafting a stone pickaxe upgrades a
-       wooden one; a crafted pickaxe is equipped automatically. */
+    /* Counts down while a hardness block is being mined so the mining loop
+       emits one flake per MINING_PARTICLE_INTERVAL. Never serialized. */
+    float mining_particle_timer;
+    /* The currently equipped tool: which one (`tool_kind`) and its material
+       tier plus remaining uses. Crafting a tool equips it; a tool that reaches
+       zero durability is lost and the slot empties. */
+    uint8_t tool_kind;
     uint8_t pickaxe_tier;
     uint16_t pickaxe_durability;
     FurnaceEntity furnaces[FURNACE_ENTITY_LIMIT];

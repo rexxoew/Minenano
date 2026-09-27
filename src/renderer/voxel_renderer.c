@@ -916,26 +916,47 @@ static void draw_panel(Fbdev *fb, int left, int top, int width, int height) {
     rectangle(fb, left + width - 2, top, 2, height, PANEL_EDGE);
 }
 
-static void pickaxe_label(const Game *game, char *out, size_t out_size) {
-    if (game->pickaxe_tier == PICKAXE_WOOD) {
-        snprintf(out, out_size, "PICK WOOD %02u/%u",
-                 (unsigned)game->pickaxe_durability,
-                 (unsigned)PICKAXE_WOOD_DURABILITY);
-    } else if (game->pickaxe_tier == PICKAXE_STONE) {
-        snprintf(out, out_size, "PICK STONE %03u/%u",
-                 (unsigned)game->pickaxe_durability,
-                 (unsigned)PICKAXE_STONE_DURABILITY);
-    } else if (game->pickaxe_tier == PICKAXE_IRON) {
-        snprintf(out, out_size, "PICK IRON %03u/%u",
-                 (unsigned)game->pickaxe_durability,
-                 (unsigned)PICKAXE_IRON_DURABILITY);
-    } else if (game->pickaxe_tier == PICKAXE_DIAMOND) {
-        snprintf(out, out_size, "PICK DIAMOND %04u/%u",
-                 (unsigned)game->pickaxe_durability,
-                 (unsigned)PICKAXE_DIAMOND_DURABILITY);
-    } else {
-        snprintf(out, out_size, "NO PICKAXE");
+/* Compact names for the equipped-slot label. The label is drawn at scale 2 on
+   a 240 px screen, so the widest case ("DIA SHOV 1562/1562") has to stay under
+   about nineteen characters. */
+static const char *tool_short_name(uint8_t kind) {
+    switch (kind) {
+        case TOOL_PICKAXE: return "PICK";
+        case TOOL_AXE: return "AXE";
+        case TOOL_SHOVEL: return "SHOV";
+        case TOOL_SWORD: return "SWRD";
+        case TOOL_SHEARS: return "SHEAR";
+        default: return "TOOL";
     }
+}
+
+static const char *tier_short_name(uint8_t tier) {
+    switch (tier) {
+        case PICKAXE_WOOD: return "WD";
+        case PICKAXE_STONE: return "ST";
+        case PICKAXE_IRON: return "IR";
+        case PICKAXE_DIAMOND: return "DIA";
+        default: return "--";
+    }
+}
+
+/* One label for the equipped slot, whatever it holds. */
+static void tool_label(const Game *game, char *out, size_t out_size) {
+    if (game->tool_kind == TOOL_NONE || game->pickaxe_durability == 0) {
+        snprintf(out, out_size, "NO TOOL");
+        return;
+    }
+    if (game->tool_kind == TOOL_SHEARS) {
+        snprintf(out, out_size, "SHEAR %03u/%u",
+                 (unsigned)game->pickaxe_durability,
+                 (unsigned)SHEARS_DURABILITY);
+        return;
+    }
+    snprintf(out, out_size, "%s %s %u/%u", tier_short_name(game->pickaxe_tier),
+             tool_short_name(game->tool_kind),
+             (unsigned)game->pickaxe_durability,
+             (unsigned)tool_durability_for(game->tool_kind,
+                                           game->pickaxe_tier));
 }
 
 static void draw_hotbar(Fbdev *fb, const Game *game) {
@@ -965,7 +986,7 @@ static void draw_hotbar(Fbdev *fb, const Game *game) {
     /* The equipped tool and the selected block are read while playing, so
        they get the larger font and a backing bar. */
     char tool[32];
-    pickaxe_label(game, tool, sizeof(tool));
+    tool_label(game, tool, sizeof(tool));
     /* Left-aligned: the lower right corner belongs to the view model. */
     draw_text_bar(fb, 6, top - 30, tool, 0x9fb0ba, 2);
     draw_text_bar(fb, 6, top - 16, game_block_name(game->selected_block),
@@ -975,7 +996,7 @@ static void draw_hotbar(Fbdev *fb, const Game *game) {
 static const char *const menu_labels[MENU_COUNT] = {
     "RESUME", "SAVE GAME", "LOAD GAME", "NEW WORLD", "INVERT Y", "INVERT X",
     "SENSITIVITY", "RENDER SIZE", "FPS LIMIT", "RENDER DIST", "LIGHTING",
-    "GAME MODE", "PERF OVERLAY", "CALIBRATE", "QUIT"
+    "GAME MODE", "PERF OVERLAY", "QUIT"
 };
 
 static const char *game_mode_name(uint8_t mode) {
@@ -984,7 +1005,7 @@ static const char *game_mode_name(uint8_t mode) {
 
 static const char *const sensitivity_names[SENS_COUNT] = {"LOW", "NORMAL", "HIGH"};
 static const char *const render_size_names[RENDER_SIZE_COUNT] = {
-    "AUTO", "240", "200", "176", "160"};
+    "AUTO", "240", "200", "176", "160", "144"};
 static const char *const fps_names[FPS_LIMIT_COUNT] = {"30", "60", "OFF"};
 static const char *const render_dist_names[RENDER_DIST_COUNT] = {
     "SHORT", "NORMAL", "FAR"};
@@ -1318,7 +1339,7 @@ static void draw_inventory(Fbdev *fb, const Game *game) {
     draw_text(fb, left + 8, top + panel_height - 84,
               game_block_name(game->selected_block), TEXT_GOLD, 2);
     char tool[32];
-    pickaxe_label(game, tool, sizeof(tool));
+    tool_label(game, tool, sizeof(tool));
     draw_text_centered(fb, top + panel_height - 70, tool, TEXT_WHITE, 1);
     char materials[48];
     snprintf(materials, sizeof(materials), "COAL %02u DIA %02u",
@@ -1379,7 +1400,7 @@ static uint8_t recipe_preview_block(const RecipeIngredient *ingredient) {
 static void draw_crafting(Fbdev *fb, const Game *game) {
     const CraftRecipe *recipe = &MINENANO_CRAFT_RECIPES[game->crafting_selection];
     const int width = fb->width < 220 ? fb->width - 8 : 212;
-    const int height = 142;
+    const int height = 152;
     const int left = (fb->width - width) / 2;
     const int top = (fb->height - height) / 2;
     draw_panel(fb, left, top, width, height);
@@ -1410,7 +1431,11 @@ static void draw_crafting(Fbdev *fb, const Game *game) {
         draw_item_icon(fb, left + 116, top + 61, recipe->output_id);
         draw_number(fb, left + 128, top + 65, recipe->output_count, TEXT_WHITE);
     } else {
-        draw_text(fb, left + 108, top + 68, "PICKAXE", TEXT_GOLD, 1);
+        /* A tool output: name it, because the recipe list now carries the whole
+           tool set and "PICKAXE" would be wrong for sixteen of them. */
+        draw_text(fb, left + 108, top + 68,
+                  game_tool_name(TOOL_OUTPUT_KIND(recipe->output_id)),
+                  TEXT_GOLD, 1);
     }
 
     char cost[40];
@@ -1431,8 +1456,9 @@ static void draw_crafting(Fbdev *fb, const Game *game) {
     draw_text(fb, left + width - text_width(ready ? "READY" : "NEED ITEMS", 1) - 10,
               top + 101, ready ? "READY" : "NEED ITEMS",
               ready ? 0x87d68b : TEXT_BAD, 1);
-    draw_text_centered(fb, top + height - 13, "UP DOWN RECIPE  A MAKE  B CLOSE",
+    draw_text_centered(fb, top + height - 24, "UP DOWN RECIPE   LEFT RIGHT PAGE",
                        0x9fb0ba, 1);
+    draw_text_centered(fb, top + height - 13, "A MAKE   B CLOSE", 0x9fb0ba, 1);
 }
 
 static void draw_furnace(Fbdev *fb, const Game *game) {
