@@ -170,12 +170,45 @@ void lod2_request_window(Lod2 *lod2, int center_block_x, int center_block_z) {
     lod2->window_x = wx;
     lod2->window_z = wz;
     lod2->window_valid = 1;
+    /* Sliding window, same positional-slot rule as LOD1: kept chunks move
+       to their new slot, uncovered coordinates go stale. No edit overlay
+       exists at this level (visual-only distant), so nothing re-applies. */
     for (int dz = 0; dz < LOD2_CACHE_SIDE; ++dz) {
         for (int dx = 0; dx < LOD2_CACHE_SIDE; ++dx) {
-            Lod2Chunk *chunk = &lod2->chunks[dz * LOD2_CACHE_SIDE + dx];
-            chunk->chunk_x = wx + dx;
-            chunk->chunk_z = wz + dz;
-            chunk->state = 0;
+            const int target = dz * LOD2_CACHE_SIDE + dx;
+            const int want_x = wx + dx, want_z = wz + dz;
+            int found = -1;
+            for (int s = 0; s < LOD2_CACHE_CHUNKS; ++s) {
+                if (lod2->chunks[s].state == 1 &&
+                    lod2->chunks[s].chunk_x == want_x &&
+                    lod2->chunks[s].chunk_z == want_z) {
+                    found = s;
+                    break;
+                }
+            }
+            if (found >= 0) {
+                if (found != target) {
+                    Lod2Chunk tmp = lod2->chunks[target];
+                    lod2->chunks[target] = lod2->chunks[found];
+                    lod2->chunks[found] = tmp;
+                }
+            } else {
+                lod2->chunks[target].chunk_x = want_x;
+                lod2->chunks[target].chunk_z = want_z;
+                lod2->chunks[target].state = 0;
+            }
+        }
+    }
+    for (int dz = 0; dz < LOD2_CACHE_SIDE; ++dz) {
+        for (int dx = 0; dx < LOD2_CACHE_SIDE; ++dx) {
+            const int slot = dz * LOD2_CACHE_SIDE + dx;
+            Lod2Chunk *chunk = &lod2->chunks[slot];
+            if (chunk->state == 1 &&
+                (chunk->chunk_x != wx + dx || chunk->chunk_z != wz + dz)) {
+                chunk->chunk_x = wx + dx;
+                chunk->chunk_z = wz + dz;
+                chunk->state = 0;
+            }
         }
     }
 }

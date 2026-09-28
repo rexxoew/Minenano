@@ -43,10 +43,30 @@ $env:HOME = $testDir
     (Join-Path $root 'src\game\world.c') `
     (Join-Path $root 'src\game\region_store.c') `
     (Join-Path $root 'src\game\worldgen.c') `
-    (Join-Path $root 'src\game\lod.c') -lm -o $exe
+    (Join-Path $root 'src\game\lod.c') `
+    (Join-Path $root 'src\game\lod2.c') -lm -o $exe
 if ($LASTEXITCODE -ne 0) { throw 'Game-logic test build failed.' }
 & $exe
 if ($LASTEXITCODE -ne 0) { throw "Game-logic checks failed (exit $LASTEXITCODE)." }
+# Plant targeting: crosshair must stop on geometry-less plants (tall grass,
+# mushrooms) and the click must break them; slabs keep the geometry rule.
+# Regression guard for the shapes targeting change.
+$plantsExe = Join-Path $testDir 'test_target_plants.exe'
+& $zig.Source cc -target x86_64-windows-gnu -O2 -Wall -Wextra `
+    -I (Join-Path $root 'src\game') `
+    (Join-Path $root 'tests\test_target_plants.c') `
+    (Join-Path $root 'src\game\shapes.c') `
+    (Join-Path $root 'src\game\game.c') `
+    (Join-Path $root 'src\game\mobs.c') `
+    (Join-Path $root 'src\game\save.c') `
+    (Join-Path $root 'src\game\world.c') `
+    (Join-Path $root 'src\game\region_store.c') `
+    (Join-Path $root 'src\game\worldgen.c') `
+    (Join-Path $root 'src\game\lod.c') `
+    (Join-Path $root 'src\game\lod2.c') -lm -o $plantsExe
+if ($LASTEXITCODE -ne 0) { throw 'Plant-target test build failed.' }
+& $plantsExe
+if ($LASTEXITCODE -ne 0) { throw "Plant-target checks failed (exit $LASTEXITCODE)." }
 $worldExe = Join-Path $testDir 'test_world.exe'
 & $zig.Source cc -target x86_64-windows-gnu -O2 -Wall -Wextra `
     -I (Join-Path $root 'src\game') `
@@ -81,7 +101,8 @@ $caveExe = Join-Path $testDir 'test_cave_light.exe'
     (Join-Path $root 'src\game\world.c') `
     (Join-Path $root 'src\game\region_store.c') `
     (Join-Path $root 'src\game\worldgen.c') `
-    (Join-Path $root 'src\game\lod.c') -lm -o $caveExe
+    (Join-Path $root 'src\game\lod.c') `
+    (Join-Path $root 'src\game\lod2.c') -lm -o $caveExe
 if ($LASTEXITCODE -ne 0) { throw 'Cave-lighting test build failed.' }
 $env:MINENANO_SAVE_DIR = Join-Path $testDir 'minenano-cave-test'
 New-Item -ItemType Directory -Force -Path $env:MINENANO_SAVE_DIR | Out-Null
@@ -112,10 +133,35 @@ $persistenceExe = Join-Path $testDir 'test_persistence.exe'
     (Join-Path $root 'src\game\world.c') `
     (Join-Path $root 'src\game\region_store.c') `
     (Join-Path $root 'src\game\worldgen.c') `
-    (Join-Path $root 'src\game\lod.c') -lm -o $persistenceExe
+    (Join-Path $root 'src\game\lod.c') `
+    (Join-Path $root 'src\game\lod2.c') -lm -o $persistenceExe
 if ($LASTEXITCODE -ne 0) { throw 'Persistence test build failed.' }
 & $persistenceExe
 if ($LASTEXITCODE -ne 0) { throw "Persistence checks failed (exit $LASTEXITCODE)." }
+# LOD2 visual-only contract: save -> close -> fresh alloc -> load rebuilds a
+# byte-identical distant representation (LOD2 is never persisted itself).
+# Own TEMP directory, like the persistence test above.
+$lod2SaveExe = Join-Path $testDir 'test_lod2_save.exe'
+& $zig.Source cc -target x86_64-windows-gnu -O2 -Wall -Wextra `
+    -DMINENANO_TESTING `
+    -I (Join-Path $root 'include') -I (Join-Path $root 'src\game') `
+    -I (Join-Path $root 'src\renderer') `
+    (Join-Path $root 'tests\test_lod2_save.c') `
+    (Join-Path $root 'src\game\shapes.c') `
+    (Join-Path $root 'src\game\game.c') `
+    (Join-Path $root 'src\game\mobs.c') `
+    (Join-Path $root 'src\game\save.c') `
+    (Join-Path $root 'src\game\world.c') `
+    (Join-Path $root 'src\game\region_store.c') `
+    (Join-Path $root 'src\game\worldgen.c') `
+    (Join-Path $root 'src\game\lod.c') `
+    (Join-Path $root 'src\game\lod2.c') `
+    (Join-Path $root 'src\renderer\sky.c') `
+    (Join-Path $root 'src\renderer\voxel_renderer.c') `
+    -lm -o $lod2SaveExe
+if ($LASTEXITCODE -ne 0) { throw 'LOD2 save test build failed.' }
+& $lod2SaveExe
+if ($LASTEXITCODE -ne 0) { throw "LOD2 save checks failed (exit $LASTEXITCODE)." }
 $worldgenExe = Join-Path $testDir 'test_worldgen.exe'
 & $zig.Source cc -target x86_64-windows-gnu -O2 -Wall -Wextra `
     -I (Join-Path $root 'src\game') `
@@ -129,6 +175,7 @@ $lodExe = Join-Path $testDir 'test_lod.exe'
     -I (Join-Path $root 'src\game') `
     (Join-Path $root 'tests\test_lod.c') `
     (Join-Path $root 'src\game\lod.c') `
+    (Join-Path $root 'src\game\lod2.c') `
     (Join-Path $root 'src\game\world.c') `
     (Join-Path $root 'src\game\worldgen.c') -lm -o $lodExe
 if ($LASTEXITCODE -ne 0) { throw 'LOD test build failed.' }
@@ -142,13 +189,14 @@ if ($LASTEXITCODE -ne 0) { throw "LOD checks failed (exit $LASTEXITCODE)." }
 # generation orders producing one hash, unload/reload byte equality, seam steps
 # against interior steps, the floating detector, and 54 stress seeds.
 foreach ($name in @('test_lod_invalidation', 'test_lod_worldgen',
-                    'test_lod_streaming', 'test_worldgen_integrity',
+                    'test_lod_streaming', 'test_lod2', 'test_worldgen_integrity',
                     'test_floating_structures')) {
     $exe = Join-Path $testDir "$name.exe"
     & $zig.Source cc -target x86_64-windows-gnu -O2 -Wall -Wextra `
         -I (Join-Path $root 'src\game') `
         (Join-Path $root "tests\$name.c") `
         (Join-Path $root 'src\game\lod.c') `
+    (Join-Path $root 'src\game\lod2.c') `
         (Join-Path $root 'src\game\world.c') `
         (Join-Path $root 'src\game\worldgen.c') -lm -o $exe
     if ($LASTEXITCODE -ne 0) { throw "$name build failed." }
@@ -172,6 +220,7 @@ $streamingExe = Join-Path $testDir 'test_streaming_order.exe'
     (Join-Path $root 'src\game\region_store.c') `
     (Join-Path $root 'src\game\worldgen.c') `
     (Join-Path $root 'src\game\lod.c') `
+    (Join-Path $root 'src\game\lod2.c') `
     (Join-Path $root 'src\renderer\sky.c') `
     (Join-Path $root 'src\renderer\voxel_renderer.c') -lm -o $streamingExe
 if ($LASTEXITCODE -ne 0) { throw 'Streaming-order test build failed.' }
@@ -196,6 +245,7 @@ $temporalExe = Join-Path $testDir 'test_lod_temporal.exe'
     (Join-Path $root 'src\game\region_store.c') `
     (Join-Path $root 'src\game\worldgen.c') `
     (Join-Path $root 'src\game\lod.c') `
+    (Join-Path $root 'src\game\lod2.c') `
     (Join-Path $root 'src\renderer\sky.c') `
     (Join-Path $root 'src\renderer\voxel_renderer.c') -lm -o $temporalExe
 if ($LASTEXITCODE -ne 0) { throw 'Temporal LOD test build failed.' }
@@ -225,6 +275,7 @@ foreach ($name in @('test_lod_complete', 'test_lod_transition', 'sky_probe')) {
         (Join-Path $root 'src\game\region_store.c') `
         (Join-Path $root 'src\game\worldgen.c') `
         (Join-Path $root 'src\game\lod.c') `
+    (Join-Path $root 'src\game\lod2.c') `
         (Join-Path $root 'src\renderer\sky.c') `
         (Join-Path $root 'src\renderer\voxel_renderer.c') -lm -o $exe
     if ($LASTEXITCODE -ne 0) { throw "$name build failed." }
@@ -248,6 +299,7 @@ $calibExe = Join-Path $testDir 'test_calib.exe'
     (Join-Path $root 'src\game\region_store.c') `
     (Join-Path $root 'src\game\worldgen.c') `
     (Join-Path $root 'src\game\lod.c') `
+    (Join-Path $root 'src\game\lod2.c') `
     (Join-Path $root 'src\game\calib.c') `
     (Join-Path $root 'src\renderer\sky.c') `
     (Join-Path $root 'src\renderer\voxel_renderer.c') `
@@ -278,6 +330,7 @@ $rendererExe = Join-Path $testDir 'test_renderer.exe'
     (Join-Path $root 'src\game\region_store.c') `
     (Join-Path $root 'src\game\worldgen.c') `
     (Join-Path $root 'src\game\lod.c') `
+    (Join-Path $root 'src\game\lod2.c') `
     (Join-Path $root 'src\renderer\sky.c') `
     (Join-Path $root 'src\renderer\voxel_renderer.c') `
     -lm -o $rendererExe
@@ -300,12 +353,43 @@ $postFogCapExe = Join-Path $testDir 'test_lod_post_fog_cap.exe'
     (Join-Path $root 'src\game\region_store.c') `
     (Join-Path $root 'src\game\worldgen.c') `
     (Join-Path $root 'src\game\lod.c') `
+    (Join-Path $root 'src\game\lod2.c') `
     (Join-Path $root 'src\renderer\sky.c') `
     (Join-Path $root 'src\renderer\voxel_renderer.c') `
     -lm -o $postFogCapExe
 if ($LASTEXITCODE -ne 0) { throw 'LOD1 post-fog cap test build failed.' }
 & $postFogCapExe (Join-Path $root 'assets\minenano-atlas.ppm')
 if ($LASTEXITCODE -ne 0) { throw 'LOD1 post-fog cap checks failed.' }
+# LOD2 prototype gates (PROTOTYPE, default off in shipping): image/safety
+# classification over the twelve preview scenes (steady gap-fill-only plus
+# starved no-gap proof) and the interleaved OFF/ON benchmark/census. Both
+# take the atlas like the probes above.
+foreach ($name in @('lod2_image', 'lod2_benchmark', 'lod2_early',
+                    'lod2_replace')) {
+    $exe = Join-Path $testDir "$name.exe"
+    & $zig.Source cc -target x86_64-windows-gnu -O2 -Wall -Wextra `
+        -DMINENANO_TESTING `
+        -I (Join-Path $root 'include') -I (Join-Path $root 'src\game') `
+        -I (Join-Path $root 'src\renderer') `
+        -I (Join-Path $root 'tests') `
+        (Join-Path $root "tests\$name.c") `
+        (Join-Path $root 'tests\preview_scenes.c') `
+        (Join-Path $root 'src\game\shapes.c') `
+        (Join-Path $root 'src\game\game.c') `
+        (Join-Path $root 'src\game\mobs.c') `
+        (Join-Path $root 'src\game\save.c') `
+        (Join-Path $root 'src\game\world.c') `
+        (Join-Path $root 'src\game\region_store.c') `
+        (Join-Path $root 'src\game\worldgen.c') `
+        (Join-Path $root 'src\game\lod.c') `
+        (Join-Path $root 'src\game\lod2.c') `
+        (Join-Path $root 'src\renderer\sky.c') `
+        (Join-Path $root 'src\renderer\voxel_renderer.c') `
+        -lm -o $exe
+    if ($LASTEXITCODE -ne 0) { throw "$name build failed." }
+    & $exe (Join-Path $root 'assets\minenano-atlas.ppm')
+    if ($LASTEXITCODE -ne 0) { throw "$name failed (exit $LASTEXITCODE)." }
+}
 $inputExe = Join-Path $testDir 'test_input_map.exe'
 & $zig.Source cc -target x86_64-windows-gnu -O2 -Wall -Wextra `
     -I (Join-Path $root 'src\game') `
@@ -372,6 +456,7 @@ $playtestExe = Join-Path $testDir 'playtest_session.exe'
     (Join-Path $root 'src\game\region_store.c') `
     (Join-Path $root 'src\game\worldgen.c') `
     (Join-Path $root 'src\game\lod.c') `
+    (Join-Path $root 'src\game\lod2.c') `
     (Join-Path $root 'src\renderer\sky.c') `
     (Join-Path $root 'src\renderer\voxel_renderer.c') `
     (Join-Path $root 'src\platform\rg_nano\input_events.c') `
@@ -403,6 +488,7 @@ $controlsExe = Join-Path $testDir 'test_controls_integration.exe'
     (Join-Path $root 'src\game\region_store.c') `
     (Join-Path $root 'src\game\worldgen.c') `
     (Join-Path $root 'src\game\lod.c') `
+    (Join-Path $root 'src\game\lod2.c') `
     (Join-Path $root 'src\platform\rg_nano\input_events.c') `
     (Join-Path $root 'src\platform\rg_nano\input_map.c') `
     -lm -o $controlsExe

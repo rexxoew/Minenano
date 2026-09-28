@@ -43,6 +43,9 @@ void voxel_renderer_set_lod1_post_fog_cap(int enabled);
    behaviour exactly: a ray that leaves the detailed window stops in haze,
    never in sky — otherwise the A/B would compare two different questions. */
 void voxel_renderer_set_lod_enabled(int enabled);
+/* Biome-border tint blending (default ON). Off restores the single-column
+   tint so a test can prove interiors identical and count border pixels. */
+void voxel_renderer_set_biome_blend(int enabled);
 /* LOD2 gap fallback (PROTOTYPE, DEFAULT OFF). Off (shipping) the frame is
    bit-identical to the frozen LOD1 baseline: the flag is checked only on the
    LOD1 haze path. On, LOD1 cache gaps get a second chance in LOD2 space.
@@ -60,6 +63,29 @@ typedef struct {
 } Lod2Stats;
 void voxel_renderer_reset_lod2_stats(void);
 void voxel_renderer_get_lod2_stats(Lod2Stats *out);
+/* LOD2 early handoff (FASE 2, ADOPTED as the LOD2 path, DEFAULT ON).
+   OFF (A) = restart fallback: LOD2 re-walks from the camera. ON (B) =
+   continuation from the LOD1 giveup cell (entry rewind + fresh per-cell
+   evaluation, remaining budget = LOD2_MAX_STEPS minus camera-to-giveup
+   Manhattan distance). Proven: 0 px over 12 scenes, 777,600-ray
+   equivalence (0 structural, entry-estimate ulp <= 34), 3-28x fewer LOD2
+   cells, -5..-8 ms host vs restart. lod2_enabled (default OFF) still
+   gates everything, so shipping frames are unchanged. The game never
+   calls this; OFF exists only for A/B reruns. */
+void voxel_renderer_set_lod2_early_handoff(int enabled);
+int voxel_renderer_lod2_early_handoff_enabled(void);
+/* LOD2 replacement (FASE 3, test-only, DEFAULT OFF). ON: a level or
+   descending LOD1 ray hands to LOD2 continuation once its camera distance
+   reaches lod2_replacement_start blocks — the rest of the LOD1 walk in
+   that range never runs (SUBSTITUI, not after). Climbing rays are exempt
+   (skyline sensitivity, same reason as the fog cap). The LOD1 algorithm
+   itself is untouched: one flag-gated exit reusing the early-handoff
+   continuation with the live travelled distance. OFF (default) is the
+   adopted fallback behavior. The game never calls these. */
+void voxel_renderer_set_lod2_replacement(int enabled);
+int voxel_renderer_lod2_replacement_enabled(void);
+void voxel_renderer_set_lod2_replacement_start(float blocks);
+float voxel_renderer_lod2_replacement_start(void);
 
 /* ------------------------------------------------------------------------- */
 /* Runtime self-calibration                                                  */

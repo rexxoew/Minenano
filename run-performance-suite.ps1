@@ -89,7 +89,8 @@ $sources = @(
     (Join-Path $root 'src\game\world.c'),
     (Join-Path $root 'src\game\region_store.c'),
     (Join-Path $root 'src\game\worldgen.c'),
-    (Join-Path $root 'src\game\lod.c'),
+    (Join-Path $root 'src\game\lod.c') `
+    (Join-Path $root 'src\game\lod2.c'),
     (Join-Path $root 'src\game\calib.c'),
     (Join-Path $root 'src\renderer\sky.c'),
     (Join-Path $root 'src\renderer\voxel_renderer.c')

@@ -28,9 +28,22 @@ zig cc -target x86_64-linux-gnu -O2 -Wall -Wextra \
   "$root/src/game/save.c" "$root/src/game/world.c" \
   "$root/src/game/region_store.c" "$root/src/game/worldgen.c" \
   "$root/src/game/lod.c" \
+  "$root/src/game/lod2.c" \
   -lm -o "$root/build/tests/test_game"
 HOME="$root/build/tests" \
 "$root/build/tests/test_game"
+# Plant targeting: crosshair must stop on geometry-less plants and the click
+# must break them (regression guard for the shapes targeting change).
+zig cc -target x86_64-linux-gnu -O2 -Wall -Wextra \
+  -I"$root/src/game" \
+  "$root/tests/test_target_plants.c" "$root/src/game/shapes.c" \
+  "$root/src/game/game.c" "$root/src/game/mobs.c" \
+  "$root/src/game/save.c" "$root/src/game/world.c" \
+  "$root/src/game/region_store.c" "$root/src/game/worldgen.c" \
+  "$root/src/game/lod.c" \
+  "$root/src/game/lod2.c" \
+  -lm -o "$root/build/tests/test_target_plants"
+"$root/build/tests/test_target_plants"
 zig cc -target x86_64-linux-gnu -O2 -Wall -Wextra \
   -I"$root/src/game" \
   "$root/tests/test_world.c" "$root/src/game/world.c" \
@@ -55,6 +68,7 @@ zig cc -target x86_64-linux-gnu -O2 -Wall -Wextra \
   "$root/src/game/save.c" "$root/src/game/world.c" \
   "$root/src/game/region_store.c" "$root/src/game/worldgen.c" \
   "$root/src/game/lod.c" \
+  "$root/src/game/lod2.c" \
   -lm -o "$root/build/tests/test_cave_light"
 mkdir -p "$root/build/tests/minenano-cave-test"
 HOME="$root/build/tests" \
@@ -76,6 +90,7 @@ zig cc -target x86_64-linux-gnu -O2 -Wall -Wextra \
   "$root/src/game/save.c" "$root/src/game/world.c" \
   "$root/src/game/region_store.c" "$root/src/game/worldgen.c" \
   "$root/src/game/lod.c" \
+  "$root/src/game/lod2.c" \
   -lm -o "$root/build/tests/test_persistence"
 # TMPDIR and MINENANO_SAVE_DIR must resolve to the same directory: the test
 # cleans exactly that directory before and after, so nothing leaks into $HOME.
@@ -83,6 +98,20 @@ mkdir -p "$root/build/tests"
 TMPDIR="$root/build/tests" \
 MINENANO_SAVE_DIR="$root/build/tests/minenano-persistence-test" \
   "$root/build/tests/test_persistence"
+# LOD2 visual-only contract: save -> close -> fresh alloc -> load rebuilds a
+# byte-identical distant representation (LOD2 is never persisted itself).
+zig cc -target x86_64-linux-gnu -O2 -Wall -Wextra -DMINENANO_TESTING \
+  -I"$root/include" -I"$root/src/game" -I"$root/src/renderer" \
+  "$root/src/game/shapes.c" \
+  "$root/tests/test_lod2_save.c" "$root/src/game/game.c" "$root/src/game/mobs.c" \
+  "$root/src/game/save.c" "$root/src/game/world.c" \
+  "$root/src/game/region_store.c" "$root/src/game/worldgen.c" \
+  "$root/src/game/lod.c" \
+  "$root/src/game/lod2.c" \
+  "$root/src/renderer/sky.c" \
+  "$root/src/renderer/voxel_renderer.c" \
+  -lm -o "$root/build/tests/test_lod2_save"
+"$root/build/tests/test_lod2_save"
 zig cc -target x86_64-linux-gnu -O2 -Wall -Wextra \
   -I"$root/src/game" \
   "$root/tests/test_worldgen.c" "$root/src/game/worldgen.c" \
@@ -91,16 +120,18 @@ zig cc -target x86_64-linux-gnu -O2 -Wall -Wextra \
 zig cc -target x86_64-linux-gnu -O2 -Wall -Wextra \
   -I"$root/src/game" \
   "$root/tests/test_lod.c" "$root/src/game/lod.c" \
+  "$root/src/game/lod2.c" \
   "$root/src/game/world.c" "$root/src/game/worldgen.c" \
   -lm -o "$root/build/tests/test_lod"
 "$root/build/tests/test_lod"
 # test_worldgen_integrity shares this build line: it needs the generator, the
 # world cache and the LOD1 derivation, and nothing else.
 for name in test_lod_invalidation test_lod_worldgen test_lod_streaming \
-            test_worldgen_integrity test_floating_structures; do
+            test_lod2 test_worldgen_integrity test_floating_structures; do
   zig cc -target x86_64-linux-gnu -O2 -Wall -Wextra \
     -I"$root/src/game" \
     "$root/tests/$name.c" "$root/src/game/lod.c" \
+  "$root/src/game/lod2.c" \
     "$root/src/game/world.c" "$root/src/game/worldgen.c" \
     -lm -o "$root/build/tests/$name"
   "$root/build/tests/$name"
@@ -115,7 +146,8 @@ zig cc -target x86_64-linux-gnu -O2 -Wall -Wextra \
   "$root/tests/test_calib.c" "$root/src/game/game.c" "$root/src/game/mobs.c" \
   "$root/src/game/save.c" "$root/src/game/world.c" \
   "$root/src/game/region_store.c" "$root/src/game/worldgen.c" \
-  "$root/src/game/lod.c" "$root/src/game/calib.c" \
+  "$root/src/game/lod.c" \
+  "$root/src/game/lod2.c" "$root/src/game/calib.c" \
   "$root/src/renderer/sky.c" "$root/src/renderer/voxel_renderer.c" -lm \
   -o "$root/build/tests/test_calib"
 # Held in the test directory like the game-logic suite: the calibration writes
@@ -135,6 +167,7 @@ zig cc -target x86_64-linux-gnu -O2 -Wall -Wextra -DMINENANO_TESTING \
   "$root/src/game/save.c" "$root/src/game/world.c" \
   "$root/src/game/region_store.c" "$root/src/game/worldgen.c" \
   "$root/src/game/lod.c" \
+  "$root/src/game/lod2.c" \
   "$root/src/renderer/sky.c" \
   "$root/src/renderer/voxel_renderer.c" -lm \
   -o "$root/build/tests/test_renderer"
@@ -150,10 +183,28 @@ zig cc -target x86_64-linux-gnu -O2 -Wall -Wextra -DMINENANO_TESTING \
   "$root/src/game/game.c" "$root/src/game/mobs.c" "$root/src/game/save.c" "$root/src/game/world.c" \
   "$root/src/game/region_store.c" "$root/src/game/worldgen.c" \
   "$root/src/game/lod.c" \
+  "$root/src/game/lod2.c" \
   "$root/src/renderer/sky.c" \
   "$root/src/renderer/voxel_renderer.c" -lm \
   -o "$root/build/tests/test_lod_post_fog_cap"
 "$root/build/tests/test_lod_post_fog_cap" "$root/assets/minenano-atlas.ppm"
+# LOD2 prototype gates (PROTOTYPE, default off in shipping): image/safety
+# classification over the twelve preview scenes plus the interleaved OFF/ON
+# benchmark/census. Same build line and atlas argument as above.
+for name in lod2_image lod2_benchmark lod2_early lod2_replace; do
+  zig cc -target x86_64-linux-gnu -O2 -Wall -Wextra -DMINENANO_TESTING \
+    -I"$root/include" -I"$root/src/game" -I"$root/src/renderer" -I"$root/tests" \
+    "$root/tests/$name.c" "$root/tests/preview_scenes.c" \
+    "$root/src/game/shapes.c" \
+    "$root/src/game/game.c" "$root/src/game/mobs.c" "$root/src/game/save.c" "$root/src/game/world.c" \
+    "$root/src/game/region_store.c" "$root/src/game/worldgen.c" \
+    "$root/src/game/lod.c" \
+    "$root/src/game/lod2.c" \
+    "$root/src/renderer/sky.c" \
+    "$root/src/renderer/voxel_renderer.c" -lm \
+    -o "$root/build/tests/$name"
+  "$root/build/tests/$name" "$root/assets/minenano-atlas.ppm"
+done
 # Streaming-order independence: six load paths reach one window/pose; hashes
 # and rendered frames must agree byte for byte. Renderer build line, atlas
 # argument, save dir pinned to the test tree.
@@ -164,6 +215,7 @@ zig cc -target x86_64-linux-gnu -O2 -Wall -Wextra -DMINENANO_TESTING \
   "$root/src/game/save.c" "$root/src/game/world.c" \
   "$root/src/game/region_store.c" "$root/src/game/worldgen.c" \
   "$root/src/game/lod.c" \
+  "$root/src/game/lod2.c" \
   "$root/src/renderer/sky.c" "$root/src/renderer/voxel_renderer.c" -lm \
   -o "$root/build/tests/test_streaming_order"
 MINENANO_SAVE_DIR="$root/build/tests" \
@@ -178,6 +230,7 @@ zig cc -target x86_64-linux-gnu -O2 -Wall -Wextra -DMINENANO_TESTING \
   "$root/src/game/save.c" "$root/src/game/world.c" \
   "$root/src/game/region_store.c" "$root/src/game/worldgen.c" \
   "$root/src/game/lod.c" \
+  "$root/src/game/lod2.c" \
   "$root/src/renderer/sky.c" "$root/src/renderer/voxel_renderer.c" -lm \
   -o "$root/build/tests/test_lod_temporal"
 MINENANO_SAVE_DIR="$root/build/tests" \
@@ -197,6 +250,7 @@ for name in test_lod_complete test_lod_transition sky_probe; do
     "$root/src/game/save.c" "$root/src/game/world.c" \
     "$root/src/game/region_store.c" "$root/src/game/worldgen.c" \
     "$root/src/game/lod.c" \
+  "$root/src/game/lod2.c" \
     "$root/src/renderer/sky.c" \
     "$root/src/renderer/voxel_renderer.c" -lm \
     -o "$root/build/tests/$name"
@@ -247,6 +301,7 @@ zig cc -target x86_64-linux-gnu -O2 -Wall -Wextra -DMINENANO_TESTING \
   "$root/src/game/game.c" "$root/src/game/mobs.c" "$root/src/game/save.c" "$root/src/game/world.c" \
   "$root/src/game/region_store.c" "$root/src/game/worldgen.c" \
   "$root/src/game/lod.c" \
+  "$root/src/game/lod2.c" \
   "$root/src/renderer/sky.c" "$root/src/renderer/voxel_renderer.c" \
   "$root/src/platform/rg_nano/input_events.c" \
   "$root/src/platform/rg_nano/input_map.c" \
@@ -267,6 +322,7 @@ zig cc -target x86_64-linux-gnu -O2 -Wall -Wextra \
   "$root/src/game/game.c" "$root/src/game/mobs.c" "$root/src/game/save.c" \
   "$root/src/game/world.c" "$root/src/game/region_store.c" \
   "$root/src/game/worldgen.c" "$root/src/game/lod.c" \
+  "$root/src/game/lod2.c" \
   "$root/src/platform/rg_nano/input_events.c" \
   "$root/src/platform/rg_nano/input_map.c" \
   -lm -o "$root/build/tests/test_controls_integration"

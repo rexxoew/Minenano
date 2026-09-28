@@ -243,10 +243,7 @@ def alpha_for(tile: int, x: int, y: int, rgb: tuple[int, int, int]) -> int:
     if tile not in CUTOUT_TILES:
         return 255
     if tile in (6, 124, 125):  # leaves holes
-        cluster = variation(x // 2, y // 2, tile, 13)
-        if cluster == 0 and ((x + y) % 3 == 0):
-            return 0
-        return 255
+        return 0 if leaf_hole(tile, x, y) else 255
     if tile == 20:  # glass: clear pane with a thin frame and corner glints
         frame = x in (0, 15) or y in (0, 15) or (x in (1, 14) and y in (1, 14))
         glint = (x, y) in {(2, 3), (3, 2), (3, 3), (12, 12), (13, 11)}
@@ -321,9 +318,12 @@ def shade(base: tuple[int, int, int], tone: int) -> tuple[int, int, int]:
 
 
 def water_pixel(x: int, y: int, n: int) -> tuple[int, int, int]:
-    band = (y + x // 5) % 6
-    tone = n + (12 if band == 0 else (-16 if band == 3 else 0))
-    return shade((46, 98, 208), tone)
+    # The era's water is pale and barely banded: one light crest every few
+    # rows, a shallow trough, and little contrast beyond that. The slant is
+    # gentler and the period odd, so the bands do not read as a screen.
+    band = (y + x // 6) % 7
+    tone = n + (8 if band == 0 else (-7 if band == 4 else 0))
+    return shade((52, 110, 220), tone)
 
 
 def lava_pixel(x: int, y: int) -> tuple[int, int, int]:
@@ -337,50 +337,132 @@ def lava_pixel(x: int, y: int) -> tuple[int, int, int]:
     return shade((232, 104, 24), variation(x, y, 15, 7) - 3)
 
 
-def ore_pixel(x: int, y: int, ore: tuple[int, int, int],
-              n: int) -> tuple[int, int, int]:
-    d1 = (x - 5) ** 2 + (y - 5) ** 2
-    d2 = (x - 11) ** 2 + (y - 10) ** 2
-    d3 = (x - 3) ** 2 + (y - 12) ** 2
-    edge = variation(x, y, 5, 4)
-    if d1 < 7 or d2 < 8 or d3 < 5:
-        if edge == 3:
-            return shade(ore, -45)
-        if edge == 0:
-            return shade(ore, 60)
-        return ore
-    if (d1 < 12 or d2 < 13 or d3 < 9) and edge != 0:
-        return shade(ore, -35)
-    tone = n * 3
-    if (x + y * 2) % 15 == 0 or (x * 2 + (15 - y)) % 19 == 0:
-        tone -= 28
-    if (x * 3 + y * 7) % 23 == 0:
-        tone += 20
+def ore_pixel(x: int, y: int, ore: tuple[int, int, int], n: int,
+              salt: int = 11) -> tuple[int, int, int]:
+    """Solid nuggets with ragged edges — the era drew few, chunky, irregular
+    pieces, not lace. Membership is decided on 2-px blocks: a block belongs to
+    a nugget when it is inside the seed's reach, and the reach itself wobbles
+    per block, so the boundary bites in and out while the body stays solid.
+    The rim is lit on the upper-left and shaded on the lower-right, the single
+    light direction the era's ore texture caught. `salt` separates the ores so
+    they do not share one shape."""
+
+    def on_nugget(i: int, cx: int, cy: int) -> bool:
+        base_x, base_y = ((1, 1), (6, 2), (2, 6))[i]
+        sx = base_x + variation(salt, i * 2 + 1, salt * 31 + 1, 2)
+        sy = base_y + variation(salt, i * 2 + 2, salt * 31 + 2, 2)
+        reach = 1 + variation(salt, i + 7, salt * 31 + 3, 2)
+        dist = (cx - sx) ** 2 + (cy - sy) ** 2
+        return dist <= reach + variation(cx, cy, salt * 13 + i, 3) - 1
+
+    block_x, block_y = x // 2, y // 2
+    for i in range(3):
+        if not on_nugget(i, block_x, block_y):
+            continue
+        if (not on_nugget(i, block_x - 1, block_y) or
+                not on_nugget(i, block_x, block_y - 1)):
+            return shade(ore, 52)          # lit rim, facing the upper-left
+        if (not on_nugget(i, block_x + 1, block_y) or
+                not on_nugget(i, block_x, block_y + 1)):
+            return shade(ore, -24)         # shaded rim, facing the lower-right
+        return shade(ore, 8 + n // 3)
+    # Stone background: fewer fissure lines than before, so the nuggets own
+    # the tile instead of competing with the cracks.
+    tone = n * 2
+    if (x + y * 2) % 21 == 0:
+        tone -= 24
     return shade((126, 126, 128), tone)
 
 
-def cobble_pixel(x: int, y: int, n: int) -> tuple[int, int, int]:
-    cell = variation(x // 4, y // 4, 10, 7)
-    tone = (cell - 3) * 7 + n * 2
-    if x % 4 == 0 or y % 4 == 0:
-        tone -= 44
-    elif x % 4 == 3 or y % 4 == 3:
-        tone -= 14
-    return shade((117, 117, 119), tone)
+# The era's cobblestone is five to six irregular stones, not a 4x4 grid of
+# tiles. The grouping below is a flood fill over the tile's 8x8 two-pixel
+# cells: six seeds, two per horizontal band and jittered by hash, claim cells
+# outward in a stable queue, and colliding seeds simply drop out, so a salt
+# sometimes lays five stones instead of six. Wrapped borders let stones run
+# across the tile edge, so no straight grid line survives. Computed once per
+# salt and memoised, because cobble_pixel runs 256 times per tile.
+_STONE_CELLS: dict[int, list[list[int]]] = {}
+
+
+def _stone_cells(salt: int) -> list[list[int]]:
+    cells = _STONE_CELLS.get(salt)
+    if cells is not None:
+        return cells
+    seeds: list[tuple[int, int]] = []
+    for band in range(3):
+        for half in range(2):
+            jx = variation(half, band, salt * 5 + 1, 5) - 2
+            jy = variation(half, band, salt * 5 + 2, 3) - 1
+            seeds.append(((half * 8 + 4 + jx) % 8, (band * 5 + 2 + jy) % 8))
+    owner = [[-1] * 8 for _ in range(8)]
+    frontier: list[tuple[int, int, int]] = []
+    for i, (sx, sy) in enumerate(seeds):
+        if owner[sy][sx] < 0:
+            owner[sy][sx] = i
+            frontier.append((sx, sy, i))
+    head = 0
+    while head < len(frontier):
+        cx, cy, i = frontier[head]
+        head += 1
+        for nx, ny in (((cx + 1) % 8, cy), ((cx - 1) % 8, cy),
+                       (cx, (cy + 1) % 8), (cx, (cy - 1) % 8)):
+            if owner[ny][nx] < 0:
+                owner[ny][nx] = i
+                frontier.append((nx, ny, i))
+    _STONE_CELLS[salt] = owner
+    return owner
+
+
+def cobble_pixel(x: int, y: int, n: int, salt: int = 10,
+                 base: tuple[int, int, int] = (117, 117, 119)
+                 ) -> tuple[int, int, int]:
+    cells = _stone_cells(salt)
+    cell_x, cell_y = x // 2, y // 2
+    owner = cells[cell_y][cell_x]
+    tone = (variation(owner, salt, salt * 7 + 3, 9) - 4) * 5 + n * 2
+    joined = any(cells[(cell_y + dy) % 8][(cell_x + dx) % 8] != owner
+                 for dx, dy in ((1, 0), (-1, 0), (0, 1), (0, -1)))
+    if joined:
+        return shade(base, tone - 40)      # the dark mortar between stones
+    # Interior: a lit rim on a stone's upper and left side, a shaded one on
+    # its lower and right side, plain fill at the centre, so each stone reads
+    # rounded with three flat tones and no gradient.
+    near = [cells[(cell_y + dy) % 8][(cell_x + dx) % 8] != owner
+            for dx, dy in ((2, 0), (-2, 0), (0, 2), (0, -2),
+                           (1, 1), (-1, 1), (1, -1), (-1, -1))]
+    lit = near[1] or near[3] or near[7]
+    shaded = near[0] or near[2] or near[4]
+    if lit:
+        tone += 14
+    elif shaded:
+        tone -= 12
+    return shade(base, tone)
 
 
 def plank_pixel(x: int, y: int, n: int,
-                base: tuple[int, int, int] = (164, 126, 76)
-                ) -> tuple[int, int, int]:
-    tone = (variation(x, 0, 7, 7) - 3) * 5 + n
-    if x % 4 == 0:
-        tone -= 40
-    elif x % 4 == 3:
-        tone -= 14
-    if (y * 5 + x * 3) % 13 == 0:
-        tone += 16
-    if (y * 3 + x * 7) % 17 == 0:
-        tone -= 12
+                base: tuple[int, int, int] = (164, 126, 76),
+                salt: int = 0) -> tuple[int, int, int]:
+    """Oak boards the way the era drew them: four horizontal rails per face,
+    the grain running along each rail, a dark seam where one board meets the
+    next with a lit edge under it, and a single ocre knot. `salt` moves the
+    knot and the grain so two plank users can differ if they ever need to."""
+    row = y % 4
+    tone = (variation(x, y, 7 + salt, 7) - 3) * 4 + n
+    if row == 0:
+        tone -= 38                             # seam between boards
+    elif row == 1:
+        tone += 14                             # lit edge below the seam
+    elif row == 3:
+        tone -= 12                             # shadow above the next seam
+    if variation(x, row, 8 + salt, 9) == 0:
+        tone += 10                             # a grain streak along the rail
+    knot_y = 2 + (salt % 4) * 4
+    if y == knot_y and x == 6:
+        return shade((122, 82, 38), 8)         # the knot's ocre core
+    if y == knot_y and x in (5, 7):
+        return shade((122, 82, 38), -10)       # dark ring around the core
+    if y == knot_y + 1 and x == 6:
+        return shade((122, 82, 38), -18)       # the knot shades what is under it
     return shade(base, tone)
 
 
@@ -490,13 +572,19 @@ def grass_side_pixel(x: int, y: int, n: int) -> tuple[int, int, int]:
     return grass_blade(x, y)
 
 
+def leaf_hole(tile: int, x: int, y: int) -> bool:
+    """The hole predicate shared by the alpha channel and the detail layer:
+    when the two disagreed, a texel could be drawn black and still opaque,
+    which is the black speck every leaf tile used to sprinkle over the canopy.
+    Grouped by hash on 2-px blocks — the same coverage the old `(x + y) % 3`
+    screen had, without its diagonal periodicity."""
+    return variation(x // 2, y // 2, tile * 7 + 3, 11) == 0
+
+
 def leaf_detail_pixel(tile: int, x: int, y: int, n: int) -> tuple[int, int, int]:
-    """A texel of a leaf tile's neutral detail layer. The hole predicate is
-    alpha_for's, on purpose: when the two salts disagreed, a texel could be
-    drawn black and still opaque, which is the black speck every leaf tile
-    used to sprinkle over the canopy."""
+    """A texel of a leaf tile's neutral detail layer."""
     cluster = variation(x // 2, y // 2, tile, 13)
-    if cluster == 0 and ((x + y) % 3 == 0):
+    if leaf_hole(tile, x, y):
         return (0, 0, 0)                            # cutout hole, alpha 0
     tone = (n - 9) * 3 + (cluster - 6) * 5
     if cluster >= 10:
@@ -519,14 +607,16 @@ def special_color(tile: int, x: int, y: int, base: tuple[int, int, int],
     if tile in (14, 15):
         return lava_pixel(x, y)
     if tile == 16:
-        v = variation(x, y, 16, 12)
-        if v < 2:
+        # Gravel is loose stones: 2-px clusters rise or sink whole, instead
+        # of per-pixel speckle that reads as static.
+        cluster = variation(x // 2, y // 2, 16, 12)
+        if cluster == 0:
             return shade(base, -44)
-        if v > 9:
-            return shade(base, 28)
-        return shade(base, n + (v - 6) * 4)
+        if cluster == 1:
+            return shade(base, 30)
+        return shade(base, n + (cluster - 6) * 4)
     if tile in ORE_BLOCKS:
-        return ore_pixel(x, y, base, n)
+        return ore_pixel(x, y, base, n, salt=tile)
     if tile == 19:
         v = variation(x, y, 19, 9)
         if v == 0:
@@ -539,17 +629,19 @@ def special_color(tile: int, x: int, y: int, base: tuple[int, int, int],
             return shade((174, 214, 230), n + (14 if (x + y) % 3 == 0 else -8))
         return (196, 232, 244)
     if tile in (22, 41, 42, 57):
+        # Metal like the era: flat fields with a few hard tone jumps. The
+        # old diagonal sheen (bright top-left corner fading out) is a
+        # gradient, and gradients are not the epoch.
         if x in (0, 15) or y in (0, 15):
             return shade(base, -60)
-        if x + y < 7:
-            return shade(base, 46)
-        if x + y > 24:
-            return shade(base, -28)
-        if variation(x, y, tile, 9) == 0:
-            return shade(base, 26)
+        cluster = variation(x // 2, y // 2, tile * 3 + 1, 7)
+        if cluster == 0:
+            return shade(base, 40)
+        if cluster == 1:
+            return shade(base, -30)
         return shade(base, n)
     if tile == 23:
-        return cobble_pixel(x, y, n)
+        return cobble_pixel(x, y, n, salt=23)
     if tile == 24:
         t = n * 2
         if y < 2:
@@ -615,10 +707,10 @@ def special_color(tile: int, x: int, y: int, base: tuple[int, int, int],
         v = variation(x, y, 32, 6)
         return shade((156, 112, 58), n * 2 + (-30 if v == 0 else 0))
     if tile == 35:
-        weave = 5 if (x + y) % 2 == 0 else -5
-        if x % 4 == 0:
-            weave -= 7
-        return shade(base, n + weave)
+        # The era's wool is a 2-px checkerboard of two tones — the weave —
+        # over almost no noise, which is what makes it read as fabric.
+        weave = 6 if ((x // 2) + (y // 2)) % 2 == 0 else -6
+        return shade(base, n // 2 + weave)
     if tile == 37:
         if y <= 6:
             return (252, 222, 56) if (x + y) % 3 else (228, 192, 28)
@@ -682,7 +774,7 @@ def special_color(tile: int, x: int, y: int, base: tuple[int, int, int],
     if tile == 48:
         if variation(x, y, 48, 5) < 2:
             return shade((78, 118, 66), n + 10)
-        return cobble_pixel(x, y, n)
+        return cobble_pixel(x, y, n, salt=48)
     if tile == 49:
         v = variation(x // 2, y // 2, 49, 9)
         if v == 0:
@@ -752,7 +844,7 @@ def special_color(tile: int, x: int, y: int, base: tuple[int, int, int],
             t -= 14
         return shade((112, 78, 46), t)
     if tile in (61, 62):
-        c = cobble_pixel(x, y, n)
+        c = cobble_pixel(x, y, n, salt=61)
         if tile == 62:
             return (min(255, c[0] + 36), min(255, c[1] + 18), c[2])
         return c
@@ -770,7 +862,7 @@ def special_color(tile: int, x: int, y: int, base: tuple[int, int, int],
             return shade((122, 90, 50), n)
         return shade((172, 134, 82), n)
     if tile == 67:
-        return cobble_pixel(x, y, n)
+        return cobble_pixel(x, y, n, salt=67)
     if tile == 69:
         if x in (7, 8) and y >= 5:
             return shade((148, 116, 66), n + (18 if x == 8 else -10))
@@ -801,19 +893,20 @@ def special_color(tile: int, x: int, y: int, base: tuple[int, int, int],
             t -= 18
         return shade((150, 150, 148), t)
     if tile in (78, 80):
-        t = n
+        # Snow: broad tone steps, no speckle — the era's drifts are wide.
+        t = n // 2
         if tile == 78 and y > 10:
-            t -= 16
-        if (x * 5 + y * 3) % 23 == 0:
-            t += 8
+            t -= 14
+        if variation(x // 2, y // 2, 78, 9) == 0:
+            t += 10
         return shade((240, 246, 252), t)
     if tile == 79:
+        # Ice: one hard gleam line and wide flat fields, the era's look.
         if x + y in (15, 16):
             return (214, 232, 250)
-        t = n
-        if (x * 3 + y * 5) % 19 == 0:
-            t += 24
-        return shade((150, 192, 236), t)
+        if variation(x // 2, y // 2, 79, 8) == 0:
+            return shade((150, 192, 236), n + 22)
+        return shade((150, 192, 236), n // 2)
     if tile == 81:
         t = tone
         if x in (0, 15) or y in (0, 15):
@@ -826,7 +919,9 @@ def special_color(tile: int, x: int, y: int, base: tuple[int, int, int],
             return (196, 214, 96)
         return shade((60, 140, 48), t)
     if tile == 82:
-        return shade((166, 168, 180), n + (6 if (x + y) % 2 == 0 else -5))
+        # Clay: nearly flat — wide smudges, not per-pixel fuzz.
+        v = variation(x // 2, y // 2, 82, 5)
+        return shade((166, 168, 180), n // 2 + (v - 2) * 4)
     if tile == 84:
         if x in (0, 15) or y in (0, 15):
             return shade(base, n - 44)
@@ -862,15 +957,17 @@ def special_color(tile: int, x: int, y: int, base: tuple[int, int, int],
             return (132, 62, 46)
         return shade((114, 54, 42), n)
     if tile == 88:
+        # Soulsand pits: 2-px clusters dip whole, two carved hollows stay,
+        # and the noise salt is this tile's own.
         d1 = (x - 5) ** 2 + (y - 6) ** 2
         d2 = (x - 11) ** 2 + (y - 9) ** 2
         if (d1 < 5 or d2 < 5) and variation(x, y, 88, 3):
             return shade(base, -34)
-        v = variation(x, y, 89, 9)
+        v = variation(x // 2, y // 2, 88, 9)
         if v == 0:
             return shade(base, -40)
         if v == 1:
-            return shade(base, 24)
+            return shade(base, 26)
         return shade(base, n)
     if tile == 89:
         v = variation(x // 2, y // 2, 89, 7)
@@ -1096,18 +1193,18 @@ def color_for(tile: int, x: int, y: int) -> tuple[int, int, int]:
     if tile == 6:  # Leaves: neutral clustered foliage, the foliage tint colors it
         return leaf_detail_pixel(tile, x, y, n)
 
-    if tile == 7:  # Oak planks: vertical boards with grain and dark seams
+    if tile == 7:  # Oak planks: four horizontal rails, grain along, one knot
         return plank_pixel(x, y, n - 9)
 
-    if tile == 8:  # Sand: warm golden beach sand with subtle mineral specks
-        tone = (n - 9) * 2
-        if (x * 7 + y * 11) % 13 == 0:
-            tone += 14
-        if (x * 13 + y * 5) % 19 == 0:
-            tone -= 16
-        return (max(0, min(255, 218 + tone)),
-                max(0, min(255, 204 + tone)),
-                max(0, min(255, 142 + tone // 2)))
+    if tile == 8:  # Sand: pale, flat, almost speckless — the era's beaches
+        tone = n - 9
+        if (x * 7 + y * 11) % 17 == 0:
+            tone += 7
+        if (x * 13 + y * 5) % 23 == 0:
+            tone -= 7
+        return (max(0, min(255, 231 + tone)),
+                max(0, min(255, 219 + tone)),
+                max(0, min(255, 167 + tone)))
 
     if tile == 9:  # Water: stepped wave bands, crisp retro blue
         return water_pixel(x, y, n - 9)
@@ -1123,12 +1220,9 @@ def color_for(tile: int, x: int, y: int) -> tuple[int, int, int]:
             return special
         tone = n * 2
         if tile in ORE_BLOCKS:
-            stone = (126 + n * 2, 126 + n * 2, 128 + n * 2)
-            # Chunky ore pockets stay readable at the 8x8 HUD icon size.
-            spot = ((x - 4) ** 2 + (y - 5) ** 2 < 9 or
-                    (x - 11) ** 2 + (y - 10) ** 2 < 8 or
-                    (x - 3) ** 2 + (y - 12) ** 2 < 4)
-            color = base if spot else stone
+            # Same hash-grown nuggets as ore_pixel, so every ore reads alike.
+            # (Unreachable in practice: special_color owns these tiles.)
+            color = ore_pixel(x, y, base, n, salt=tile)
         elif tile in STRIPED_BLOCKS:
             seam = -24 if y in (0, 7, 8, 15) else (10 if (x + y) % 7 == 0 else 0)
             color = tuple(max(0, min(255, c + tone + seam)) for c in base)
@@ -1144,7 +1238,7 @@ def color_for(tile: int, x: int, y: int) -> tuple[int, int, int]:
         return cobble_pixel(x, y, n - 9)
 
     # Tile 11: Coal Ore (stone base with coal mineral pockets)
-    return ore_pixel(x, y, (38, 38, 40), n - 9)
+    return ore_pixel(x, y, (38, 38, 40), n - 9, salt=11)
 
 
 def main() -> None:

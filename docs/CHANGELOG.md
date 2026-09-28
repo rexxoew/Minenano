@@ -1,6 +1,197 @@
 # Changelog
 
-## Iteration 40 — LOD1 frozen, LOD2 foundation (2026-09-27)
+## Iteration 46 — plant break fix, sliding windows, biome tint blend (2026-09-27)
+
+**Bug (regressão do commit shapes): grama/cogumelos não quebravam.** A mira
+(`game_ray_target`) passava por blocos `SHAPE_KIND_NONE`: `ray_stops_at`
+parava neles mas o teste de geometria (0 caixas) mandava marchar. Fix:
+NONE mantém a mira na célula (comportamento pré-shapes); slabs/portas/
+escadas seguem exigindo geometria. Guarda: `tests/test_target_plants.c`
+(registrado em `run.ps1`/`run.sh`), verificado no host.
+
+**Loading (transição de chunks).** A janela reciclava TUDO a cada shift:
+medido 225 steps/29 ms por coluna deslocada (1,36 s num salto longo).
+Janela deslizante em `world.c`/`lod.c`/`lod2.c` (slots posicionais com
+remap + varredura — a primeira versão sem remap teria furado a janela e
+foi corrigida antes de compilar): shift de 1 coluna 225→45 steps
+(29→9 ms); salto longo idêntico (sem sobreposição, esperado). Mesma
+memória. Testes de streaming/persistência verdes; ARM exit 0. Janela 7x7
+NÃO autorizada sem medida no aparelho: +2,4 MiB projetados (RSS 3,6→~6
+de 64 MiB) mais o dobro do custo por shift — medir no Nano primeiro.
+
+**Biomas.** Blend de tint em cruz ±2 nas bordas (`biome_blend_enabled`,
+default ON, só visual, sem tocar worldgen/versão/LOD): 553/61/158 px em
+cenas de borda (Δ máx 5–7, gradiente), interiores byte-idênticos, custo
+zero no host. Regras de geração congeladas (qualquer mudança de
+`biome_classify`/thresholds exige bump de versão + invalida saves/LOD —
+proposta de rios registrada como futura, não implementada).
+
+**Crash do Nano (chunk cross, tela congelada, andando).** NÃO reproduzido
+no host: 4.000 frames com render, mineração real, teleporte, queda,
+saves e mobs — 27 crossings, 9 shifts, 0 erros. Descartados por inspeção:
+ciclo de vida de colunas/luz (sem leak), loops de marching do renderer
+(limitados), compactação do region store (1 registro/chamada), tabelas
+shapes (sem índice por meta). Suspeitas restantes no aparelho: "_sd I/O
+lento vs streaming"_, conteúdo específico (seed/bioma do jogador) ou
+OOM em sessão longa. Precisa de reteste com versão/seed/local.
+
+Investigation only: no `src/` change. Freeze formalized (LOD1 FROZEN,
+early-handoff internal, shipping NOT ADOPTED, R=64 reference only, no more
+R attempts). `tests/lod2_census.c` (ad-hoc, unregistered) measured:
+38.9% above-max sky, 98.2% of solid cells fully solid (sub-cell mask DEAD),
+empty sections 16³ ~0–2.6% / 8³ 25.6% / 4³ 31.9% (aligned), voxel truth
+82% solid. Options: 8³ flags (+294 B) and column-max probe-skip (+12.5 KiB)
+combine to ≈ −30–40% LOD2 walk ceiling — real but marginal vs the +0…+4 ms
+gap, with texel re-validation risk (LOD0's plane-jump killer cited and
+avoided: probe skips / box jumps only, certificates immutable so no
+never-shrink decay). Recommendation: END LOD2 here; redirect to game/Nano
+validation; A+B specified as the reopen starting point with thresholds.
+Details: `docs/LOD2_CENSUS_REPORT.md`.
+
+Tested whether LOD2 can SUBSTITUTE LOD1 range instead of running after it:
+flag-gated early exit in the LOD1 loop (cap-first ordering, climbing
+exempt, live travelled distance into the adopted early continuation;
+LOD1 algorithm otherwise untouched, OFF path identical).
+
+**Result: no replacement distance wins net — LOD2 = NOT ADOPTED, PARAR.**
+`tests/lod2_replace.c` (new, registered): R = 32/48/64 over 7 scenes —
+in-band bit-exact everywhere, 0 miss flips, **0 holes** in all 21 rows,
+kept terrain re-shaded (2–12k px, mean Δ 5–22, shrinking with larger R).
+Benchmark OFF/FB/RP round-robin: RP−FB ∈ [−2,+2] ms (noise), RP−OFF ∈
+[0,+4] ms (never negative). Total cells fall 2–12% but frames don't:
+**an LOD2 cell costs more than the LOD1 cell it replaces** — LOD1's
+16³ occupancy skip makes sky nearly free while 2.6% of LOD2's 64-block
+sections are ever empty, plus fresh-eval multiplies per step. Least-bad
+band R=64 documented but not adopted. ARM exit 0; subset green
+(`test_renderer` 0 changed, transition 467/0, all LOD2 tests);
+full suite quiet-window pending. Details:
+`docs/LOD2_REPLACEMENT_REPORT.md`.
+
+The Fase 1 verdict ("restart is expensive") is resolved: continuing the ray
+from the LOD1 giveup is better than restarting it, with identical pictures.
+
+**Change (LOD2-only, test-flagged, now default ON):** `cast_lod2_early` —
+travelled rewinds to the continuation cell's entry plane (argMIN back-plane,
+mirror tie-break), `tx/ty/tz` use fresh per-cell evaluation in BOTH LOD2
+walks (bit-identical shared cells, ties broken identically), budget =
+384 minus camera-to-giveup Manhattan cells. `lod2_enabled` (default OFF)
+still gates everything: shipping frames unchanged; LOD1 untouched
+(`test_renderer` 0 changed, transition 467/0, post-fog status as baselined).
+
+**Gates.** `tests/lod2_early.c` (new, registered): 777,600 rays over 12
+scenes × 6 direction variants × 3 presets — 0 mismatches, 0 structural,
+entry-estimate ulp ≤ 34, 0 LOD2 rays off-FAR. `lod2_image` third mode: 0 px
+restart-vs-early on all 12 scenes. Benchmark (64 pairs, C/A/B round-robin):
+LOD2 cells 3–28x fewer (far 917k→77k, water 1.35M→361k), frames −5..−8 ms
+vs restart, +1..+5 ms vs OFF, identical hits/rays per mode. Two genuine
+early-code bugs found by the gates and fixed (inverted entry argMAX,
+negative-direction back-distance sign).
+
+**Decision.** Early-handoff ADOPTED (replaces restart; OFF kept for A/B).
+LOD2 shipping stays NOT ADOPTED (net cost vs OFF, 0 LOD1 removed — fallback
+scope by design). Next measurable prototype: interior handoff. ARM exit 0;
+full suite quiet-window pending. Details:
+`docs/LOD2_EARLY_HANDOFF_REPORT.md`.
+
+## Iteration 42 — a próxima leva de texturas da época (2026-09-27)
+
+Execução dos itens 1–6 e 8–9 de `docs/TEXTURE_BETA_PLAN.md`. Nada de asset
+de terceiros: a gramática da época (16×16, tons chapados, borda dura, sem
+gradiente) aplicada aos materiais que faltavam.
+
+**Instrumentos recriados.** O plano exigia `build/preview/atlas_probe.py`
+(estatística por tile + dump ASCII, o ritual da Iteração 37) e ele não
+existia mais no tree — refeito, com o ramp começando em `_` para que um
+texel preto opaco nunca leia como furo. Novo `build/preview/atlas_tile_diff.py`:
+diff por tile entre dois atlas, a prova de que uma leva tocou exatamente os
+tiles pretendidos.
+
+**Tábuas (7) horizontais.** Quatro réguas com o veio correndo ao longo
+(junta escura em `y%4==0`, aresta acesa abaixo, sombra acima) e um nó ocre
+em (6,2) com sombra própria. Oito usuários de `plank_pixel` herdam
+(pistão, bancada, estante, escada, sign, placa, placa de pressão).
+
+**Pedregulho (10) irregular.** Flood fill em grade 8×8 de células de 2 px:
+seis sementes, duas por faixa horizontal, disputam células; colisão elimina
+semente, então cada salt assenta 5–7 pedras. Borda com wrap deixa pedras
+atravessarem o limite do tile — nenhuma linha reta de grade sobrevive.
+Argamassa escura e três tons chapados (canto NW aceso, SE sombreado).
+Salts próprios para dispenser (23), mossy (48), forno (61), escada (67).
+O bedrock, que reusa o tile do pedregulho escurecido no renderer, herda o
+novo padrão sem tocar em linha de C.
+
+**Areia (8) pálida.** Base (218,204,142) → (231,219,167) e metade das
+manchas minerais — o comentário antigo dizia "golden"; a época dizia pálido.
+
+**Minérios por hash, não por círculo.** Nuggets sólidos com borda irregular
+decidida em blocos de 2 px (o reach oscila por bloco), três sementes
+espalhadas por quadrante, borda acesa a NW e sombreada a SE. A primeira
+tentativa, com mordida de bloco em *toda* a borda, virou renda — 84/256
+texels de borda no carvão, quase sem interior — e foi reprovada no olho
+medido antes de sair do generator. Cobertura final medida: 19–34% nos sete
+minérios (11/17/18/21/56/73/74), cada um com shape próprio.
+
+**Lã (35) com trama.** Xadrez de 2 px em ±6, ruído pela metade — a trama é
+o que faz tecido, não a base.
+
+**Água (9/13) mais clara.** Base (46,98,208) → (52,110,220); contraste de
+bandas +12/−16 → +8/−7 e período 6 → 7 (ímpar, para não ler como tela).
+Transparência e re-cast são renderer e não mudaram.
+
+**Folhas (6/124/125) sem periodicidade.** Furos por hash em blocos de 2 px
+(`leaf_hole`), o mesmo predicado no alpha e no RGB, mesma cobertura de ~6%:
+acaba a tela diagonal do `(x + y) % 3`.
+
+**Saltos de tom, não ruído.** Gelo (79), neve (78/80), argila (82) e soul
+sand (88) passam a variar em blocos de 2 px inteiros; o metal (22/41/42/57)
+perde o brilho diagonal em gradiente (uma vinheta é gradiente, e gradiente
+não é a época). Obsidiana (49) já era aglomerada e ficou como estava.
+
+**Medido, não olhado.** `atlas_tile_diff` contra o atlas anterior: 39 tiles
+mudados, exatamente o conjunto pretendido — grama, pedra, troncos, plantas e
+as máscaras de crack da Iteração 37 intocados. `ppm_diff` nas cenas da
+época renderizadas A/B na mesma pose: `mining` muda **só a linha da hotbar**
+(260 px, mundo de pedra byte-idêntico), `beach` 6,8% (areia + água),
+`forest` 4,2% (furos de folha), `grass` 0,9% (lago distante). Guardas
+Python e suíte completa em verde.
+
+**Pendência declarada.** Item 7 do plano (auditoria de gradiente nos
+blocos-objeto) segue em aberto; esta leva melhorou os que compartilham
+plank/cobble, mas as faces próprias (crafting, forno, TNT, abóbora, tocha)
+ainda precisam da passada dedicada.
+
+## Iteration 41 — LOD2 first functional prototype (2026-09-27)
+
+First functional distant LOD2: `PROTOTYPE` (gated, **NOT ADOPTED**).
+Shapes/audio/gameplay/UI ignored; LOD1 mechanisms untouched (OFF-default
+flag; `test_renderer` 0 changed, transition and post-fog status identical
+to the frozen baseline; 1 px debt not reopened).
+
+**New code (separate module):** `src/game/lod2.[ch]` — 1 byte/cell dominant
+material (representation B, water as material), derivation A (`LOD2 <- LOD1`
+pure, 9,072 cells consistent, 1,073 seed-sensitive), 7x7 cache of 64-block
+chunks (401,408 cell bytes, 448-block horizon). `Game` owns `lod2`
+(streamed/re-keyed with LOD1, never saved); `cast_lod2_impl` + gap-fallback
+handoff in the renderer (LOD1 gaps only, near hits ignored, fog-cap
+mirrored); `Lod2Stats` separate from frozen `LodStats`. Build lines gained
+`lod2.c` in `build.ps1`/`scripts/build.sh` (coordinated with the second
+agent) and every game-linking test script.
+
+**Gates measured.** `test_lod2`: 3 window paths one hash, 401,408 cells ==
+oracle, evict/reload equal, occupancy both directions. `lod2_image`: 0
+classification violations in 12 steady + 12 starved scenes (terrain/misses
+pinned exactly; only gap haze becomes terrain — e.g. `low` sky→hillside at
+169 blocks past a 136-block LOD1 gap); starved 24,317 hits, 0 gaps.
+`test_lod2_save`: rebuild hash `6b9a511f` equal. Memory 404,576 B (+0.8%
+over estimate). Presets: SHORT/NORMAL 0 participation, FAR only.
+Resolutions: overhead halves at 160².
+
+**Census (why not adopted).** Fallback removes 0 LOD1 cells by design and
+adds ~0.9–1.3M LOD2 cells (+8.5–13.5 ms host): it re-walks the near field
+from the camera. Adoption needs the early-handoff variant. Full
+`tests/run.ps1` deferred to a quiet window (registered: `test_lod2`,
+`test_lod2_save`, `lod2_image`, `lod2_benchmark`); ARM exit 0, device
+measurement unavailable. Details: `docs/LOD2_IMPLEMENTATION_REPORT.md`.
 
 LOD1 closed as `FROZEN BASELINE` (`docs/LOD1_FINAL_BASELINE.md`); LOD2 opened
 as `PROTOTYPE / NOT PROVEN / NOT ADOPTED` (`docs/LOD2_FOUNDATION_REPORT.md`).

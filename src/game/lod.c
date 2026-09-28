@@ -199,13 +199,47 @@ void lod_request_window(Lod *lod, int center_block_x, int center_block_z) {
     lod->window_x = wx;
     lod->window_z = wz;
     lod->window_valid = 1;
-    /* Slots are assigned up front, so a shift simply marks them stale. */
+    /* Sliding window: probes index slots positionally (chunk minus
+       origin), so kept chunks move to their new positional slot and only
+       uncovered coordinates go stale. A shift re-generates the entering
+       edge instead of all 49 chunks. The edit overlay is keyed by global
+       cell coordinates and re-applies on generation either way. */
     for (int dz = 0; dz < LOD1_CACHE_SIDE; ++dz) {
         for (int dx = 0; dx < LOD1_CACHE_SIDE; ++dx) {
-            LodChunk *chunk = &lod->chunks[dz * LOD1_CACHE_SIDE + dx];
-            chunk->chunk_x = wx + dx;
-            chunk->chunk_z = wz + dz;
-            chunk->state = 0;
+            const int target = dz * LOD1_CACHE_SIDE + dx;
+            const int want_x = wx + dx, want_z = wz + dz;
+            int found = -1;
+            for (int s = 0; s < LOD1_CACHE_CHUNKS; ++s) {
+                if (lod->chunks[s].state == 1 &&
+                    lod->chunks[s].chunk_x == want_x &&
+                    lod->chunks[s].chunk_z == want_z) {
+                    found = s;
+                    break;
+                }
+            }
+            if (found >= 0) {
+                if (found != target) {
+                    LodChunk tmp = lod->chunks[target];
+                    lod->chunks[target] = lod->chunks[found];
+                    lod->chunks[found] = tmp;
+                }
+            } else {
+                lod->chunks[target].chunk_x = want_x;
+                lod->chunks[target].chunk_z = want_z;
+                lod->chunks[target].state = 0;
+            }
+        }
+    }
+    for (int dz = 0; dz < LOD1_CACHE_SIDE; ++dz) {
+        for (int dx = 0; dx < LOD1_CACHE_SIDE; ++dx) {
+            const int slot = dz * LOD1_CACHE_SIDE + dx;
+            LodChunk *chunk = &lod->chunks[slot];
+            if (chunk->state == 1 &&
+                (chunk->chunk_x != wx + dx || chunk->chunk_z != wz + dz)) {
+                chunk->chunk_x = wx + dx;
+                chunk->chunk_z = wz + dz;
+                chunk->state = 0;
+            }
         }
     }
 }

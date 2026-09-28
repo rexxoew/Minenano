@@ -78,7 +78,8 @@ sources=(
   "$root/src/game/world.c"
   "$root/src/game/region_store.c"
   "$root/src/game/worldgen.c"
-  "$root/src/game/lod.c"
+  "$root/src/game/lod.c" \
+  "$root/src/game/lod2.c"
   "$root/src/game/calib.c"
   "$root/src/renderer/sky.c"
   "$root/src/renderer/voxel_renderer.c"

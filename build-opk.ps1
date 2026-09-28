@@ -16,15 +16,22 @@ $desktopText = [System.IO.File]::ReadAllText($desktopPath).TrimEnd("`r", "`n") +
 & python (Join-Path $root 'scripts\write_icon.py')
 if ($LASTEXITCODE -ne 0) { throw 'Icon generation failed.' }
 $mksquashfs = Get-Command mksquashfs -ErrorAction SilentlyContinue
-if (-not $mksquashfs -and (Test-Path 'C:\msys64\usr\bin\mksquashfs.exe')) {
-    $mksquashfsPath = 'C:\msys64\usr\bin\mksquashfs.exe'
+# The repository vendors the packer, so look there before MSYS2: without this
+# the script could not find the toolchain it ships with.
+$vendored = Join-Path $root 'toolchain\squashfs-package\tools\squashfs-tools'
+if (Test-Path (Join-Path $vendored 'mksquashfs.exe')) {
+    $mksquashfsPath = Join-Path $vendored 'mksquashfs.exe'
 } elseif ($mksquashfs) { $mksquashfsPath = $mksquashfs.Source }
-else { throw 'mksquashfs not found. On MSYS2 run: pacman -S --needed squashfs-tools' }
+elseif (Test-Path 'C:\msys64\usr\bin\mksquashfs.exe') {
+    $mksquashfsPath = 'C:\msys64\usr\bin\mksquashfs.exe'
+} else { throw 'mksquashfs not found. On MSYS2 run: pacman -S --needed squashfs-tools' }
 $unsquashfs = Get-Command unsquashfs -ErrorAction SilentlyContinue
-if (-not $unsquashfs -and (Test-Path 'C:\msys64\usr\bin\unsquashfs.exe')) {
-    $unsquashfsPath = 'C:\msys64\usr\bin\unsquashfs.exe'
+if (Test-Path (Join-Path $vendored 'unsquashfs.exe')) {
+    $unsquashfsPath = Join-Path $vendored 'unsquashfs.exe'
 } elseif ($unsquashfs) { $unsquashfsPath = $unsquashfs.Source }
-else { throw 'unsquashfs not found; install the MSYS2 squashfs-tools package.' }
+elseif (Test-Path 'C:\msys64\usr\bin\unsquashfs.exe') {
+    $unsquashfsPath = 'C:\msys64\usr\bin\unsquashfs.exe'
+} else { throw 'unsquashfs not found; install the MSYS2 squashfs-tools package.' }
 $opk = Join-Path $dist 'minenano.opk'
 $tmpOpk = Join-Path $dist 'minenano.opk.tmp'
 if (Test-Path $tmpOpk) { Remove-Item -LiteralPath $tmpOpk -Force }

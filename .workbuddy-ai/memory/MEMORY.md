@@ -9,8 +9,14 @@ Not Minecraft; assets and code are original. Target toolchain: Zig 0.13
 
 ## Conventions the user cares about
 
-- **Never stage or commit.** The Git index has no write permission; the user
-  keeps pre-existing edits. Do not run `git add`/`git commit`.
+- **Committing: only when the user asks, and never `--no-verify`.** The old note
+  here said the Git index had no write permission and to never `git add`/`git
+  commit` — **that was wrong**: `git add` works (verified 2026-09-27). The user
+  asked for a checkpoint commit that day, so the standing rule is now "commit
+  when asked". The repo-local identity is **`Minenano <dev@minenano.local>`**
+  (the last commits before this used it; it was unset and had to be configured).
+  **Check first whether another front is mid-work** — this tree is shared, so a
+  blanket `git add -A` sweeps up in-flight files that are not yours.
 - **Do not overwrite `docs/images/` screenshots.** New captures go to `build/`.
 - **Do not claim RG Nano performance without a physical test.** Host numbers
   are regression signals only.

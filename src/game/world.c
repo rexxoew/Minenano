@@ -218,21 +218,74 @@ void world_request_window(World *world, int center_chunk_x,
     world->window_x = ox;
     world->window_z = oz;
     world->window_valid = 1;
-    world->active_column = -1;   /* Cancel in-flight work on window shift. */
-    for (int i = 0; i < WORLD_CACHE_COLUMNS; ++i) {
-        world->columns[i].state = WORLD_CHUNK_EMPTY;
-        world->columns[i].dirty = 0;
-        world->columns[i].sections_ready = 0;
-        world->columns[i].stream_stage = 0;
-        world->columns[i].chunk_x = -1;
-        world->columns[i].chunk_z = -1;
-        world->columns[i].light_dirty = 0;
-        memset(world->columns[i].section_empty, 0,
-               sizeof(world->columns[i].section_empty));
-        memset(world->columns[i].section_min, 0,
-               sizeof(world->columns[i].section_min));
-        memset(world->columns[i].section_max, 15,
-               sizeof(world->columns[i].section_max));
+    /* Sliding window: slots are positional (slot_for maps chunk minus
+       origin), so kept columns move to their new positional slot and only
+       uncovered coordinates go stale. A one-column shift re-streams 5
+       columns instead of 25 (40 sections instead of 200) with identical
+       memory. In-flight work restarts (at most one section lost). */
+    world->active_column = -1;
+    for (int dz = 0; dz < WORLD_CACHE_SIDE; ++dz) {
+        for (int dx = 0; dx < WORLD_CACHE_SIDE; ++dx) {
+            const int target = dz * WORLD_CACHE_SIDE + dx;
+            const int want_x = ox + dx, want_z = oz + dz;
+            int found = -1;
+            for (int s = 0; s < WORLD_CACHE_COLUMNS; ++s) {
+                if (world->columns[s].state != WORLD_CHUNK_EMPTY &&
+                    world->columns[s].chunk_x == want_x &&
+                    world->columns[s].chunk_z == want_z) {
+                    found = s;
+                    break;
+                }
+            }
+            if (found >= 0) {
+                if (found != target) {
+                    WorldChunkColumn tmp = world->columns[target];
+                    world->columns[target] = world->columns[found];
+                    world->columns[found] = tmp;
+                }
+            } else {
+                WorldChunkColumn *column = &world->columns[target];
+                column->state = WORLD_CHUNK_EMPTY;
+                column->dirty = 0;
+                column->sections_ready = 0;
+                column->stream_stage = 0;
+                column->chunk_x = -1;
+                column->chunk_z = -1;
+                column->light_dirty = 0;
+                memset(column->section_empty, 0,
+                       sizeof(column->section_empty));
+                memset(column->section_min, 0,
+                       sizeof(column->section_min));
+                memset(column->section_max, 15,
+                       sizeof(column->section_max));
+            }
+        }
+    }
+    /* Sweep leftovers: a slot whose content does not match its positional
+       coordinates would read as unloaded yet never be refilled (READY
+       looks done to the picker). Reset every such slot to EMPTY. */
+    for (int dz = 0; dz < WORLD_CACHE_SIDE; ++dz) {
+        for (int dx = 0; dx < WORLD_CACHE_SIDE; ++dx) {
+            const int slot = dz * WORLD_CACHE_SIDE + dx;
+            WorldChunkColumn *column = &world->columns[slot];
+            if (column->state != WORLD_CHUNK_EMPTY &&
+                (column->chunk_x != ox + dx ||
+                 column->chunk_z != oz + dz)) {
+                column->state = WORLD_CHUNK_EMPTY;
+                column->dirty = 0;
+                column->sections_ready = 0;
+                column->stream_stage = 0;
+                column->chunk_x = -1;
+                column->chunk_z = -1;
+                column->light_dirty = 0;
+                memset(column->section_empty, 0,
+                       sizeof(column->section_empty));
+                memset(column->section_min, 0,
+                       sizeof(column->section_min));
+                memset(column->section_max, 15,
+                       sizeof(column->section_max));
+            }
+        }
     }
 }
 

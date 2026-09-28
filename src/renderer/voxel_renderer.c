@@ -113,6 +113,49 @@ void voxel_renderer_get_lod2_stats(Lod2Stats *out) {
     out->unknowns = lod2_stat_unknowns;
 }
 
+/* LOD2 early handoff (FASE 2 prototype, ADOPTED as the LOD2 path). ON =
+   continuation from the LOD1 giveup (0 px vs restart over 12 scenes,
+   777k-ray equivalence, 3-28x fewer LOD2 cells). OFF keeps the restart
+   for A/B reruns. lod2_enabled still gates everything (shipping default
+   OFF), so this changes no shipping frame. */
+static int lod2_early_handoff_enabled = 1;
+
+void voxel_renderer_set_lod2_early_handoff(int enabled) {
+    lod2_early_handoff_enabled = enabled != 0;
+}
+
+int voxel_renderer_lod2_early_handoff_enabled(void) {
+    return lod2_early_handoff_enabled;
+}
+
+/* LOD2 replacement (FASE 3 prototype, default OFF). See the header. */
+static int lod2_replacement_enabled = 0;
+static float lod2_replacement_start = 48.0f;
+
+void voxel_renderer_set_lod2_replacement(int enabled) {
+    lod2_replacement_enabled = enabled != 0;
+}
+
+int voxel_renderer_lod2_replacement_enabled(void) {
+    return lod2_replacement_enabled;
+}
+
+void voxel_renderer_set_lod2_replacement_start(float blocks) {
+    if (blocks > 0.0f) lod2_replacement_start = blocks;
+}
+
+float voxel_renderer_lod2_replacement_start(void) {
+    return lod2_replacement_start;
+}
+
+/* Forward: the LOD1 walk below can hand a live ray to the LOD2
+   continuation (defined after cast_lod1_impl). */
+static int cast_lod2_early(const Game *game, float rx, float ry, float rz,
+                           int pass_water, float giveup_blocks,
+                           uint8_t *block, int *face_axis, int *face_step,
+                           float *distance, int *hit_bx, int *hit_by,
+                           int *hit_bz);
+
 /* NOTE: a distant fog cap was implemented and measured here — stop a level or
    descending LOD1 ray once the pixel has already reached MAX_FOG. It removed
    22% more of the distant walk than the occupancy skip, but changed 5.3% of
@@ -2061,6 +2104,23 @@ static int cast_lod1_impl(const Game *game, float rx, float ry, float rz,
                                     hit_bz);
             }
         }
+        /* LOD2 replacement (FASE 3, default OFF): hand a level/descending
+           ray to the LOD2 continuation once past the configured start
+           distance, instead of walking the rest of LOD1. Checked after the
+           fog cap (past the fog both paint haze; replacing there would add
+           walk for nothing) and before the probe (a replaced step never
+           probes LOD1). Climbing rays exempt. The LOD1 algorithm is
+           otherwise untouched; with the flag off this branch costs one
+           integer check. */
+        if (lod2_replacement_enabled && ry <= 0.0f && lod2_enabled &&
+            game->lod2) {
+            const float d_repl = travelled * lod1_cell_f;
+            if (d_repl >= lod2_replacement_start) {
+                return cast_lod2_early(game, rx, ry, rz, pass_water,
+                                       d_repl, block, face_axis, face_step,
+                                       distance, hit_bx, hit_by, hit_bz);
+            }
+        }
         LOD_STAT(1, 1);
         /* Past this distance the shading has already clamped to MAX_FOG. The
            step is still counted: with the cap OFF these counters are the pool
@@ -2408,16 +2468,264 @@ static int cast_lod2_impl(const Game *game, float rx, float ry, float rz,
             }
         }
         if (!jumped) {
+            /* Fresh per-cell evaluation (no tx += ddx accumulation): tx is
+               a pure function of (cell, origin, direction), so the restart
+               and the early continuation agree bit-for-bit on every shared
+               cell and break ties identically. Costs a few multiplies per
+               step against the probe-dominated cell cost; buys exact
+               restart/continuation equivalence by construction. */
             if (tx < ty && tx < tz) {
-                travelled = tx; cx += sx; tx += ddx;
+                travelled = tx; cx += sx;
                 entered_axis = 0; entered_step = sx;
             } else if (ty < tz) {
-                travelled = ty; cy += sy; ty += ddy;
+                travelled = ty; cy += sy;
                 entered_axis = 1; entered_step = sy;
             } else {
-                travelled = tz; cz += sz; tz += ddz;
+                travelled = tz; cz += sz;
                 entered_axis = 2; entered_step = sz;
             }
+            tx = rx < 0.0f ? (ox - (float)cx) * ddx
+                           : ((float)cx + 1.0f - ox) * ddx;
+            ty = ry < 0.0f ? (oy - (float)cy) * ddy
+                           : ((float)cy + 1.0f - oy) * ddy;
+            tz = rz < 0.0f ? (oz - (float)cz) * ddz
+                           : ((float)cz + 1.0f - oz) * ddz;
+        }
+        if (cx < 0 || cx >= max_cell_x || cy < 0 || cy >= max_cell_y ||
+            cz < 0 || cz >= max_cell_z) {
+            *face_axis = entered_axis;
+            *face_step = entered_step;
+            *distance = travelled * lod2_cell_f;
+            *hit_bx = cx * LOD2_CELL;
+            *hit_by = cy * LOD2_CELL;
+            *hit_bz = cz * LOD2_CELL;
+            *block = BLOCK_AIR;
+            return 0;
+        }
+    }
+    return handoff_haze(travelled * lod2_cell_f, entered_axis,
+                        entered_step, cx * LOD2_CELL, cy * LOD2_CELL,
+                        cz * LOD2_CELL, block, face_axis, face_step, distance,
+                        hit_bx, hit_by, hit_bz);
+}
+
+/* LOD2 early-handoff continuation (FASE 2 prototype): starts the coarse DDA
+   in the LOD2 cell containing the LOD1 giveup point instead of re-walking
+   from the camera. The live ray state carried over is exactly what survives
+   the giveup return: camera origin, direction, giveup distance (blocks
+   convention), pass_water. travelled rewinds to the cell's entry plane
+   (giveup minus the most-recently-crossed back distance), so the first
+   probe runs the restart's own hit test; tx/ty/tz use fresh per-cell
+   evaluation exactly like the restart (same expressions, same cells), so
+   both walks agree bit-for-bit past the entry up to last-ulp rounding in
+   the entry distance itself (measured by the equivalence gate). Entry face
+   is the argmax back plane (mirror tie-break). Budget: LOD2_MAX_STEPS
+   minus the camera-to-giveup Manhattan distance in LOD2 cells (exact DDA
+   step count between the cells), clamped at zero — conservative vs the
+   restart's jump-shortened iteration count (documented, gated). */
+static int cast_lod2_early(const Game *game, float rx, float ry, float rz,
+                           int pass_water, float giveup_blocks,
+                           uint8_t *block, int *face_axis, int *face_step,
+                           float *distance, int *hit_bx, int *hit_by,
+                           int *hit_bz) {
+    const struct Lod2 *lod2 = game->lod2;
+    if (!lod2) return 0;
+    ++lod2_stat_rays;
+    const float inv_fog = ray_inv_fog;
+    const float fog_cap_blocks = MAX_FOG * ray_fog_distance;
+    const float lod2_cell_f = (float)LOD2_CELL;
+    const float ox = game->x * 0.25f, oy = game->y * 0.25f,
+                oz = game->z * 0.25f;
+    /* Giveup point in blocks, then its LOD2 cell. P is strictly the LOD1
+       giveup position: origin + dir * giveup, in the codebase's distance
+       convention (same units travelled * cell_f reports). */
+    const float px = game->x + rx * giveup_blocks;
+    const float py = game->y + ry * giveup_blocks;
+    const float pz = game->z + rz * giveup_blocks;
+    int cx = minenano_floorf(px * 0.25f);
+    int cy = minenano_floorf(py * 0.25f);
+    int cz = minenano_floorf(pz * 0.25f);
+    const int ccx = minenano_floorf(game->x * 0.25f);
+    const int ccy = minenano_floorf(game->y * 0.25f);
+    const int ccz = minenano_floorf(game->z * 0.25f);
+    int manhattan = abs(cx - ccx) + abs(cy - ccy) + abs(cz - ccz);
+    int remaining = LOD2_MAX_STEPS - manhattan;
+    if (remaining < 0) remaining = 0;
+    const int sx = rx < 0.0f ? -1 : 1;
+    const int sy = ry < 0.0f ? -1 : 1;
+    const int sz = rz < 0.0f ? -1 : 1;
+    const float ddx = rx == 0.0f ? 1.0e30f : fabsf(1.0f / rx);
+    const float ddy = ry == 0.0f ? 1.0e30f : fabsf(1.0f / ry);
+    const float ddz = rz == 0.0f ? 1.0e30f : fabsf(1.0f / rz);
+    float tx =
+        rx < 0.0f ? (ox - (float)cx) * ddx : ((float)cx + 1.0f - ox) * ddx;
+    float ty =
+        ry < 0.0f ? (oy - (float)cy) * ddy : ((float)cy + 1.0f - oy) * ddy;
+    float tz =
+        rz < 0.0f ? (oz - (float)cz) * ddz : ((float)cz + 1.0f - oz) * ddz;
+    /* Most-recently-crossed plane behind P, in travelled units: the entry
+       face of the continuation cell. Back-distances are positive by
+       construction (division by |dir|, +inf for a dead axis so it can
+       never win); the argMIN mirrors the forward DDA tie-break.
+       travelled rewinds to the entry point, so the first probe runs the
+       restart's own hit test (d + 0.001 >= giveup) with the entry
+       distance — no special starting-cell rule needed. */
+    const float gbx = (float)(cx * LOD2_CELL), gby = (float)(cy * LOD2_CELL),
+                gbz = (float)(cz * LOD2_CELL);
+    const float adx = rx < 0.0f ? -rx : rx;
+    const float ady = ry < 0.0f ? -ry : ry;
+    const float adz = rz < 0.0f ? -rz : rz;
+    float tbx = rx > 0.0f ? (px - gbx) / rx
+                          : (rx < 0.0f ? (gbx + lod2_cell_f - px) / adx
+                                       : 1.0e30f);
+    float tby = ry > 0.0f ? (py - gby) / ry
+                          : (ry < 0.0f ? (gby + lod2_cell_f - py) / ady
+                                       : 1.0e30f);
+    float tbz = rz > 0.0f ? (pz - gbz) / rz
+                          : (rz < 0.0f ? (gbz + lod2_cell_f - pz) / adz
+                                       : 1.0e30f);
+    int entered_axis;
+    int entered_step;
+    if (tbx < tby && tbx < tbz) {
+        entered_axis = 0;
+        entered_step = sx;
+    } else if (tby < tbz) {
+        entered_axis = 1;
+        entered_step = sy;
+    } else {
+        entered_axis = 2;
+        entered_step = sz;
+    }
+    const float tback =
+        entered_axis == 0 ? tbx : (entered_axis == 1 ? tby : tbz);
+    /* Rewind to the entry plane: the first probe then runs the restart's
+       own hit test (entered within 0.001 blocks of the giveup point hits,
+       deeper entries were walked through). tback >= 0 by construction. */
+    float travelled = giveup_blocks * 0.25f - tback;
+    const int max_cell_x = WORLD_WIDTH / LOD2_CELL;
+    const int max_cell_y = WORLD_HEIGHT / LOD2_CELL;
+    const int max_cell_z = WORLD_DEPTH / LOD2_CELL;
+    if (remaining == 0) {
+        return handoff_haze(travelled * lod2_cell_f, entered_axis,
+                            entered_step, cx * LOD2_CELL, cy * LOD2_CELL,
+                            cz * LOD2_CELL, block, face_axis, face_step,
+                            distance, hit_bx, hit_by, hit_bz);
+    }
+    for (int step = 0; step < remaining; ++step) {
+        if (ry <= 0.0f) {
+            const float d_blocks = travelled * lod2_cell_f;
+            if (d_blocks * inv_fog >= MAX_FOG) {
+                return handoff_haze(d_blocks, entered_axis, entered_step,
+                                    cx * LOD2_CELL, cy * LOD2_CELL,
+                                    cz * LOD2_CELL, block, face_axis,
+                                    face_step, distance, hit_bx, hit_by,
+                                    hit_bz);
+            }
+        }
+        ++lod2_stat_cells;
+        (void)fog_cap_blocks;
+        int section_empty = 0;
+        const uint8_t cell = lod2_probe(lod2, cx, cy, cz, &section_empty);
+        if (cell == LOD2_UNKNOWN) {
+            ++lod2_stat_unknowns;
+            *block = BLOCK_UNLOADED;
+            *face_axis = entered_axis;
+            *face_step = entered_step;
+            *distance = travelled * lod2_cell_f;
+            *hit_bx = cx * LOD2_CELL;
+            *hit_by = cy * LOD2_CELL;
+            *hit_bz = cz * LOD2_CELL;
+            return 1;
+        }
+        if (cell != BLOCK_AIR && !(pass_water && block_is_water(cell))) {
+            /* Same test as the restart (which the rewind makes exact):
+               entered within 0.001 blocks of the giveup point hits,
+               deeper entries were already walked through. */
+            const float d_blocks = travelled * lod2_cell_f;
+            if (d_blocks + 0.001f >= giveup_blocks) {
+                ++lod2_stat_hits;
+                *block = cell;
+                *face_axis = entered_axis;
+                *face_step = entered_step;
+                *distance = d_blocks;
+                *hit_bx = cx * LOD2_CELL;
+                *hit_by = cy * LOD2_CELL;
+                *hit_bz = cz * LOD2_CELL;
+                return 1;
+            }
+        }
+        int jumped = 0;
+        if (section_empty) {
+            const int sec_x = cx & ~(LOD2_SECTION_CELLS - 1);
+            const int sec_y = cy & ~(LOD2_SECTION_CELLS - 1);
+            const int sec_z = cz & ~(LOD2_SECTION_CELLS - 1);
+            float bx = 1.0e30f, by = 1.0e30f, bz = 1.0e30f;
+            if (rx > 0.0f)
+                bx = ((float)(sec_x + LOD2_SECTION_CELLS) - ox) / rx;
+            else if (rx < 0.0f)
+                bx = ((float)sec_x - ox) / rx;
+            if (ry > 0.0f)
+                by = ((float)(sec_y + LOD2_SECTION_CELLS) - oy) / ry;
+            else if (ry < 0.0f)
+                by = ((float)sec_y - oy) / ry;
+            if (rz > 0.0f)
+                bz = ((float)(sec_z + LOD2_SECTION_CELLS) - oz) / rz;
+            else if (rz < 0.0f)
+                bz = ((float)sec_z - oz) / rz;
+            int axis;
+            if (bx < by && bx < bz) axis = 0;
+            else if (by < bz) axis = 1;
+            else axis = 2;
+            const float exit_t = axis == 0 ? bx : (axis == 1 ? by : bz);
+            if (exit_t > travelled) {
+                travelled = exit_t;
+                if (axis == 0) {
+                    cx = rx > 0.0f ? sec_x + LOD2_SECTION_CELLS : sec_x - 1;
+                    cy = minenano_floorf(oy + ry * travelled);
+                    cz = minenano_floorf(oz + rz * travelled);
+                } else if (axis == 1) {
+                    cy = ry > 0.0f ? sec_y + LOD2_SECTION_CELLS : sec_y - 1;
+                    cx = minenano_floorf(ox + rx * travelled);
+                    cz = minenano_floorf(oz + rz * travelled);
+                } else {
+                    cz = rz > 0.0f ? sec_z + LOD2_SECTION_CELLS : sec_z - 1;
+                    cx = minenano_floorf(ox + rx * travelled);
+                    cy = minenano_floorf(oy + ry * travelled);
+                }
+                entered_axis = axis;
+                entered_step = axis == 0 ? sx : (axis == 1 ? sy : sz);
+                tx = rx < 0.0f ? (ox - (float)cx) * ddx
+                               : ((float)cx + 1.0f - ox) * ddx;
+                ty = ry < 0.0f ? (oy - (float)cy) * ddy
+                               : ((float)cy + 1.0f - oy) * ddy;
+                tz = rz < 0.0f ? (oz - (float)cz) * ddz
+                               : ((float)cz + 1.0f - oz) * ddz;
+                jumped = 1;
+            }
+        }
+        if (!jumped) {
+            /* Fresh per-cell evaluation (no tx += ddx accumulation): tx is
+               a pure function of (cell, origin, direction), so the restart
+               and the early continuation agree bit-for-bit on every shared
+               cell and break ties identically. Costs a few multiplies per
+               step against the probe-dominated cell cost; buys exact
+               restart/continuation equivalence by construction. */
+            if (tx < ty && tx < tz) {
+                travelled = tx; cx += sx;
+                entered_axis = 0; entered_step = sx;
+            } else if (ty < tz) {
+                travelled = ty; cy += sy;
+                entered_axis = 1; entered_step = sy;
+            } else {
+                travelled = tz; cz += sz;
+                entered_axis = 2; entered_step = sz;
+            }
+            tx = rx < 0.0f ? (ox - (float)cx) * ddx
+                           : ((float)cx + 1.0f - ox) * ddx;
+            ty = ry < 0.0f ? (oy - (float)cy) * ddy
+                           : ((float)cy + 1.0f - oy) * ddy;
+            tz = rz < 0.0f ? (oz - (float)cz) * ddz
+                           : ((float)cz + 1.0f - oz) * ddz;
         }
         if (cx < 0 || cx >= max_cell_x || cy < 0 || cy >= max_cell_y ||
             cz < 0 || cz >= max_cell_z) {
@@ -2474,9 +2782,15 @@ static int handoff_distant(const Game *game, float rx, float ry, float rz,
             uint8_t b2 = BLOCK_AIR;
             int fa2 = 0, fs2 = 0, hx2 = 0, hy2 = 0, hz2 = 0;
             float d2 = 0.0f;
-            const int r2 = cast_lod2_impl(game, rx, ry, rz, pass_water,
-                                         gap_dist, &b2, &fa2, &fs2, &d2,
-                                         &hx2, &hy2, &hz2);
+            int r2;
+            if (lod2_early_handoff_enabled)
+                r2 = cast_lod2_early(game, rx, ry, rz, pass_water,
+                                    gap_dist, &b2, &fa2, &fs2, &d2, &hx2,
+                                    &hy2, &hz2);
+            else
+                r2 = cast_lod2_impl(game, rx, ry, rz, pass_water,
+                                    gap_dist, &b2, &fa2, &fs2, &d2, &hx2,
+                                    &hy2, &hz2);
             if (r2 && b2 != BLOCK_UNLOADED && b2 != BLOCK_AIR) {
                 *block = b2;
                 *face_axis = fa2;
@@ -3653,12 +3967,28 @@ static int cast_resume(const Game *game, float rx, float ry, float rz,
 
 /* Shade one solid hit: face light, cheap AO, fog, texture with mining cracks
    and the target outline. `distance` is measured from the camera origin. */
+/* Biome-border tint blending. DEFAULT ON (adopted provisionally in the
+   exploration pass: interiors byte-identical with it on/off, borders blend
+   over a plus-shaped ±2 sample). The setter exists for the A/B that proves
+   the fast path and measures the border cost. The game never calls this. */
+static int biome_blend_enabled = 1;
+
+void voxel_renderer_set_biome_blend(int enabled) {
+    biome_blend_enabled = enabled != 0;
+}
+
 /* Biome tint for grass and leaves only. Reads the column's cached biome mask
    with an O(1) lookup; no noise runs in the per-pixel loop. `resident` says
    the hit is inside the detailed window: when it is not (the LOD1 horizon)
    there is no mask to read and the answer is the plains tint, which is what
    the accessor would have fallen back to — so the lookup is skipped rather
-   than repeated. */
+   than repeated.
+   Border blending: hard one-column biome borders paint a visible tint line
+   across meadows. A plus-shaped sample (±2 blocks) averages the tint where
+   neighbours disagree; interiors take a fast path with exactly the old
+   single lookup, so flatland pays nothing. Unloaded/outside neighbours
+   read as the centre column (never the plains default), so window borders
+   do not smear inward. Pure function of resident world state. */
 static uint32_t biome_tint(const Game *game, uint8_t id, int bx, int bz,
                            int resident) {
     const int is_leaf = id == BLOCK_LEAVES || id == BLOCK_BIRCH_LEAVES ||
@@ -3669,7 +3999,50 @@ static uint32_t biome_tint(const Game *game, uint8_t id, int bx, int bz,
     if (resident && game->world &&
         world_get_biome(game->world, bx, bz, &biome) != WORLD_ACCESS_OK)
         biome = (uint8_t)BIOME_PLAINS;
-    return is_leaf ? worldgen_leaf_tint(biome) : worldgen_grass_tint(biome);
+    if (!resident || !game->world) {
+        return is_leaf ? worldgen_leaf_tint(biome)
+                       : worldgen_grass_tint(biome);
+    }
+    if (!biome_blend_enabled) {
+        return is_leaf ? worldgen_leaf_tint(biome)
+                       : worldgen_grass_tint(biome);
+    }
+    uint8_t n[4];
+    static const int DX[4] = {2, -2, 0, 0};
+    static const int DZ[4] = {0, 0, 2, -2};
+    int blended = 0;
+    for (int i = 0; i < 4; ++i) {
+        n[i] = biome;
+        if (world_get_biome(game->world, bx + DX[i], bz + DZ[i], &n[i]) !=
+            WORLD_ACCESS_OK)
+            n[i] = biome;
+        if (n[i] != biome) blended = 1;
+    }
+    if (!blended) {
+        return is_leaf ? worldgen_leaf_tint(biome)
+                       : worldgen_grass_tint(biome);
+    }
+    /* Average the packed tints (centre counts twice: the pixel's own column
+       wins ties and single-column enclaves keep their colour). */
+    unsigned r = 0, g = 0, b = 0;
+    for (int i = 0; i < 4; ++i) {
+        const uint32_t t = is_leaf ? worldgen_leaf_tint(n[i])
+                                   : worldgen_grass_tint(n[i]);
+        r += (t >> 16) & 0xffu;
+        g += (t >> 8) & 0xffu;
+        b += t & 0xffu;
+    }
+    {
+        const uint32_t t = is_leaf ? worldgen_leaf_tint(biome)
+                                   : worldgen_grass_tint(biome);
+        r += 2 * ((t >> 16) & 0xffu);
+        g += 2 * ((t >> 8) & 0xffu);
+        b += 2 * (t & 0xffu);
+    }
+    r /= 6;
+    g /= 6;
+    b /= 6;
+    return (r << 16) | (g << 8) | b;
 }
 
 /* Functional lighting, per face: the level of the cell the ray came through.

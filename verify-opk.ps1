@@ -3,10 +3,15 @@ $root = Split-Path -Parent $MyInvocation.MyCommand.Path
 $opk = Join-Path $root 'dist\minenano.opk'
 if (-not (Test-Path $opk)) { throw "OPK not found: $opk" }
 $unsquashfs = Get-Command unsquashfs -ErrorAction SilentlyContinue
-if (-not $unsquashfs -and (Test-Path 'C:\msys64\usr\bin\unsquashfs.exe')) {
-    $unsquashfsPath = 'C:\msys64\usr\bin\unsquashfs.exe'
+# Same lookup order as build-opk.ps1: the repository vendors the tools, so look
+# there before MSYS2, otherwise the script cannot find what the project ships.
+$vendoredUnsquashfs = Join-Path $root 'toolchain\squashfs-package\tools\squashfs-tools\unsquashfs.exe'
+if (Test-Path $vendoredUnsquashfs) {
+    $unsquashfsPath = $vendoredUnsquashfs
 } elseif ($unsquashfs) { $unsquashfsPath = $unsquashfs.Source }
-else { throw 'unsquashfs not found; install the MSYS2 squashfs-tools package.' }
+elseif (Test-Path 'C:\msys64\usr\bin\unsquashfs.exe') {
+    $unsquashfsPath = 'C:\msys64\usr\bin\unsquashfs.exe'
+} else { throw 'unsquashfs not found; install the MSYS2 squashfs-tools package.' }
 $verifyDir = Join-Path $root 'build\verify-opk'
 if (Test-Path $verifyDir) { Remove-Item -LiteralPath $verifyDir -Recurse -Force }
 New-Item -ItemType Directory -Force -Path $verifyDir | Out-Null

@@ -2145,8 +2145,12 @@ int game_ray_target(const Game *game, int *hit_x, int *hit_y, int *hit_z,
             int stops = 1;
             /* A block that does not fill its cell only stops the ray when the
                ray actually meets its geometry, so a slab is not targetable
-               through the half of the cell it leaves empty. */
-            if (!shape_is_full(id)) {
+               through the half of the cell it leaves empty. Blocks with no
+               collision volume at all (plants, fluids excluded above) keep
+               the pre-shapes behavior: the cell itself is the target, since
+               there is no geometry to test against. */
+            if (!shape_is_full(id) &&
+                shape_kind(id) != SHAPE_KIND_NONE) {
                 uint8_t meta = 0;
                 if (world_get_meta(game->world, x, y, z, &meta) !=
                     WORLD_ACCESS_OK)
