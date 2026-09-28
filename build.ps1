@@ -15,7 +15,6 @@ $sources = @(
     (Join-Path $root 'src\game\lod.c'),
     (Join-Path $root 'src\game\lod2.c'),
     (Join-Path $root 'src\game\calib.c'),
-    (Join-Path $root 'src\game\mobs.c'),
     (Join-Path $root 'src\game\shapes.c'),
     (Join-Path $root 'src\platform\rg_nano\input_map.c'),
     (Join-Path $root 'src\platform\rg_nano\input_events.c'),

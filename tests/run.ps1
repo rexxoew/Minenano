@@ -18,19 +18,6 @@ $shapesExe = Join-Path $testDir 'test_shapes.exe'
 if ($LASTEXITCODE -ne 0) { throw 'Block-shape test build failed.' }
 & $shapesExe
 if ($LASTEXITCODE -ne 0) { throw "Block-shape checks failed (exit $LASTEXITCODE)." }
-# Mob simulation: deterministic spawns (one seed and one update sequence give
-# byte-identical pools), the pool bound, spawn placement in a free supported
-# cell, hostile contact damage, one-shot death with its drop, passive safety,
-# the light rules that gate each family, and NULL/dt-zero safety. Callback
-# driven with no world attached, so it links nothing but mobs.c.
-$mobsExe = Join-Path $testDir 'test_mobs.exe'
-& $zig.Source cc -target x86_64-windows-gnu -O2 -Wall -Wextra `
-    -I (Join-Path $root 'src\game') `
-    (Join-Path $root 'tests\test_mobs.c') `
-    (Join-Path $root 'src\game\mobs.c') -lm -o $mobsExe
-if ($LASTEXITCODE -ne 0) { throw 'Mob-simulation test build failed.' }
-& $mobsExe
-if ($LASTEXITCODE -ne 0) { throw "Mob-simulation checks failed (exit $LASTEXITCODE)." }
 $exe = Join-Path $testDir 'test_game.exe'
 $env:HOME = $testDir
 & $zig.Source cc -target x86_64-windows-gnu -O2 -Wall -Wextra `
@@ -38,7 +25,6 @@ $env:HOME = $testDir
     (Join-Path $root 'tests\test_game.c') `
     (Join-Path $root 'src\game\shapes.c') `
     (Join-Path $root 'src\game\game.c') `
-    (Join-Path $root 'src\game\mobs.c') `
     (Join-Path $root 'src\game\save.c') `
     (Join-Path $root 'src\game\world.c') `
     (Join-Path $root 'src\game\region_store.c') `
@@ -48,6 +34,41 @@ $env:HOME = $testDir
 if ($LASTEXITCODE -ne 0) { throw 'Game-logic test build failed.' }
 & $exe
 if ($LASTEXITCODE -ne 0) { throw "Game-logic checks failed (exit $LASTEXITCODE)." }
+# Crafting by recipe: select, confirm, consume, produce. The grid is a picture
+# and must never be something the player fills in, so the test drives only the
+# recipe index and the two inventory arrays.
+$craftExe = Join-Path $testDir 'test_craft_recipe.exe'
+& $zig.Source cc -target x86_64-windows-gnu -O2 -Wall -Wextra `
+    -I (Join-Path $root 'src\game') `
+    (Join-Path $root 'tests\test_craft_recipe.c') `
+    (Join-Path $root 'src\game\shapes.c') `
+    (Join-Path $root 'src\game\game.c') `
+    (Join-Path $root 'src\game\save.c') `
+    (Join-Path $root 'src\game\world.c') `
+    (Join-Path $root 'src\game\region_store.c') `
+    (Join-Path $root 'src\game\worldgen.c') `
+    (Join-Path $root 'src\game\lod.c') `
+    (Join-Path $root 'src\game\lod2.c') -lm -o $craftExe
+if ($LASTEXITCODE -ne 0) { throw 'Craft-recipe test build failed.' }
+& $craftExe
+if ($LASTEXITCODE -ne 0) { throw "Craft-recipe checks failed (exit $LASTEXITCODE)." }
+# Recipe catalog integrity: 46 enums, 46 table entries, 46 identities, checked
+# field by field, plus the thirteen recipes docs/CRAFTING_RECIPES.md documents.
+$catalogExe = Join-Path $testDir 'test_recipe_catalog.exe'
+& $zig.Source cc -target x86_64-windows-gnu -O2 -Wall -Wextra `
+    -I (Join-Path $root 'src\game') `
+    (Join-Path $root 'tests\test_recipe_catalog.c') `
+    (Join-Path $root 'src\game\shapes.c') `
+    (Join-Path $root 'src\game\game.c') `
+    (Join-Path $root 'src\game\save.c') `
+    (Join-Path $root 'src\game\world.c') `
+    (Join-Path $root 'src\game\region_store.c') `
+    (Join-Path $root 'src\game\worldgen.c') `
+    (Join-Path $root 'src\game\lod.c') `
+    (Join-Path $root 'src\game\lod2.c') -lm -o $catalogExe
+if ($LASTEXITCODE -ne 0) { throw 'Recipe-catalog test build failed.' }
+& $catalogExe
+if ($LASTEXITCODE -ne 0) { throw "Recipe-catalog checks failed (exit $LASTEXITCODE)." }
 # Plant targeting: crosshair must stop on geometry-less plants (tall grass,
 # mushrooms) and the click must break them; slabs keep the geometry rule.
 # Regression guard for the shapes targeting change.
@@ -57,7 +78,6 @@ $plantsExe = Join-Path $testDir 'test_target_plants.exe'
     (Join-Path $root 'tests\test_target_plants.c') `
     (Join-Path $root 'src\game\shapes.c') `
     (Join-Path $root 'src\game\game.c') `
-    (Join-Path $root 'src\game\mobs.c') `
     (Join-Path $root 'src\game\save.c') `
     (Join-Path $root 'src\game\world.c') `
     (Join-Path $root 'src\game\region_store.c') `
@@ -96,7 +116,6 @@ $caveExe = Join-Path $testDir 'test_cave_light.exe'
     (Join-Path $root 'tests\test_cave_light.c') `
     (Join-Path $root 'src\game\shapes.c') `
     (Join-Path $root 'src\game\game.c') `
-    (Join-Path $root 'src\game\mobs.c') `
     (Join-Path $root 'src\game\save.c') `
     (Join-Path $root 'src\game\world.c') `
     (Join-Path $root 'src\game\region_store.c') `
@@ -128,7 +147,6 @@ $persistenceExe = Join-Path $testDir 'test_persistence.exe'
     (Join-Path $root 'tests\test_persistence.c') `
     (Join-Path $root 'src\game\shapes.c') `
     (Join-Path $root 'src\game\game.c') `
-    (Join-Path $root 'src\game\mobs.c') `
     (Join-Path $root 'src\game\save.c') `
     (Join-Path $root 'src\game\world.c') `
     (Join-Path $root 'src\game\region_store.c') `
@@ -149,7 +167,6 @@ $lod2SaveExe = Join-Path $testDir 'test_lod2_save.exe'
     (Join-Path $root 'tests\test_lod2_save.c') `
     (Join-Path $root 'src\game\shapes.c') `
     (Join-Path $root 'src\game\game.c') `
-    (Join-Path $root 'src\game\mobs.c') `
     (Join-Path $root 'src\game\save.c') `
     (Join-Path $root 'src\game\world.c') `
     (Join-Path $root 'src\game\region_store.c') `
@@ -214,7 +231,6 @@ $streamingExe = Join-Path $testDir 'test_streaming_order.exe'
     (Join-Path $root 'tests\test_streaming_order.c') `
     (Join-Path $root 'src\game\shapes.c') `
     (Join-Path $root 'src\game\game.c') `
-    (Join-Path $root 'src\game\mobs.c') `
     (Join-Path $root 'src\game\save.c') `
     (Join-Path $root 'src\game\world.c') `
     (Join-Path $root 'src\game\region_store.c') `
@@ -239,7 +255,6 @@ $temporalExe = Join-Path $testDir 'test_lod_temporal.exe'
     (Join-Path $root 'tests\test_lod_temporal.c') `
     (Join-Path $root 'src\game\shapes.c') `
     (Join-Path $root 'src\game\game.c') `
-    (Join-Path $root 'src\game\mobs.c') `
     (Join-Path $root 'src\game\save.c') `
     (Join-Path $root 'src\game\world.c') `
     (Join-Path $root 'src\game\region_store.c') `
@@ -269,7 +284,6 @@ foreach ($name in @('test_lod_complete', 'test_lod_transition', 'sky_probe')) {
         (Join-Path $root "tests\$name.c") `
         (Join-Path $root 'src\game\shapes.c') `
         (Join-Path $root 'src\game\game.c') `
-        (Join-Path $root 'src\game\mobs.c') `
         (Join-Path $root 'src\game\save.c') `
         (Join-Path $root 'src\game\world.c') `
         (Join-Path $root 'src\game\region_store.c') `
@@ -293,7 +307,6 @@ $calibExe = Join-Path $testDir 'test_calib.exe'
     (Join-Path $root 'tests\test_calib.c') `
     (Join-Path $root 'src\game\shapes.c') `
     (Join-Path $root 'src\game\game.c') `
-    (Join-Path $root 'src\game\mobs.c') `
     (Join-Path $root 'src\game\save.c') `
     (Join-Path $root 'src\game\world.c') `
     (Join-Path $root 'src\game\region_store.c') `
@@ -324,7 +337,6 @@ $rendererExe = Join-Path $testDir 'test_renderer.exe'
     (Join-Path $root 'tests\test_renderer.c') `
     (Join-Path $root 'src\game\shapes.c') `
     (Join-Path $root 'src\game\game.c') `
-    (Join-Path $root 'src\game\mobs.c') `
     (Join-Path $root 'src\game\save.c') `
     (Join-Path $root 'src\game\world.c') `
     (Join-Path $root 'src\game\region_store.c') `
@@ -347,7 +359,6 @@ $postFogCapExe = Join-Path $testDir 'test_lod_post_fog_cap.exe'
     (Join-Path $root 'tests\preview_scenes.c') `
     (Join-Path $root 'src\game\shapes.c') `
     (Join-Path $root 'src\game\game.c') `
-    (Join-Path $root 'src\game\mobs.c') `
     (Join-Path $root 'src\game\save.c') `
     (Join-Path $root 'src\game\world.c') `
     (Join-Path $root 'src\game\region_store.c') `
@@ -376,7 +387,6 @@ foreach ($name in @('lod2_image', 'lod2_benchmark', 'lod2_early',
         (Join-Path $root 'tests\preview_scenes.c') `
         (Join-Path $root 'src\game\shapes.c') `
         (Join-Path $root 'src\game\game.c') `
-        (Join-Path $root 'src\game\mobs.c') `
         (Join-Path $root 'src\game\save.c') `
         (Join-Path $root 'src\game\world.c') `
         (Join-Path $root 'src\game\region_store.c') `
@@ -450,7 +460,6 @@ $playtestExe = Join-Path $testDir 'playtest_session.exe'
     (Join-Path $root 'tests\preview_scenes.c') `
     (Join-Path $root 'src\game\shapes.c') `
     (Join-Path $root 'src\game\game.c') `
-    (Join-Path $root 'src\game\mobs.c') `
     (Join-Path $root 'src\game\save.c') `
     (Join-Path $root 'src\game\world.c') `
     (Join-Path $root 'src\game\region_store.c') `
@@ -482,7 +491,6 @@ $controlsExe = Join-Path $testDir 'test_controls_integration.exe'
     (Join-Path $root 'tests\test_controls_integration.c') `
     (Join-Path $root 'src\game\shapes.c') `
     (Join-Path $root 'src\game\game.c') `
-    (Join-Path $root 'src\game\mobs.c') `
     (Join-Path $root 'src\game\save.c') `
     (Join-Path $root 'src\game\world.c') `
     (Join-Path $root 'src\game\region_store.c') `

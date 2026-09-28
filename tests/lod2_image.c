@@ -204,6 +204,14 @@ int main(int argc, char **argv) {
         free(fb.pixels);
         return 7;
     }
+    /* LOD2 is lazy since the prototype gate: the game enables it through
+       game_set_lod2_enabled (main.c), so a test that exercises it must do
+       the same instead of expecting game_init to carry one. */
+    if (!game_set_lod2_enabled(&game, 1) || !game.lod2) {
+        fputs("LOD2 cache could not be enabled\n", stderr);
+        free(fb.pixels);
+        return 7;
+    }
     for (int i = 0; i < 300000; ++i) {
         const WorldStepResult r = game_load_progress(&game);
         if (r == WORLD_STEP_READY || r == WORLD_STEP_ERROR) break;

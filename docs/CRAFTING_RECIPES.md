@@ -2,23 +2,40 @@
 
 ## How the interface works
 
-Aim at a crafting table and tap Select to open the recipe browser. It previews
-one recipe at a time on a 3×3 grid, shows the output and ingredient counts, and
-uses these controls:
+> **Corrected 2026-09-28.** This section described the interface as it was
+> before the inventory rework: Select used to open the browser only at a
+> crafting table and to craft a code-chosen recipe away from one. Both of those
+> are gone, and the description below is the current behaviour. The recipe
+> counts and the full catalog are audited in `docs/RECIPE_AUDIT_REPORT.md`.
 
+The inventory screen has three panes — BLOCKS, ITEMS, CRAFT — and the CRAFT pane
+is the recipe browser. It previews one recipe at a time on a 3×3 grid, shows the
+output and ingredient counts, and uses these controls:
+
+- Y: open or close the inventory.
+- Select: move between the three panes; with the inventory closed, open it on
+  the CRAFT pane.
 - D-pad up/down: select the previous/next recipe.
+- D-pad left/right: jump a page of recipes.
 - A: craft one result when the materials and output capacity allow it.
-- B: close the browser.
+- B: close.
+
+Standing at a crafting table and tapping Select opens the same screen on the
+same pane — there is one recipe browser in the program, not two.
 
 This recipe-first browser keeps crafting usable with the RG Nano's limited
 buttons. It is **not** a manual crafting grid: players cannot move items between
-individual slots. The inventory's 2×2 crafting flow, item stacks and the full
-Beta recipe set remain unfinished. Away from a targeted crafting table, Select
-crafts only simple 2×2 essentials: planks, sticks, a crafting table or
-sandstone. Tools and furnaces require the table; a targeted furnace still
-opens its own interface.
+individual slots, and there is no grid state in the game at all. `CraftRecipe`
+carries a `pattern` for the picture only; the craft reads `ingredients[]` and
+never `pattern[]`. A targeted furnace still opens its own interface.
 
 ## Recipes available in the browser
+
+**The catalog is 46 recipes.** The table below is the original thirteen, kept
+because it is the design record the audit checks the implementation against —
+`tests/test_recipe_catalog.c` transcribes this table and compares it cell by
+cell. For all 46, with the full audit matrix, see
+`docs/RECIPE_AUDIT_REPORT.md`.
 
 `P` = planks, `C` = cobblestone, `I` = iron ingot, `D` = diamond, `S` = stick,
 `K` = coal, `.` = empty. Patterns are shown top row first. The game consumes the

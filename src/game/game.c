@@ -49,14 +49,24 @@ const int MINENANO_BLOCK_COUNT =
 
 #define RB(id, count) {RECIPE_BLOCK, (id), (count)}
 #define RM(id, count) {RECIPE_MATERIAL, (id), (count)}
-#define RPICK(id, count) {RECIPE_PICKAXE, (id), (count)}
+/* There was a third macro here, RPICK, expanding to `{RECIPE_PICKAXE, ...}`.
+   RECIPE_PICKAXE has never existed — the kinds are RECIPE_BLOCK,
+   RECIPE_MATERIAL and RECIPE_TOOL — and the macro was never expanded, so it
+   compiled and sat there looking like a supported ingredient kind. Removed
+   rather than corrected: no recipe needs a fourth kind. */
 const CraftRecipe MINENANO_CRAFT_RECIPES[] = {
     {"FURNACE", RECIPE_BLOCK, BLOCK_FURNACE, 1, 1,
      {RB(BLOCK_COBBLESTONE, 8)}, {1,1,1, 1,0,1, 1,1,1}},
     {"CHEST", RECIPE_BLOCK, BLOCK_CHEST, 1, 1,
      {RB(BLOCK_PLANKS, 8)}, {1,1,1, 1,0,1, 1,1,1}},
+    /* The pattern is the picture only — the craft reads `ingredients` — but it
+       still has to be the recipe's own picture. This one drew the coal and the
+       stick in rows 0 and 1 while docs/CRAFTING_RECIPES.md specifies
+       "... /.K. /.S.", rows 1 and 2; every other documented recipe matched
+       exactly, which is what made this the odd one out rather than a change of
+       convention. Corrected to the documented shape. */
     {"TORCH x4", RECIPE_BLOCK, BLOCK_TORCH, 4, 2,
-     {RM(ITEM_COAL, 1), RM(ITEM_STICK, 1)}, {0,1,0, 0,2,0, 0,0,0}},
+     {RM(ITEM_COAL, 1), RM(ITEM_STICK, 1)}, {0,0,0, 0,1,0, 0,2,0}},
     {"WOOD STAIRS x4", RECIPE_BLOCK, BLOCK_WOOD_STAIRS, 4, 1,
      {RB(BLOCK_PLANKS, 6)}, {1,0,0, 1,1,0, 1,1,1}},
     {"COBBLE STAIRS x4", RECIPE_BLOCK, BLOCK_COBBLESTONE_STAIRS, 4, 1,
@@ -159,9 +169,36 @@ const CraftRecipe MINENANO_CRAFT_RECIPES[] = {
 };
 const int MINENANO_CRAFT_RECIPE_COUNT =
     (int)(sizeof(MINENANO_CRAFT_RECIPES) / sizeof(MINENANO_CRAFT_RECIPES[0]));
+
+/* The CRAFT_RECIPE_* names in game.h are indices into the table above, so a
+   name that drifts out of step with the table silently selects the wrong
+   recipe. That had already happened: the list stopped matching at index 13 and
+   CRAFT_RECIPE_DIAMOND_BLOCK named a row the table fills with IRON AXE. It
+   survived because only two tests used a name, both below the break.
+   These asserts are the guard: adding a row without updating the list fails
+   the build. The count check catches insertions and removals; the row checks
+   catch a reorder, which the count cannot see. */
+_Static_assert(CRAFT_RECIPE_COUNT ==
+                   (int)(sizeof(MINENANO_CRAFT_RECIPES) /
+                         sizeof(MINENANO_CRAFT_RECIPES[0])),
+               "CRAFT_RECIPE_* must name every row of MINENANO_CRAFT_RECIPES");
+_Static_assert(MINENANO_CRAFT_RECIPES[CRAFT_RECIPE_WOOD_STAIRS].output_id ==
+                   BLOCK_WOOD_STAIRS,
+               "CRAFT_RECIPE_WOOD_STAIRS is not the wood-stairs row");
+_Static_assert(MINENANO_CRAFT_RECIPES[CRAFT_RECIPE_DIAMOND_PICK].output_id ==
+                   TOOL_OUTPUT(TOOL_PICKAXE, PICKAXE_DIAMOND),
+               "CRAFT_RECIPE_DIAMOND_PICK is not the diamond-pickaxe row");
+_Static_assert(MINENANO_CRAFT_RECIPES[CRAFT_RECIPE_IRON_BLOCK].output_id ==
+                   BLOCK_IRON_BLOCK,
+               "CRAFT_RECIPE_IRON_BLOCK is not the iron-block row");
+_Static_assert(MINENANO_CRAFT_RECIPES[CRAFT_RECIPE_DIAMOND_BLOCK].output_id ==
+                   BLOCK_DIAMOND_BLOCK,
+               "CRAFT_RECIPE_DIAMOND_BLOCK is not the diamond-block row");
+_Static_assert(MINENANO_CRAFT_RECIPES[CRAFT_RECIPE_POWERED_RAIL].output_id ==
+                   BLOCK_POWERED_RAIL,
+               "CRAFT_RECIPE_POWERED_RAIL is not the last row");
 #undef RB
 #undef RM
-#undef RPICK
 
 #define WATER_LEVEL 14
 #define DAY_CYCLE_SECONDS 1200.0f
@@ -715,14 +752,6 @@ static float ground_support_surface(const Game *game, float x, float y, float z)
     return 1.0f;
 }
 
-/* The same surface rounded up to a whole cell, for the mob module, whose
-   callback returns an int. Rounding up is what keeps mob behaviour identical
-   to what it was before shapes existed: a full cube's top is already whole, and
-   a slab or a snow layer still reports the cell above it. */
-static int ground_support_y(const Game *game, float x, float y, float z) {
-    return (int)ceilf(ground_support_surface(game, x, y, z));
-}
-
 /* A door is two cells tall, so breaking either half takes the other with it:
    without this a broken door leaves its upper panel hanging in the air. It
    returns untouched when the cell is not a door, so both break paths can call
@@ -799,134 +828,6 @@ static void item_entities_update(Game *game, float dt) {
     for (int i = 0; i < ITEM_ENTITY_LIMIT; ++i)
         if (game->items[i].alive) highest = i + 1;
     game->item_count = (uint8_t)highest;
-}
-
-/* ------------------------------------------------------------------------- */
-/* Mobs (B5 wiring)                                                          */
-/* ------------------------------------------------------------------------- */
-
-/* Night is the quarter of the cycle around midnight: sunrise is 0.25, noon is
-   0.5 and sunset is 0.75, so the day runs 0.25..0.75 and the rest is dark. */
-static int mob_is_night(const Game *game) {
-    return game != NULL &&
-           (game->day_phase >= 0.75f || game->day_phase < 0.25f);
-}
-
-/* A quiet world repopulates slowly: one ambient spawn check every 20 s with
-   three deterministic attempts, so a full 24-mob pool takes on the order of
-   two in-game days to fill — and it stays well inside the render budget. */
-#define MOB_SPAWN_INTERVAL_SECONDS 20.0f
-#define MOB_SPAWN_ATTEMPTS 3
-/* Melee range: one block past the block-mining reach, so a mob can be hit
-   without standing close enough to be hit back first. */
-#define MOB_MELEE_REACH 4.0f
-
-static int mobs_solid_at(void *ctx, int x, int y, int z) {
-    const Game *game = (const Game *)ctx;
-    if (!game) return 0;
-    const uint8_t id = game_block(game, x, y, z);
-    return id != BLOCK_AIR && id != BLOCK_WATER &&
-           id != BLOCK_FLOWING_WATER && id != BLOCK_FLOWING_LAVA &&
-           id != BLOCK_STATIONARY_LAVA && id != BLOCK_FIRE &&
-           game_block_is_solid(id);
-}
-
-static int mobs_free_at(void *ctx, int x, int y, int z) {
-    const Game *game = (const Game *)ctx;
-    if (!game) return 0;
-    if (y < 0 || y >= WORLD_HEIGHT) return 0;
-    return !mobs_solid_at(ctx, x, y, z);
-}
-
-static int mobs_ground_y(void *ctx, float x, float z, float from_y) {
-    const Game *game = (const Game *)ctx;
-    if (!game || !game->world) return -1000000;
-    /* Only the resident window has honest terrain: an unloaded column reads
-       back as bedrock at every height, which would perch mobs on a fake
-       ceiling at the streaming border. */
-    if (!world_chunk_is_ready(game->world, minenano_floorf(x) >> 4,
-                              minenano_floorf(z) >> 4))
-        return -1000000;
-    return ground_support_y(game, x, from_y, z);
-}
-
-static int mobs_light_at(void *ctx, int x, int y, int z) {
-    const Game *game = (const Game *)ctx;
-    uint8_t value = 0;
-    if (!game || !game->world) return 15;
-    if (world_get_light(game->world, x, y, z, &value) != WORLD_ACCESS_OK) {
-        /* No light volume here (or lighting off): fall back to what the sky
-           says, so day still counts as lit for the spawn rules. */
-        return mob_is_night(game) ? 0 : 15;
-    }
-    const int sky = (value & WORLD_LIGHT_SKY_MASK) >> WORLD_LIGHT_SKY_SHIFT;
-    const int block = value & WORLD_LIGHT_BLOCK_MASK;
-    return sky > block ? sky : block;
-}
-
-static int mobs_damage_player(void *ctx, int amount) {
-    Game *game = (Game *)ctx;
-    if (!game) return 0;
-    /* game_damage already refuses creative and announces a death, so the
-       callback is one line: the rules live in one place. */
-    game_damage(game, amount);
-    return 1;
-}
-
-/* What a death leaves behind. The item system (B1) can only express what it
-   can store, and that is eight materials plus the placeable block catalog:
-   wool is exactly representable (a sheep), marrow for the rest is not (no
-   feathers, string, gunpowder, leather or porkchop ids), so every other kill
-   is a clean kill with no drop. EXPANDING the material table is the named
-   next step; it needs a tail in the save format for the new ids. */
-static void mobs_on_death(void *ctx, uint8_t type, float x, float y, float z) {
-    Game *game = (Game *)ctx;
-    if (!game || type != MOB_SHEEP) return;
-    (void)game_spawn_item(game, RECIPE_BLOCK, BLOCK_WOOL, 1, x + 0.5f,
-                          y + 0.6f, z + 0.5f);
-}
-
-static MobContext mobs_context(Game *game) {
-    MobContext ctx;
-    memset(&ctx, 0, sizeof(ctx));
-    ctx.ctx = game;
-    ctx.solid_at = mobs_solid_at;
-    ctx.free_at = mobs_free_at;
-    ctx.light_at = mobs_light_at;
-    ctx.ground_y = mobs_ground_y;
-    if (game) {
-        ctx.player_x = game->x;
-        ctx.player_y = game->y - PLAYER_EYE_HEIGHT;
-        ctx.player_z = game->z;
-    }
-    ctx.damage_player = mobs_damage_player;
-    ctx.on_death = mobs_on_death;
-    return ctx;
-}
-
-static void mobs_update_game(Game *game, float dt) {
-    MobContext ctx = mobs_context(game);
-    mobs_update(&game->mobs, &ctx, dt);
-    game->mob_spawn_timer -= dt;
-    if (game->mob_spawn_timer > 0.0f) return;
-    game->mob_spawn_timer = MOB_SPAWN_INTERVAL_SECONDS;
-    mobs_try_spawn(&game->mobs, &ctx, game->seed, mob_is_night(game),
-                   MOB_SPAWN_ATTEMPTS);
-}
-
-/* Whole-heart damage by tool. Beta used half-heart steps; whole hearts are
-   what reads on a 240x240 health bar. Swords carry the tool's tier; every
-   other held object (and bare hands) hits for one, exactly like digging air
-   with it would suggest. */
-static int mob_melee_damage(const Game *game) {
-    if (!game || game->tool_kind != TOOL_SWORD) return 1;
-    switch (game->pickaxe_tier) {
-        case PICKAXE_WOOD: return 2;
-        case PICKAXE_STONE: return 3;
-        case PICKAXE_IRON: return 3;
-        case PICKAXE_DIAMOND: return 4;
-        default: return 1;
-    }
 }
 
 /* ------------------------------------------------------------------------- */
@@ -1489,15 +1390,14 @@ int game_alloc(Game *game) {
         game->world = NULL;
         return 0;
     }
-    /* LOD2 visual-only cache (prototype): same seed, rebuilt on demand,
-       never saved. Failure here must not take down LOD1/world. */
-    {
-        Lod2Config lod2_config;
-        memset(&lod2_config, 0, sizeof(lod2_config));
-        lod2_config.seed = 0;
-        lod2_config.generator_version = MINENANO_WORLDGEN_VERSION;
-        if (!lod2_create(&lod2_config, &game->lod2)) game->lod2 = NULL;
-    }
+    /* The LOD2 cache is deliberately NOT created here. It is a prototype the
+       renderer leaves off by default, and creating it unconditionally made the
+       frame loop generate it for a cache nothing samples: `game_step_lod` runs
+       once per simulation substep, and one `lod2_generate_chunk` is
+       16x32x16 = 8192 cells x 8 `lod1_derive_cell` calls each = 65,536
+       worldgen derivations, up to five times per frame. The program turns it on
+       through game_set_lod2_enabled() when the renderer actually wants it. */
+    game->lod2 = NULL;
     game_attach_storage(game);
     game->seed = 0;
     game->day_phase = 0.25f;
@@ -1553,13 +1453,41 @@ int game_alloc(Game *game) {
     memset(game->items, 0, sizeof(game->items));
     game->item_count = 0;
     memset(game->break_particles, 0, sizeof(game->break_particles));
-    mobs_init(&game->mobs);
-    game->mob_spawn_timer = MOB_SPAWN_INTERVAL_SECONDS;
     game->changed_blocks = 0;
     game->saved_changed_blocks = 0;
     game->state_revision = 0;
     game->saved_state_revision = 0;
     return 1;
+}
+
+/* LOD2 cache policy. The renderer is what decides whether anything samples
+   LOD2 (`voxel_renderer_lod2_enabled`), and the program hands that decision
+   here rather than the game layer guessing it.
+   Why it matters: running the cache is expensive. `game_step_lod` is called
+   once per simulation substep — up to five times per rendered frame at low FPS
+   — and one `lod2_generate_chunk` is 16x32x16 = 8192 cells, each costing eight
+   `lod1_derive_cell` calls, i.e. 65,536 worldgen derivations per chunk. With
+   the renderer's LOD2 off, all of it was generated for a cache no ray reads.
+   With the flag off the cache is not created, so `game->lod2` stays NULL and
+   `game_step_lod`'s existing NULL check skips the stream step entirely.
+   Returns the state now in effect, so the caller can report a failed
+   allocation instead of assuming it worked. */
+int game_set_lod2_enabled(Game *game, int enabled) {
+    if (!game) return 0;
+    if (!enabled) {
+        if (game->lod2) {
+            lod2_destroy(game->lod2);
+            game->lod2 = NULL;
+        }
+        return 0;
+    }
+    if (game->lod2) return 1;
+    Lod2Config lod2_config;
+    memset(&lod2_config, 0, sizeof(lod2_config));
+    lod2_config.seed = game->seed;
+    lod2_config.generator_version = MINENANO_WORLDGEN_VERSION;
+    if (!lod2_create(&lod2_config, &game->lod2)) game->lod2 = NULL;
+    return game->lod2 != NULL;
 }
 
 int game_init(Game *game, uint32_t seed) {
@@ -1677,8 +1605,6 @@ int game_new_world(Game *game, uint32_t seed) {
     memset(game->items, 0, sizeof(game->items));
     game->item_count = 0;
     memset(game->break_particles, 0, sizeof(game->break_particles));
-    mobs_init(&game->mobs);
-    game->mob_spawn_timer = MOB_SPAWN_INTERVAL_SECONDS;
     return 1;
 }
 
@@ -2078,8 +2004,7 @@ static int furnace_transfer(Game *game, FurnaceEntity *f, int slot) {
 /* 1 when a cell ends a targeting ray. Water, lava, fire and the portal are
    looked through so the ray reaches whatever is behind them; a plant or a pane
    is not, which is what makes tall grass snag the crosshair the way it does in
-   the era. One list, so the block target and the mob aim stop in the same
-   place. */
+   the era. */
 static int ray_stops_at(uint8_t id) {
     switch (id) {
         case BLOCK_AIR:
@@ -2094,28 +2019,6 @@ static int ray_stops_at(uint8_t id) {
         default:
             return 1;
     }
-}
-
-/* 1 when nothing solid stands between two points. A 0.25-block march: finer
-   than a cell, so it cannot tunnel through a one-block wall, and only run when
-   there is a living body to reach in the first place. */
-static int game_line_of_sight(const Game *game, float x0, float y0, float z0,
-                              float x1, float y1, float z1) {
-    const float dx = x1 - x0;
-    const float dy = y1 - y0;
-    const float dz = z1 - z0;
-    const int steps = (int)(sqrtf(dx * dx + dy * dy + dz * dz) * 4.0f) + 1;
-    /* `i < steps` deliberately stops one sample short: the far end is the open
-       air the mob's own body occupies. */
-    for (int i = 1; i < steps; ++i) {
-        const float t = (float)i / (float)steps;
-        const uint8_t id =
-            game_block(game, minenano_floorf(x0 + dx * t),
-                       minenano_floorf(y0 + dy * t),
-                       minenano_floorf(z0 + dz * t));
-        if (ray_stops_at(id)) return 0;
-    }
-    return 1;
 }
 
 int game_ray_target(const Game *game, int *hit_x, int *hit_y, int *hit_z,
@@ -2730,10 +2633,6 @@ void game_update(Game *game, uint32_t held, uint32_t pressed, float dt) {
     furnace_tick(game, dt);
     autosave_update(game, dt);
     survival_tick(game, dt);
-    /* Ambient mobs are behind `mobs_enabled`. When 1 they spawn and update
-       before the item physics, which is the order that makes a fresh kill's
-       drops settle in the same frame. */
-    if (game->mobs_enabled) mobs_update_game(game, dt);
     item_entities_update(game, dt);
     /* Debris only ages during play: pause and inventory frames already
        returned above, matching the item-entity behavior. */
@@ -2782,6 +2681,46 @@ void game_update(Game *game, uint32_t held, uint32_t pressed, float dt) {
         if (nav_pressed & (INPUT_INVENTORY | INPUT_MENU_CANCEL)) {
             game->inventory_open = 0;
             game->nav_repeat_timer = -1.0f;
+            return;
+        }
+        /* SELECT walks the three panes. It used to be the crafting key, which
+           meant one button both summoned a screen and acted inside it; now the
+           screen has panes and the button that used to summon crafting is the
+           one that moves between them. */
+        if (pressed & INPUT_CRAFT) {
+            game->inventory_tab =
+                (uint8_t)((game->inventory_tab + 1) % INVENTORY_TAB_COUNT);
+            game->nav_repeat_timer = -1.0f;
+            return;
+        }
+        if (game->inventory_tab == INVENTORY_TAB_CRAFT) {
+            /* The recipe list owns up/down, and left/right jumps a page: the
+               catalog is past thirty entries and walking it one at a time on a
+               240x240 panel is not navigation, it is a chore. */
+            if (nav_pressed & INPUT_FORWARD)
+                game->crafting_selection =
+                    (uint8_t)((game->crafting_selection +
+                               MINENANO_CRAFT_RECIPE_COUNT - 1) %
+                              MINENANO_CRAFT_RECIPE_COUNT);
+            else if (nav_pressed & INPUT_BACK)
+                game->crafting_selection =
+                    (uint8_t)((game->crafting_selection + 1) %
+                              MINENANO_CRAFT_RECIPE_COUNT);
+            else if (nav_pressed & INPUT_STRAFE_LEFT)
+                game->crafting_selection =
+                    (uint8_t)((game->crafting_selection +
+                               MINENANO_CRAFT_RECIPE_COUNT - CRAFT_PAGE_STEP) %
+                              MINENANO_CRAFT_RECIPE_COUNT);
+            else if (nav_pressed & INPUT_STRAFE_RIGHT)
+                game->crafting_selection =
+                    (uint8_t)((game->crafting_selection + CRAFT_PAGE_STEP) %
+                              MINENANO_CRAFT_RECIPE_COUNT);
+            if (pressed & INPUT_MENU_CONFIRM)
+                game_notify(game,
+                            game_craft_recipe(game, game->crafting_selection)
+                                ? STATUS_CRAFTED
+                                : STATUS_NEED_MATERIALS);
+            return;
         }
         if (nav_pressed & INPUT_FORWARD) inventory_move_selection(game, -8);
         else if (nav_pressed & INPUT_BACK) inventory_move_selection(game, 8);
@@ -2870,8 +2809,14 @@ void game_update(Game *game, uint32_t held, uint32_t pressed, float dt) {
             } else game_notify(game, STATUS_INVENTORY_FULL);
             return;
         }
+        /* Not at a table and not at a furnace: quick craft the 2x2
+           essentials (planks, sticks, a table, sandstone), as the controls
+           reference documents. The recipe browser stays table-gated for
+           everything else, and L+Y still opens the inventory on its craft
+           pane for browsing. */
         game_notify(game, game_craft(game) ? STATUS_CRAFTED
                                            : STATUS_NEED_MATERIALS);
+        return;
     }
 
     /* Camera rotation */
@@ -3023,7 +2968,7 @@ void game_update(Game *game, uint32_t held, uint32_t pressed, float dt) {
         const float gravity = game->in_water ? 4.5f : 13.0f;
         game->vertical_velocity -= gravity * dt;
         const float floor_feet = player_support_surface(game, game->x, game->z,
-                                                        game->y - PLAYER_EYE_HEIGHT);
+                                                         game->y - PLAYER_EYE_HEIGHT);
         const float floor_eye = floor_feet + PLAYER_EYE_HEIGHT;
         if (game->y <= floor_eye) {
             game->y = floor_eye;
@@ -3057,28 +3002,7 @@ void game_update(Game *game, uint32_t held, uint32_t pressed, float dt) {
         game_notify(game, STATUS_NEEDS_PICKAXE);
     if (action_bits & INPUT_BREAK) {
         const int has_target = game->target_x >= 0;
-        /* Melee first: a living body within reach and in the open air in front
-           of the crosshair makes the press a swing instead of a dig. Reach is
-           the mob module's rule (it owns bodies) and the line of sight is this
-           layer's (it owns the world), so a mob behind a wall can neither take
-           the hit nor steal the press from the block behind it. */
-        MobContext mctx = mobs_context(game);
-        const int aim_slot =
-            mobs_nearest_within(&game->mobs, &mctx, MOB_MELEE_REACH);
-        const int swing =
-            aim_slot >= 0 &&
-            game_line_of_sight(game, game->x, game->y, game->z,
-                               game->mobs.mobs[aim_slot].x,
-                               game->mobs.mobs[aim_slot].y + 1.0f,
-                               game->mobs.mobs[aim_slot].z) &&
-            mobs_damage_slot(&game->mobs, &mctx, aim_slot,
-                             mob_melee_damage(game));
-        if (swing) {
-            game->held_swing = 1.0f;   /* view-model pulse */
-            game->mining_progress = 0.0f;
-            game->mining_x = game->mining_y = game->mining_z = -1;
-            game->mining_block = BLOCK_AIR;
-        } else if (!has_target) {
+        if (!has_target) {
             game->mining_progress = 0.0f;
             game->mining_x = game->mining_y = game->mining_z = -1;
             game->mining_block = BLOCK_AIR;

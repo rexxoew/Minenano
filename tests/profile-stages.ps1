@@ -13,7 +13,6 @@ $exe = Join-Path $testDir 'profile_stages.exe'
     (Join-Path $root 'tests\profile_stages.c') `
     (Join-Path $root 'src\game\shapes.c') `
     (Join-Path $root 'src\game\game.c') `
-    (Join-Path $root 'src\game\mobs.c') `
     (Join-Path $root 'src\game\save.c') `
     (Join-Path $root 'src\game\lod.c') `
     (Join-Path $root 'src\game\lod2.c') `

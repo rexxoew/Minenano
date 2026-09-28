@@ -100,10 +100,15 @@ typedef struct {
     CamKind cam;
 } Case;
 
-/* Screen grid for a pose, exactly as the draw loop generates it (affine in the
-   screen coordinate, so the ray is not normalised here either). */
+/* Screen grid for a pose, bit for bit as the draw loop generates it. The draw
+   loop walks each row by recurrence (`rx += rt_step_x`), so a direct
+   recomputation of the same ray differs by a few ulps — enough to flip the
+   knife-edge cutout-quad test and report a frame/re-cast disagreement that
+   the renderer never produced. Replaying the recurrence (same expressions,
+   same order, same accumulation) is what keeps the re-cast on the ray the
+   frame actually drew. */
 static void pixel_ray(const Game *game, int w, int h, int px, int py, float *rx,
-                      float *ry, float *rz) {
+                       float *ry, float *rz) {
     const float cos_p = cosf(game->pitch), sin_p = sinf(game->pitch);
     const float sin_y = sinf(game->yaw), cos_y = cosf(game->yaw);
     const float fw_x = sin_y * cos_p, fw_y = sin_p, fw_z = cos_y * cos_p;
@@ -112,11 +117,19 @@ static void pixel_ray(const Game *game, int w, int h, int px, int py, float *rx,
     const float up_z = -cos_y * sin_p * 0.68f;
     const float inv_half_w = 2.0f / (float)w;
     const float inv_half_h = 2.0f / (float)h;
-    const float screen_x = ((float)px + 0.5f) * inv_half_w - 1.0f;
-    const float screen_y = 1.0f - ((float)py + 0.5f) * inv_half_h;
-    *rx = fw_x + rt_x * screen_x + up_x * screen_y;
+    const float base_screen_x = -((float)w * 0.5f - 0.5f) * inv_half_w;
+    const float rt_step_x = rt_x * inv_half_w;
+    const float rt_step_z = rt_z * inv_half_w;
+    const float screen_y = ((float)h * 0.5f - ((float)py + 0.5f)) * inv_half_h;
     *ry = fw_y + up_y * screen_y;
-    *rz = fw_z + rt_z * screen_x + up_z * screen_y;
+    float rxx = fw_x + rt_x * base_screen_x + up_x * screen_y;
+    float rzz = fw_z + rt_z * base_screen_x + up_z * screen_y;
+    for (int i = 0; i < px; ++i) {
+        rxx += rt_step_x;
+        rzz += rt_step_z;
+    }
+    *rx = rxx;
+    *rz = rzz;
 }
 
 static float l1_distance(uint32_t a, uint32_t b) {

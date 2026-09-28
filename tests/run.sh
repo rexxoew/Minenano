@@ -12,19 +12,8 @@ zig cc -target x86_64-linux-gnu -O2 -Wall -Wextra \
   "$root/tests/test_shapes.c" "$root/src/game/shapes.c" \
   -lm -o "$root/build/tests/test_shapes"
 "$root/build/tests/test_shapes"
-# Mob simulation: deterministic spawns (one seed and one update sequence give
-# byte-identical pools), the pool bound, spawn placement in a free supported
-# cell, hostile contact damage, one-shot death with its drop, passive safety,
-# the light rules that gate each family, and NULL/dt-zero safety. Callback
-# driven with no world attached, so it links nothing but mobs.c.
-zig cc -target x86_64-linux-gnu -O2 -Wall -Wextra \
-  -I"$root/src/game" \
-  "$root/tests/test_mobs.c" "$root/src/game/mobs.c" \
-  -lm -o "$root/build/tests/test_mobs"
-"$root/build/tests/test_mobs"
 zig cc -target x86_64-linux-gnu -O2 -Wall -Wextra \
   -I"$root/src/game" "$root/tests/test_game.c" "$root/src/game/game.c" \
-  "$root/src/game/mobs.c" \
   "$root/src/game/save.c" "$root/src/game/world.c" \
   "$root/src/game/region_store.c" "$root/src/game/worldgen.c" \
   "$root/src/game/lod.c" \
@@ -32,12 +21,33 @@ zig cc -target x86_64-linux-gnu -O2 -Wall -Wextra \
   -lm -o "$root/build/tests/test_game"
 HOME="$root/build/tests" \
 "$root/build/tests/test_game"
+# Crafting by recipe: select, confirm, consume, produce. The grid is a picture
+# and must never be something the player fills in.
+zig cc -target x86_64-linux-gnu -O2 -Wall -Wextra \
+  -I"$root/src/game" "$root/tests/test_craft_recipe.c" \
+  "$root/src/game/shapes.c" "$root/src/game/game.c" \
+  "$root/src/game/save.c" "$root/src/game/world.c" \
+  "$root/src/game/region_store.c" "$root/src/game/worldgen.c" \
+  "$root/src/game/lod.c" "$root/src/game/lod2.c" \
+  -lm -o "$root/build/tests/test_craft_recipe"
+HOME="$root/build/tests" \
+"$root/build/tests/test_craft_recipe"
+# Recipe catalog integrity: 46 enums, 46 table entries, 46 identities.
+zig cc -target x86_64-linux-gnu -O2 -Wall -Wextra \
+  -I"$root/src/game" "$root/tests/test_recipe_catalog.c" \
+  "$root/src/game/shapes.c" "$root/src/game/game.c" \
+  "$root/src/game/save.c" "$root/src/game/world.c" \
+  "$root/src/game/region_store.c" "$root/src/game/worldgen.c" \
+  "$root/src/game/lod.c" "$root/src/game/lod2.c" \
+  -lm -o "$root/build/tests/test_recipe_catalog"
+HOME="$root/build/tests" \
+"$root/build/tests/test_recipe_catalog"
 # Plant targeting: crosshair must stop on geometry-less plants and the click
 # must break them (regression guard for the shapes targeting change).
 zig cc -target x86_64-linux-gnu -O2 -Wall -Wextra \
   -I"$root/src/game" \
   "$root/tests/test_target_plants.c" "$root/src/game/shapes.c" \
-  "$root/src/game/game.c" "$root/src/game/mobs.c" \
+  "$root/src/game/game.c" \
   "$root/src/game/save.c" "$root/src/game/world.c" \
   "$root/src/game/region_store.c" "$root/src/game/worldgen.c" \
   "$root/src/game/lod.c" \
@@ -64,7 +74,7 @@ zig cc -target x86_64-linux-gnu -O2 -Wall -Wextra \
 zig cc -target x86_64-linux-gnu -O2 -Wall -Wextra \
   -I"$root/src/game" \
   "$root/src/game/shapes.c" \
-  "$root/tests/test_cave_light.c" "$root/src/game/game.c" "$root/src/game/mobs.c" \
+  "$root/tests/test_cave_light.c" "$root/src/game/game.c" \
   "$root/src/game/save.c" "$root/src/game/world.c" \
   "$root/src/game/region_store.c" "$root/src/game/worldgen.c" \
   "$root/src/game/lod.c" \
@@ -86,7 +96,7 @@ zig cc -target x86_64-linux-gnu -O2 -Wall -Wextra \
 zig cc -target x86_64-linux-gnu -O2 -Wall -Wextra \
   -I"$root/src/game" \
   "$root/src/game/shapes.c" \
-  "$root/tests/test_persistence.c" "$root/src/game/game.c" "$root/src/game/mobs.c" \
+  "$root/tests/test_persistence.c" "$root/src/game/game.c" \
   "$root/src/game/save.c" "$root/src/game/world.c" \
   "$root/src/game/region_store.c" "$root/src/game/worldgen.c" \
   "$root/src/game/lod.c" \
@@ -103,7 +113,7 @@ MINENANO_SAVE_DIR="$root/build/tests/minenano-persistence-test" \
 zig cc -target x86_64-linux-gnu -O2 -Wall -Wextra -DMINENANO_TESTING \
   -I"$root/include" -I"$root/src/game" -I"$root/src/renderer" \
   "$root/src/game/shapes.c" \
-  "$root/tests/test_lod2_save.c" "$root/src/game/game.c" "$root/src/game/mobs.c" \
+  "$root/tests/test_lod2_save.c" "$root/src/game/game.c" \
   "$root/src/game/save.c" "$root/src/game/world.c" \
   "$root/src/game/region_store.c" "$root/src/game/worldgen.c" \
   "$root/src/game/lod.c" \
@@ -143,7 +153,7 @@ done
 zig cc -target x86_64-linux-gnu -O2 -Wall -Wextra \
   -I"$root/include" -I"$root/src/game" -I"$root/src/renderer" \
   "$root/src/game/shapes.c" \
-  "$root/tests/test_calib.c" "$root/src/game/game.c" "$root/src/game/mobs.c" \
+  "$root/tests/test_calib.c" "$root/src/game/game.c" \
   "$root/src/game/save.c" "$root/src/game/world.c" \
   "$root/src/game/region_store.c" "$root/src/game/worldgen.c" \
   "$root/src/game/lod.c" \
@@ -163,7 +173,7 @@ zig cc -target x86_64-linux-gnu -O2 -Wall -Wextra \
 zig cc -target x86_64-linux-gnu -O2 -Wall -Wextra -DMINENANO_TESTING \
   -I"$root/include" -I"$root/src/game" -I"$root/src/renderer" \
   "$root/src/game/shapes.c" \
-  "$root/tests/test_renderer.c" "$root/src/game/game.c" "$root/src/game/mobs.c" \
+  "$root/tests/test_renderer.c" "$root/src/game/game.c" \
   "$root/src/game/save.c" "$root/src/game/world.c" \
   "$root/src/game/region_store.c" "$root/src/game/worldgen.c" \
   "$root/src/game/lod.c" \
@@ -180,7 +190,7 @@ zig cc -target x86_64-linux-gnu -O2 -Wall -Wextra -DMINENANO_TESTING \
   -I"$root/include" -I"$root/src/game" -I"$root/src/renderer" -I"$root/tests" \
   "$root/tests/lod_post_fog_cap.c" "$root/tests/preview_scenes.c" \
   "$root/src/game/shapes.c" \
-  "$root/src/game/game.c" "$root/src/game/mobs.c" "$root/src/game/save.c" "$root/src/game/world.c" \
+  "$root/src/game/game.c" "$root/src/game/save.c" "$root/src/game/world.c" \
   "$root/src/game/region_store.c" "$root/src/game/worldgen.c" \
   "$root/src/game/lod.c" \
   "$root/src/game/lod2.c" \
@@ -196,7 +206,7 @@ for name in lod2_image lod2_benchmark lod2_early lod2_replace; do
     -I"$root/include" -I"$root/src/game" -I"$root/src/renderer" -I"$root/tests" \
     "$root/tests/$name.c" "$root/tests/preview_scenes.c" \
     "$root/src/game/shapes.c" \
-    "$root/src/game/game.c" "$root/src/game/mobs.c" "$root/src/game/save.c" "$root/src/game/world.c" \
+    "$root/src/game/game.c" "$root/src/game/save.c" "$root/src/game/world.c" \
     "$root/src/game/region_store.c" "$root/src/game/worldgen.c" \
     "$root/src/game/lod.c" \
     "$root/src/game/lod2.c" \
@@ -211,7 +221,7 @@ done
 zig cc -target x86_64-linux-gnu -O2 -Wall -Wextra -DMINENANO_TESTING \
   -I"$root/include" -I"$root/src/game" -I"$root/src/renderer" \
   "$root/src/game/shapes.c" \
-  "$root/tests/test_streaming_order.c" "$root/src/game/game.c" "$root/src/game/mobs.c" \
+  "$root/tests/test_streaming_order.c" "$root/src/game/game.c" \
   "$root/src/game/save.c" "$root/src/game/world.c" \
   "$root/src/game/region_store.c" "$root/src/game/worldgen.c" \
   "$root/src/game/lod.c" \
@@ -226,7 +236,7 @@ MINENANO_SAVE_DIR="$root/build/tests" \
 zig cc -target x86_64-linux-gnu -O2 -Wall -Wextra -DMINENANO_TESTING \
   -I"$root/include" -I"$root/src/game" -I"$root/src/renderer" \
   "$root/src/game/shapes.c" \
-  "$root/tests/test_lod_temporal.c" "$root/src/game/game.c" "$root/src/game/mobs.c" \
+  "$root/tests/test_lod_temporal.c" "$root/src/game/game.c" \
   "$root/src/game/save.c" "$root/src/game/world.c" \
   "$root/src/game/region_store.c" "$root/src/game/worldgen.c" \
   "$root/src/game/lod.c" \
@@ -246,7 +256,7 @@ for name in test_lod_complete test_lod_transition sky_probe; do
   zig cc -target x86_64-linux-gnu -O2 -Wall -Wextra -DMINENANO_TESTING \
     -I"$root/include" -I"$root/src/game" -I"$root/src/renderer" \
     "$root/src/game/shapes.c" \
-    "$root/tests/$name.c" "$root/src/game/game.c" "$root/src/game/mobs.c" \
+    "$root/tests/$name.c" "$root/src/game/game.c" \
     "$root/src/game/save.c" "$root/src/game/world.c" \
     "$root/src/game/region_store.c" "$root/src/game/worldgen.c" \
     "$root/src/game/lod.c" \
@@ -298,7 +308,7 @@ zig cc -target x86_64-linux-gnu -O2 -Wall -Wextra -DMINENANO_TESTING \
   -I"$root/src/platform/rg_nano" -I"$root/tests" \
   "$root/tests/playtest_session.c" "$root/tests/preview_scenes.c" \
   "$root/src/game/shapes.c" \
-  "$root/src/game/game.c" "$root/src/game/mobs.c" "$root/src/game/save.c" "$root/src/game/world.c" \
+  "$root/src/game/game.c" "$root/src/game/save.c" "$root/src/game/world.c" \
   "$root/src/game/region_store.c" "$root/src/game/worldgen.c" \
   "$root/src/game/lod.c" \
   "$root/src/game/lod2.c" \
@@ -319,7 +329,7 @@ zig cc -target x86_64-linux-gnu -O2 -Wall -Wextra \
   -I"$root/src/game" -I"$root/src/platform/rg_nano" \
   "$root/tests/test_controls_integration.c" \
   "$root/src/game/shapes.c" \
-  "$root/src/game/game.c" "$root/src/game/mobs.c" "$root/src/game/save.c" \
+  "$root/src/game/game.c" "$root/src/game/save.c" \
   "$root/src/game/world.c" "$root/src/game/region_store.c" \
   "$root/src/game/worldgen.c" "$root/src/game/lod.c" \
   "$root/src/game/lod2.c" \

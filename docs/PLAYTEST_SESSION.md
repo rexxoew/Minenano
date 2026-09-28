@@ -41,7 +41,6 @@ suite with the number of defects it found. Captures land in
 | `survive` | a 20-block fall, a real sea (via the shared water scene), drowning, swimming up with `L+A`, death and respawn feedback |
 | `build` | creative mode: one-press breaking, the whole catalog reachable in the inventory, free placement |
 | `craft` | table placement, aiming at it, the recipe browser, browsing all recipes |
-| `mobs` | ambient life with `mobs_enabled` on: waiting for a spawn, a body in front of the crosshair, eight `R` presses, the wool drop, walking onto it, and a hostile taking health away |
 
 Each scenario ends with `game_save`, and the session reports frames, blocks
 walked, frames spent under the LOADING banner, captures and defects, plus the
@@ -72,8 +71,8 @@ slowest single frame.
    `WORLDGEN_OK` is 0, so **every success read as a refusal** and the search
    returned nothing, always. The fall probe fell back to "no solid, dry ground
    in range" and the drop was never exercised; the craft probe placed the table
-   wherever the player stood. Found while writing the `mobs` scenario, which
-   calls the same helper. The test is `!= WORLDGEN_OK` now, the 20-block fall is
+   wherever the player stood. Found while writing the scenario probes, which
+   call the same helper. The test is `!= WORLDGEN_OK` now, the 20-block fall is
    measured for real (17 damage), and the craft probe stands with its feet on
    the found column (`gy + 1`) — with the feet inside the block, the aim ray
    hits the player's own cell and every angle is refused with `TOO CLOSE`.
@@ -89,10 +88,6 @@ slowest single frame.
 | Falling 20 blocks | 17 damage, survival's threshold reached after ~1.8 s |
 | Underwater | 15.4 s of air, then 1 damage per 15 s |
 | `L+A` underwater | swims up (y +0.97 over 0.5 s) |
-| Ambient spawn (day, one 20 s cycle) | 1–2 mobs in the 10–17 block ring; observed at 20 s and 40 s of game time |
-| A body on screen | 2,184 pixels of a 240x240 frame for a two-block body at 1.5 blocks |
-| Killing a sheep | 8 `R` presses (bare hands, 8 health), 0 blocks edited, 1 wool dropped and picked up 23 frames later |
-| Hostile contact | a zombie staged 2.8 blocks away lands its first hit after 85 frames (1 health) |
 
 The block-edit frame is the open performance item: the commit writes the
 payload and then the index with a sync after each. On a microSD that is a
@@ -113,14 +108,5 @@ it needs a decision before it is made.
   probe steps into the oracle's sea when the shoreline is shallow, and the
   craft probe breaks a plant that takes the aim line before the table does.
   It is a session test, not a coverage test.
-- The `mobs` scenario is the one place that **writes** state to make something
-  happen: it turns `mobs_enabled` on (the line `src/main.c` sets for the
-  shipping session), sets noon, and stages the bodies it fights — a random
-  spawn is 10–17 blocks away, and the probe is about the press, the drop, the
-  damage and the drawn pixels, not the dice. Everything after the body is a
-  real button, and the ambient-spawn wait that precedes it is untouched: it only
-  complains when the two spawn rings had dry columns to stand on and nothing
-  appeared in 160 s of daylight.
 - The captures are PPM files for inspection; nothing in the suite asserts on
-  their pixels — except the body-on-screen check, which compares one frame
-  drawn with the pool against the same frame drawn without it.
+  their pixels.

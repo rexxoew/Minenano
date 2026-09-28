@@ -63,6 +63,21 @@ static float ray_inv_fog = 1.0f / 15.0f;
    frames. */
 static int section_skip_enabled = 1;
 
+/* Conditional occupancy cache (FASE conditional occupancy). ADOPTED.
+   The detailed walk used to read `view.section_empty[y >> 4]` on every
+   iteration. The answer can only change when the cell's section changes, and
+   the loop already visits every such event (loop entry, a Y step crossing a
+   16-block boundary, a column re-resolve, and each of the two live jumps), so
+   the flag is kept in a register and refreshed there instead. Same cells, same
+   skips, so the frame is unchanged by construction; `occ_stale` in LodStats is
+   the counter that proves the refresh sites are complete.
+   This switch exists so a test can require a byte-identical frame with the
+   cache on and off. Off restores the per-iteration table read exactly, which
+   also makes the off arm a byte-for-byte reproduction of the pre-change
+   renderer. Declared outside the testing guard because the shipping loop reads
+   it, as a constant 1 the compiler folds away. */
+static int occ_cache_enabled = 1;
+
 /* Distant traversal. On, a ray that leaves the resident window continues in
    LOD1 space; off, it stops in haze exactly as it did before the LOD existed.
    This is both the benchmark's A/B switch and the fallback the plan requires:
@@ -255,6 +270,15 @@ static LodStats lod_stats;
 /* Counting is a flag, not a compile-time choice, so the harness can time a
    frame with the counters off and then count cells in a second pass. */
 static int lod_stats_enabled = 0;
+/* Occupancy-cache invariant check (FASE conditional occupancy). On, every
+   iteration of the detailed walk re-derives the occupancy flag from the
+   section table itself and counts a disagreement in `occ_stale`. A stale
+   "all air" is not a slow frame but a hole in the image, so this counter —
+   not the byte-identity comparison — is what proves the OCC_REFRESH() call
+   sites in cast_impl are complete. Off in every shipping build. */
+static int occ_check_enabled = 0;
+void voxel_renderer_set_occ_check(int enabled) { occ_check_enabled = enabled; }
+void voxel_renderer_set_occ_cache(int enabled) { occ_cache_enabled = enabled; }
 void voxel_renderer_reset_lod_stats(void) { memset(&lod_stats, 0, sizeof lod_stats); }
 void voxel_renderer_get_lod_stats(LodStats *out) {
     if (out) *out = lod_stats;
@@ -1510,83 +1534,29 @@ static void draw_main_menu(Fbdev *fb, const Game *game) {
     draw_text_centered(fb, fb->height - 16, "A SELECT   B BACK", 0x9fb0ba, 1);
 }
 
-static void draw_inventory(Fbdev *fb, const Game *game) {
-    enum { GRID_COLUMNS = 8, GRID_ROWS = 6, PAGE_SIZE = GRID_COLUMNS * GRID_ROWS };
-    const int cell_width = 25;
-    const int cell_height = 18;
-    int selected_index = 0;
-    for (int i = 0; i < MINENANO_BLOCK_COUNT; ++i) {
-        if (MINENANO_BLOCK_LIST[i] == game->selected_block) {
-            selected_index = i;
-            break;
-        }
+/* ------------------------------------------------------------------------- */
+/* Inventory screen: one panel, three panes                                  */
+/* ------------------------------------------------------------------------- */
+
+/* The material counters used to be four lines of 1x text squeezed under the
+   block grid, two per line with abbreviated names ("RED", "LAP", "DIA"). At
+   240x240 that is where the panel height went and the abbreviations were the
+   only thing that fitted. They get their own pane instead, one entry each,
+   with the icon the recipe browser already uses for them. */
+/* The block whose icon stands in for a non-placeable material. One switch,
+   shared by the recipe cost list and the items pane, so a material cannot be
+   drawn as one block in the recipe and another in the inventory. */
+static uint8_t material_icon_block(uint8_t item_id) {
+    switch (item_id) {
+    case ITEM_COAL: return BLOCK_COAL_ORE;
+    case ITEM_DIAMOND: return BLOCK_DIAMOND_ORE;
+    case ITEM_REDSTONE_DUST: return BLOCK_REDSTONE_ORE;
+    case ITEM_LAPIS_LAZULI: return BLOCK_LAPIS_ORE;
+    case ITEM_IRON_INGOT: return BLOCK_IRON_ORE;
+    case ITEM_GOLD_INGOT: return BLOCK_GOLD_ORE;
+    case ITEM_STICK: return BLOCK_WOOD;
+    default: return BLOCK_STONE;
     }
-    const int pages = (MINENANO_BLOCK_COUNT + PAGE_SIZE - 1) / PAGE_SIZE;
-    const int page = selected_index / PAGE_SIZE;
-    const int panel_width = fb->width < 224 ? fb->width - 8 : 224;
-    /* Reserve a row for non-placeable Beta drops. Keeping them outside the
-       block grid prevents item IDs from ever being interpreted as blocks. */
-    const int panel_height = 43 + GRID_ROWS * cell_height + 84;
-    const int left = (fb->width - panel_width) / 2;
-    const int top = (fb->height - panel_height) / 2;
-    draw_panel(fb, left, top, panel_width, panel_height);
-    draw_text(fb, left + 10, top + 8, "INVENTORY", TEXT_GOLD, 2);
-    char page_label[16];
-    snprintf(page_label, sizeof(page_label), "%d-%d", page + 1, pages);
-    draw_text(fb, left + panel_width - 10 - text_width(page_label, 1),
-              top + 9, page_label, 0x9fb0ba, 1);
-    const int first = page * PAGE_SIZE;
-    const int visible = MINENANO_BLOCK_COUNT - first < PAGE_SIZE
-                            ? MINENANO_BLOCK_COUNT - first : PAGE_SIZE;
-    for (int slot = 0; slot < visible; ++slot) {
-        const int index = first + slot;
-        const uint8_t id = MINENANO_BLOCK_LIST[index];
-        const int col = slot % GRID_COLUMNS;
-        const int row = slot / GRID_COLUMNS;
-        const int x = left + 8 + col * cell_width;
-        const int row_top = top + 31 + row * cell_height;
-        const int selected = id == game->selected_block;
-        rectangle(fb, x, row_top, cell_width - 2, cell_height - 2,
-                  selected ? 0x394653 : 0x1a2630);
-        const uint32_t border = selected ? TEXT_GOLD : 0x56636b;
-        rectangle(fb, x, row_top, cell_width - 2, 1, border);
-        rectangle(fb, x, row_top + cell_height - 3, cell_width - 2, 1, border);
-        rectangle(fb, x, row_top, 1, cell_height - 2, border);
-        rectangle(fb, x + cell_width - 3, row_top, 1, cell_height - 2, border);
-        draw_item_icon(fb, x + 2, row_top + 2, id);
-        draw_number(fb, x + 13, row_top + 8, game->inventory[id], TEXT_WHITE);
-        if (selected) {
-            rectangle(fb, x + 1, row_top + 1, cell_width - 4, 1, TEXT_GOLD);
-        }
-    }
-    /* Separator, then the selected block in the larger font: it is the one
-       thing the player is choosing on this screen. */
-    rectangle(fb, left + 6, top + panel_height - 88, panel_width - 12, 1,
-              0x394653);
-    draw_text(fb, left + 8, top + panel_height - 84,
-              game_block_name(game->selected_block), TEXT_GOLD, 2);
-    char tool[32];
-    tool_label(game, tool, sizeof(tool));
-    draw_text_centered(fb, top + panel_height - 70, tool, TEXT_WHITE, 1);
-    char materials[48];
-    snprintf(materials, sizeof(materials), "COAL %02u DIA %02u",
-             (unsigned)game->material_inventory[ITEM_COAL],
-             (unsigned)game->material_inventory[ITEM_DIAMOND]);
-    draw_text_centered(fb, top + panel_height - 56, materials, 0x9fb0ba, 1);
-    snprintf(materials, sizeof(materials), "RED %02u LAP %02u",
-             (unsigned)game->material_inventory[ITEM_REDSTONE_DUST],
-             (unsigned)game->material_inventory[ITEM_LAPIS_LAZULI]);
-    draw_text_centered(fb, top + panel_height - 44, materials, 0x9fb0ba, 1);
-    snprintf(materials, sizeof(materials), "IRON %02u GOLD %02u",
-             (unsigned)game->material_inventory[ITEM_IRON_INGOT],
-             (unsigned)game->material_inventory[ITEM_GOLD_INGOT]);
-    draw_text_centered(fb, top + panel_height - 32, materials, 0x9fb0ba, 1);
-    snprintf(materials, sizeof(materials), "STICK %02u FLINT %02u",
-             (unsigned)game->material_inventory[ITEM_STICK],
-             (unsigned)game->material_inventory[ITEM_FLINT]);
-    draw_text_centered(fb, top + panel_height - 20, materials, 0x9fb0ba, 1);
-    draw_text_centered(fb, top + panel_height - 8,
-                       "D PAD MOVE  B CLOSE", 0x9fb0ba, 1);
 }
 
 static const char *recipe_material_name(uint8_t id) {
@@ -1612,36 +1582,156 @@ static unsigned recipe_inventory_count(const Game *game,
 
 static uint8_t recipe_preview_block(const RecipeIngredient *ingredient) {
     if (ingredient->kind == RECIPE_BLOCK) return ingredient->id;
-    switch (ingredient->id) {
-    case ITEM_COAL: return BLOCK_COAL_ORE;
-    case ITEM_DIAMOND: return BLOCK_DIAMOND_ORE;
-    case ITEM_REDSTONE_DUST: return BLOCK_REDSTONE_ORE;
-    case ITEM_LAPIS_LAZULI: return BLOCK_LAPIS_ORE;
-    case ITEM_IRON_INGOT: return BLOCK_IRON_ORE;
-    case ITEM_GOLD_INGOT: return BLOCK_GOLD_ORE;
-    case ITEM_STICK: return BLOCK_WOOD;
-    default: return BLOCK_STONE;
+    return material_icon_block(ingredient->id);
+}
+
+static const struct {
+    uint8_t id;
+    const char *name;
+} inventory_materials[] = {
+    {ITEM_COAL, "COAL"},         {ITEM_DIAMOND, "DIAMOND"},
+    {ITEM_REDSTONE_DUST, "REDSTONE"}, {ITEM_LAPIS_LAZULI, "LAPIS"},
+    {ITEM_IRON_INGOT, "IRON"},   {ITEM_GOLD_INGOT, "GOLD"},
+    {ITEM_STICK, "STICK"},       {ITEM_FLINT, "FLINT"},
+};
+#define INVENTORY_MATERIAL_COUNT \
+    ((int)(sizeof(inventory_materials) / sizeof(inventory_materials[0])))
+
+static const char *const inventory_tab_names[INVENTORY_TAB_COUNT] = {
+    "BLOCKS", "ITEMS", "CRAFT"};
+
+/* Tab bar. It replaces the old "INVENTORY" title rather than sitting under it:
+   a title line costs a whole row of content on this screen, and the tab that
+   is lit already says which pane the player is looking at. */
+static void draw_inventory_tabs(Fbdev *fb, int left, int top, int width,
+                                int active) {
+    const int tab_width = width / INVENTORY_TAB_COUNT;
+    for (int i = 0; i < INVENTORY_TAB_COUNT; ++i) {
+        const int x = left + i * tab_width;
+        const int w = i == INVENTORY_TAB_COUNT - 1 ? width - i * tab_width
+                                                   : tab_width;
+        const int on = i == active;
+        rectangle(fb, x, top, w - 2, 15, on ? 0x394653 : 0x1a2630);
+        if (on) rectangle(fb, x, top + 13, w - 2, 2, TEXT_GOLD);
+        const int tw = text_width(inventory_tab_names[i], 1);
+        draw_text(fb, x + (w - 2 - tw) / 2, top + 4, inventory_tab_names[i],
+                  on ? TEXT_GOLD : 0x9fb0ba, 1);
     }
 }
 
-static void draw_crafting(Fbdev *fb, const Game *game) {
+static void draw_inventory_blocks(Fbdev *fb, const Game *game, int left,
+                                  int top, int width) {
+    enum {
+        GRID_COLUMNS = 8,
+        GRID_ROWS = 6,
+        PAGE_SIZE = GRID_COLUMNS * GRID_ROWS
+    };
+    const int cell_width = (width - 4) / GRID_COLUMNS;
+    const int cell_height = 22;
+    int selected_index = 0;
+    for (int i = 0; i < MINENANO_BLOCK_COUNT; ++i) {
+        if (MINENANO_BLOCK_LIST[i] == game->selected_block) {
+            selected_index = i;
+            break;
+        }
+    }
+    const int pages = (MINENANO_BLOCK_COUNT + PAGE_SIZE - 1) / PAGE_SIZE;
+    const int page = selected_index / PAGE_SIZE;
+    char page_label[16];
+    snprintf(page_label, sizeof(page_label), "%d-%d", page + 1, pages);
+    draw_text(fb, left + width - text_width(page_label, 1) - 4, top, page_label,
+              0x9fb0ba, 1);
+    const int first = page * PAGE_SIZE;
+    const int visible = MINENANO_BLOCK_COUNT - first < PAGE_SIZE
+                            ? MINENANO_BLOCK_COUNT - first : PAGE_SIZE;
+    const int grid_x = left + 2, grid_y = top + 10;
+    for (int slot = 0; slot < visible; ++slot) {
+        const int index = first + slot;
+        const uint8_t id = MINENANO_BLOCK_LIST[index];
+        const int col = slot % GRID_COLUMNS;
+        const int row = slot / GRID_COLUMNS;
+        const int x = grid_x + col * cell_width;
+        const int y = grid_y + row * cell_height;
+        const int selected = id == game->selected_block;
+        rectangle(fb, x, y, cell_width - 2, cell_height - 3,
+                  selected ? 0x394653 : 0x1a2630);
+        const uint32_t border = selected ? TEXT_GOLD : 0x56636b;
+        rectangle(fb, x, y, cell_width - 2, 1, border);
+        rectangle(fb, x, y + cell_height - 4, cell_width - 2, 1, border);
+        rectangle(fb, x, y, 1, cell_height - 3, border);
+        rectangle(fb, x + cell_width - 3, y, 1, cell_height - 3, border);
+        draw_item_icon(fb, x + 3, y + 3, id);
+        draw_number(fb, x + 14, y + 9, game->inventory[id], TEXT_WHITE);
+    }
+    /* The selected block in the larger font, plus the tool that mines it: the
+       one thing the player is choosing on this pane. */
+    const int detail_y = grid_y + GRID_ROWS * cell_height + 6;
+    rectangle(fb, left + 2, detail_y - 4, width - 4, 1, 0x394653);
+    draw_text(fb, left + 2, detail_y, game_block_name(game->selected_block),
+              TEXT_GOLD, 2);
+    char tool[32];
+    tool_label(game, tool, sizeof(tool));
+    draw_text(fb, left + 2, detail_y + 16, tool, TEXT_WHITE, 1);
+}
+
+static void draw_inventory_items(Fbdev *fb, const Game *game, int left, int top,
+                                 int width) {
+    const int entry_width = (width - 8) / 2;
+    const int entry_height = 28;
+    for (int i = 0; i < INVENTORY_MATERIAL_COUNT; ++i) {
+        const int col = i % 2, row = i / 2;
+        const int x = left + 2 + col * (entry_width + 4);
+        const int y = top + 10 + row * entry_height;
+        const uint8_t id = inventory_materials[i].id;
+        const unsigned count = game->material_inventory[id];
+        rectangle(fb, x, y, entry_width, entry_height - 5, 0x1a2630);
+        const uint32_t edge = count > 0 ? 0x56636b : 0x2c3740;
+        rectangle(fb, x, y, entry_width, 1, edge);
+        rectangle(fb, x, y + entry_height - 6, entry_width, 1, edge);
+        draw_item_icon(fb, x + 5, y + 7, material_icon_block(id));
+        draw_text(fb, x + 18, y + 4, inventory_materials[i].name,
+                  count > 0 ? TEXT_WHITE : 0x6b7680, 1);
+        char value[16];
+        snprintf(value, sizeof(value), "%02u", count);
+        draw_text(fb, x + 18, y + 14, value,
+                  count > 0 ? TEXT_GOLD : 0x6b7680, 1);
+    }
+}
+
+static void draw_inventory_craft(Fbdev *fb, const Game *game, int left, int top,
+                                 int width, int height) {
     const CraftRecipe *recipe = &MINENANO_CRAFT_RECIPES[game->crafting_selection];
-    const int width = fb->width < 220 ? fb->width - 8 : 212;
-    const int height = 152;
-    const int left = (fb->width - width) / 2;
-    const int top = (fb->height - height) / 2;
-    draw_panel(fb, left, top, width, height);
-    draw_text_centered(fb, top + 8, "CRAFTING TABLE", TEXT_GOLD, 2);
-    char selection[16];
-    snprintf(selection, sizeof(selection), "%u/%u",
-             (unsigned)game->crafting_selection + 1,
-             (unsigned)MINENANO_CRAFT_RECIPE_COUNT);
-    draw_text(fb, left + width - text_width(selection, 1) - 8, top + 12,
-              selection, 0x9fb0ba, 1);
-    draw_text_centered(fb, top + 28, recipe->name, TEXT_WHITE, 1);
+    const int ready = game_can_craft_recipe(game, game->crafting_selection);
+    const int name_width = text_width(recipe->name, 1);
+    /* The verdict as a bordered chip rather than a bare word in the corner:
+       it is the answer to the only question this pane asks, and a box reads at
+       arm's length on a 240x240 panel where a 1x word does not. "MISSING"
+       rather than "NEED ITEMS" so the chip stays narrow enough to leave the
+       recipe name its room. */
+    const char *const verdict = ready ? "READY" : "MISSING";
+    const uint32_t verdict_color = ready ? 0x87d68b : TEXT_BAD;
+    const int verdict_width = text_width(verdict, 1);
+    draw_text(fb, left + 2, top + 2, recipe->name, TEXT_WHITE, 1);
+    const int chip_x = left + width - verdict_width - 8;
+    rectangle(fb, chip_x, top, verdict_width + 6, 11, 0x1a2630);
+    rectangle(fb, chip_x, top, verdict_width + 6, 1, verdict_color);
+    rectangle(fb, chip_x, top + 10, verdict_width + 6, 1, verdict_color);
+    rectangle(fb, chip_x, top, 1, 11, verdict_color);
+    rectangle(fb, chip_x + verdict_width + 5, top, 1, 11, verdict_color);
+    draw_text(fb, chip_x + 3, top + 3, verdict, verdict_color, 1);
+    if (name_width + verdict_width + 44 < width) {
+        char selection[16];
+        snprintf(selection, sizeof(selection), "%u/%u",
+                 (unsigned)game->crafting_selection + 1,
+                 (unsigned)MINENANO_CRAFT_RECIPE_COUNT);
+        draw_text(fb, left + (width - text_width(selection, 1)) / 2, top + 2,
+                  selection, 0x9fb0ba, 1);
+    }
 
     const int cell = 15, gap = 2;
-    const int grid_x = left + 22, grid_y = top + 45;
+    const int grid_size = 3 * cell + 2 * gap;
+    const int grid_x = left + 8;
+    const int grid_y = top + 16;
     for (int slot = 0; slot < 9; ++slot) {
         const int x = grid_x + (slot % 3) * (cell + gap);
         const int y = grid_y + (slot / 3) * (cell + gap);
@@ -1653,39 +1743,84 @@ static void draw_crafting(Fbdev *fb, const Game *game) {
             draw_item_icon(fb, x + 3, y + 3, recipe_preview_block(ingredient));
         }
     }
-    draw_text(fb, left + 80, top + 65, "->", TEXT_GOLD, 2);
+    const int arrow_x = grid_x + grid_size + 12;
+    const int out_x = arrow_x + 22;
+    draw_text(fb, arrow_x, grid_y + 20, "->", TEXT_GOLD, 2);
     if (recipe->output_kind == RECIPE_BLOCK) {
-        draw_item_icon(fb, left + 116, top + 61, recipe->output_id);
-        draw_number(fb, left + 128, top + 65, recipe->output_count, TEXT_WHITE);
+        draw_item_icon(fb, out_x, grid_y + 16, recipe->output_id);
+        draw_number(fb, out_x + 12, grid_y + 20, recipe->output_count,
+                    TEXT_WHITE);
     } else {
-        /* A tool output: name it, because the recipe list now carries the whole
+        /* A tool output: name it, because the recipe list carries the whole
            tool set and "PICKAXE" would be wrong for sixteen of them. */
-        draw_text(fb, left + 108, top + 68,
-                  game_tool_name(TOOL_OUTPUT_KIND(recipe->output_id)),
-                  TEXT_GOLD, 1);
+        draw_text(fb, out_x - 4, grid_y + 23,
+                  game_tool_name(TOOL_OUTPUT_KIND(recipe->output_id)), TEXT_GOLD,
+                  1);
     }
 
+    int cost_y = grid_y + grid_size + 8;
     char cost[40];
-    int cost_y = top + 99;
     for (uint8_t i = 0; i < recipe->ingredient_count; ++i) {
         const RecipeIngredient *ingredient = &recipe->ingredients[i];
         const char *name = ingredient->kind == RECIPE_BLOCK
                                ? game_block_name(ingredient->id)
                                : recipe_material_name(ingredient->id);
-        snprintf(cost, sizeof(cost), "%s %02u/%02u", name,
-                 recipe_inventory_count(game, ingredient), ingredient->count);
-        draw_text(fb, left + 10, cost_y, cost,
-                  recipe_inventory_count(game, ingredient) >= ingredient->count
-                      ? 0x87d68b : TEXT_BAD, 1);
+        const unsigned have = recipe_inventory_count(game, ingredient);
+        snprintf(cost, sizeof(cost), "%s %02u/%02u", name, have,
+                 ingredient->count);
+        draw_text(fb, left + 2, cost_y, cost,
+                  have >= ingredient->count ? 0x87d68b : TEXT_BAD, 1);
         cost_y += 10;
+        if (cost_y > top + height - 8) break;
     }
-    const int ready = game_can_craft_recipe(game, game->crafting_selection);
-    draw_text(fb, left + width - text_width(ready ? "READY" : "NEED ITEMS", 1) - 10,
-              top + 101, ready ? "READY" : "NEED ITEMS",
-              ready ? 0x87d68b : TEXT_BAD, 1);
-    draw_text_centered(fb, top + height - 24, "UP DOWN RECIPE   LEFT RIGHT PAGE",
+}
+
+/* The shared frame: panel, tab bar, the active pane, the control hint. Both
+   entry points draw through here, so the crafting-table screen and the
+   inventory's craft pane cannot drift apart. */
+static void draw_inventory_screen(Fbdev *fb, const Game *game, int tab) {
+    if (tab < 0 || tab >= INVENTORY_TAB_COUNT) tab = INVENTORY_TAB_BLOCKS;
+    const int width = fb->width < 240 ? fb->width - 8 : 232;
+    const int height = fb->height < 240 ? fb->height - 12 : 228;
+    const int left = (fb->width - width) / 2;
+    const int top = (fb->height - height) / 2;
+    draw_panel(fb, left, top, width, height);
+    draw_inventory_tabs(fb, left + 4, top + 6, width - 8, tab);
+    const int content_top = top + 26;
+    const int content_height = height - 26 - 18;
+    switch (tab) {
+        case INVENTORY_TAB_ITEMS:
+            draw_inventory_items(fb, game, left + 4, content_top, width - 8);
+            break;
+        case INVENTORY_TAB_CRAFT:
+            draw_inventory_craft(fb, game, left + 4, content_top, width - 8,
+                                 content_height);
+            break;
+        default:
+            draw_inventory_blocks(fb, game, left + 4, content_top, width - 8);
+            break;
+    }
+    /* The hint has to name the keys that exist on THIS pane. The craft pane is
+       the one screen in the game where up/down and left/right do different
+       things (one recipe vs a page of them), and it was the only pane whose
+       hint did not mention navigation at all — a player who opened it from a
+       table had no way to learn that the recipe could be changed. */
+    draw_text_centered(fb, top + height - 15,
+                       tab == INVENTORY_TAB_CRAFT
+                           ? "UP DN RECIPE  LEFT RIGHT PAGE  A MAKE  B CLOSE"
+                           : "D PAD MOVE  SELECT TAB  B CLOSE",
                        0x9fb0ba, 1);
-    draw_text_centered(fb, top + height - 13, "A MAKE   B CLOSE", 0x9fb0ba, 1);
+}
+
+static void draw_inventory(Fbdev *fb, const Game *game) {
+    draw_inventory_screen(fb, game, game->inventory_tab);
+}
+
+/* Standing at a crafting table opens the same screen on its craft pane. There
+   is one recipe browser in the program, not two that can drift apart: this
+   entry point differs from the inventory's only in which tab it starts on. */
+static void draw_crafting(Fbdev *fb, const Game *game) {
+    draw_inventory_screen(fb, game, INVENTORY_TAB_CRAFT);
 }
 
 static void draw_furnace(Fbdev *fb, const Game *game) {
@@ -2938,6 +3073,30 @@ static int cast_impl(const Game *game, float rx, float ry, float rz,
        Y-section crossing (Y-step branch), chunk change (new-column block) and
        any jump landing (section-skip or entry-simulation). */
     int ent_valid = 0;
+    /* Conditional occupancy cache (FASE conditional occupancy). The section a
+       cell belongs to is the pair (column, y>>4). The column only changes on a
+       chunk re-resolve and y>>4 only changes on a Y step, a jump or the loop
+       entry — and the loop already visits every one of those. Holding the flag
+       in a register therefore removes a shift, a pointer dereference and an L1
+       byte load from every DDA iteration, without removing any jump: the walk
+       still skips exactly the same sections, in exactly the same cells, so the
+       frame is unchanged by construction.
+       OCC_REFRESH() is the only writer. Its call sites are the loop entry, the
+       Y-section crossing, the column re-resolve and every jump that moves the
+       walk to a different cell — the same events the entry-test state
+       (`ent_valid`) is invalidated on, plus the vertical-skip adoption below,
+       which historically adopted a simulated position without invalidating
+       anything. A stale flag is not a slow frame but a hole in the image (an
+       "all air" section that is not all air lets the ray pass through solid
+       blocks), which is why a testing build re-derives the flag every
+       iteration and counts disagreements in `occ_stale`. */
+    int occ_empty = 0;
+#define OCC_REFRESH()                                                     \
+    do {                                                                  \
+        occ_empty = view.section_empty != NULL &&                         \
+                    view.section_empty[y >> 4] != 0;                      \
+    } while (0)
+    OCC_REFRESH();
     for (int step = 0; step < step_budget; ++step) {
         LOD_STAT(0, 1);
 #ifdef MINENANO_TESTING
@@ -2948,11 +3107,28 @@ static int cast_impl(const Game *game, float rx, float ry, float rz,
 #endif
         /* Occupancy skip: a section flagged "all air" contains nothing a ray
            can hit, so treat the cell as air (the hit tests below then fall
-           through untouched) and advance straight to the section exit. */
-        const int skipping = section_skip &&
-                             view.section_empty != NULL &&
-                             view.section_empty[y >> 4] != 0;
+           through untouched) and advance straight to the section exit. The
+           flag is the cached one; OCC_REFRESH() keeps it in step with the
+           section the walk is standing on. With the cache off the original
+           per-iteration read is restored verbatim, which is what makes the
+           A/B a byte-identity test and the off arm a reproduction of the
+           pre-change renderer. */
+        const int skipping =
+            occ_cache_enabled
+                ? (section_skip && occ_empty)
+                : (section_skip && view.section_empty != NULL &&
+                   view.section_empty[y >> 4] != 0);
 #ifdef MINENANO_TESTING
+        /* Invariant check (see the cache comment above): the cached flag must
+           equal a fresh read of the section table for the cell the walk is
+           standing on. A stale 1 lets a ray pass through solid blocks, so this
+           counter — not the frame comparison — is what proves the refresh
+           sites are complete. Off in every shipping build. */
+        if (occ_check_enabled) {
+            const int fresh = view.section_empty != NULL &&
+                              view.section_empty[y >> 4] != 0;
+            if (fresh != occ_empty) ++lod_stats.occ_stale;
+        }
         /* What the occupancy test had to read, and what it found: every
            iteration pays the load when the table is resolved, and only the
            all-air ones can turn into a jump. */
@@ -3121,8 +3297,14 @@ static int cast_impl(const Game *game, float rx, float ry, float rz,
            be missed by the ray, and a miss has to keep marching — the same
            contract the cutout branch above already implements for sprites.
            The torch never arrives here: it is a cutout and was settled above,
-           and it is non-solid, so it neither stops a ray nor blocks a body. */
-        if (solid && shape_hit_enabled && !shape_is_full(id)) {
+           and it is non-solid, so it neither stops a ray nor blocks a body.
+           SHAPE_KIND_NONE blocks (fluids, and plants when the cutout path is
+           off) have no geometry to test: the cell itself stops the ray, which
+           is the pre-shapes behavior and the same contract game_ray_target
+           implements. Without this guard water reports zero boxes and the ray
+           marches straight through the sea to the seabed. */
+        if (solid && shape_hit_enabled && !shape_is_full(id) &&
+            shape_kind(id) != SHAPE_KIND_NONE) {
             ShapeBox boxes[SHAPE_MAX_BOXES];
             const uint8_t smeta = (view.meta != NULL) ? view.meta[index] : 0u;
             const int nboxes = shape_boxes(id, smeta, boxes, SHAPE_MAX_BOXES);
@@ -3343,6 +3525,7 @@ static int cast_impl(const Game *game, float rx, float ry, float rz,
                             entered_step = nstep;
                             entry_jumped = 1;
                             ent_valid = 0;
+                            OCC_REFRESH();
 #ifdef MINENANO_TESTING
                             if (lod_stats_enabled) {
                                 if (simmed > 1) {
@@ -3431,6 +3614,7 @@ static int cast_impl(const Game *game, float rx, float ry, float rz,
                 /* Section-skip jump lands one cell past the section face: the
                    next voxel starts a new section traversal. */
                 ent_valid = 0;
+                OCC_REFRESH();
 #ifdef MINENANO_TESTING
                 branch = "skip";
 #endif
@@ -3535,6 +3719,17 @@ static int cast_impl(const Game *game, float rx, float ry, float rz,
                         branch = "vsim";
 #endif
                         jumped = 1;
+                        /* The simulated position can sit in a different section
+                           — or a different column — than the one the entry-test
+                           state and the occupancy cache were taken from. Both
+                           are invalidated here. This path historically adopted
+                           the position without clearing `ent_valid`, which was
+                           harmless while that flag only suppressed an
+                           optimisation; a stale occupancy flag is not, so the
+                           refresh is mandatory even though this prototype is
+                           off by default. */
+                        ent_valid = 0;
+                        OCC_REFRESH();
                     } else {
                         /* simmed==1: adopt the single simulated step (identical
                            to what the single-cell path below would do) so the
@@ -3556,6 +3751,8 @@ static int cast_impl(const Game *game, float rx, float ry, float rz,
                         branch = "vsim1";
 #endif
                         jumped = 1;
+                        ent_valid = 0;
+                        OCC_REFRESH();
                     }
                 }
             }
@@ -3565,7 +3762,14 @@ static int cast_impl(const Game *game, float rx, float ry, float rz,
                exit_t/plane_t via origin division differs by 1 ulp from the
                stepwise accumulation, flipping atlas texel 6->7 at frac
                0.4375). Kept for the record; the bit-exact simulation above
-               is the tested path. */
+               is the tested path.
+               RE-ENABLING THIS REQUIRES BOOKKEEPING: the whole block is dead
+               behind `0 &&`, and none of its four adoption sites (the
+               `jumped = 1` lines below) invalidates `ent_valid` or refreshes
+               the occupancy cache. A stale occupancy flag is not a slow frame
+               but a hole in the image, so each adoption must set
+               `ent_valid = 0;` and call OCC_REFRESH() like the two live
+               vertical-skip adoptions above do. */
             /* Vertical empty-band skip (FASE vertical skip).
                Safety proof: section_min/max are the global extremes over ALL
                X/Z of this 16^3 section (world.c, conservative: expanded on
@@ -3856,8 +4060,12 @@ static int cast_impl(const Game *game, float rx, float ry, float rz,
                    on the chunk check below (section X/Z == chunk). One
                    mask+compare, Y steps only. */
                 if (((y & 15) == 0 && sy > 0) ||
-                    ((y & 15) == 15 && sy < 0))
+                    ((y & 15) == 15 && sy < 0)) {
                     ent_valid = 0;
+                    /* y>>4 changed, and a Y step is the only ordinary step
+                       that can move the walk into another section. */
+                    OCC_REFRESH();
+                }
             } else {
 #ifdef MINENANO_TESTING
                 branch = "z";
@@ -3915,6 +4123,10 @@ static int cast_impl(const Game *game, float rx, float ry, float rz,
                                        distance, hit_bx, hit_by, hit_bz);
             }
             blocks = view.blocks;
+            /* The cached flag belonged to the previous column's occupancy
+               table, so the refresh has to follow the resolve — which is why
+               it is not next to the `ent_valid = 0` above. */
+            OCC_REFRESH();
             rebuild = 1;
         }
         if (rebuild || !index_incremental_enabled)
@@ -3922,6 +4134,7 @@ static int cast_impl(const Game *game, float rx, float ry, float rz,
                     (size_t)(x & 15) +
                     (size_t)(y >> 4) * (size_t)WORLD_SECTION_BLOCKS;
     }
+#undef OCC_REFRESH
     LOD_STAT_RAY(miss_budget);
     LOD_STAT_STEPS(step_budget);
 #ifdef MINENANO_TESTING
@@ -4332,116 +4545,6 @@ static void draw_break_particles(uint32_t *target, int w, int h,
         }
     }
 }
-/* Draws the living crowd: up to MOB_POOL_LIMIT upright billboards, projected
-   through the same camera basis as the world, with one occlusion ray each —
-   the mob hides behind geometry exactly like a particle fragment does.
-   Cheap by construction: idle mobs never move and the loop touches each slot
-   once. Lives with the debris under the HUD overlays for the same reason: a
-   test that compares world pixels calls the layer off along with them. */
-static void draw_mobs(uint32_t *target, int w, int h, const Game *game) {
-    const float cos_p = cosf(game->pitch);
-    const float sin_p = sinf(game->pitch);
-    const float sin_y = sinf(game->yaw);
-    const float cos_y = cosf(game->yaw);
-    const float fw_x = sin_y * cos_p;
-    const float fw_y = sin_p;
-    const float fw_z = cos_y * cos_p;
-    const float rt_x = cos_y * 0.68f;
-    const float rt_z = -sin_y * 0.68f;
-    const float up_x = -sin_y * sin_p * 0.68f;
-    const float up_y = cos_p * 0.68f;
-    const float up_z = -cos_y * sin_p * 0.68f;
-    const float half_w = (float)w * 0.5f;
-    const float half_h = (float)h * 0.5f;
-
-    for (int i = 0; i < MOB_POOL_LIMIT; ++i) {
-        const Mob *const mob = &game->mobs.mobs[i];
-        if ((mob->flags & MOB_FLAG_ALIVE) == 0u) continue;
-        /* A two-block body: feet at mob->y, the chest as the anchor so the
-           sprite sits on the ground instead of floating above it. */
-        const float ax = mob->x + 0.5f;
-        const float ay = mob->y + 0.8f;
-        const float az = mob->z + 0.5f;
-        const float dx = ax - game->x;
-        const float dy = ay - game->y;
-        const float dz = az - game->z;
-        const float depth = dx * fw_x + dy * fw_y + dz * fw_z;
-        if (depth <= 0.05f || depth > ray_fog_distance) continue;
-        const float right = dx * rt_x + dz * rt_z;
-        const float up = dx * up_x + dy * up_y + dz * up_z;
-        const int sx = (int)(half_w + (right / depth) * half_w);
-        const int sy = (int)(half_h - (up / depth) * half_h);
-        if (sx < 0 || sx >= w || sy < 0 || sy >= h) continue;
-
-        const float inv_depth = 1.0f / depth;
-        uint8_t occluder;
-        int axis = 0, step = 0;
-        float distance = 0.0f;
-        int bx = 0, by = 0, bz = 0;
-        if (cast(game, dx * inv_depth, dy * inv_depth, dz * inv_depth, 1, NULL,
-                 &occluder, &axis, &step, &distance, &bx, &by, &bz) &&
-            distance < depth - 0.05f)
-            continue;
-
-        /* A 6x8 two-texel-tall silhouette: 3 blocks of body over 3 of legs,
-           cut narrow at the head. The palette is fixed per family, so the
-           passives and the hostiles read differently at a glance on 240x240:
-           pink pigs, dark cows, white sheep, white chickens, green zombies,
-           grey skeletons, green creepers, dark spiders. */
-        static const uint32_t mob_body[MOB_TYPE_COUNT] = {
-            0, 0xe89aa0u, 0x4a3828u, 0xdcd8c8u, 0xf0f0f0u,
-            0x3a7d3au, 0xb8b8b8u, 0x2e8b2eu, 0x2a1f1au
-        };
-        static const uint32_t mob_legs[MOB_TYPE_COUNT] = {
-            0, 0xc47a80u, 0x2e2018u, 0xb8b4a8u, 0xd8a020u,
-            0x2a5d2au, 0x888888u, 0x1e5b1eu, 0x141014u
-        };
-        static const uint32_t mob_eyes[MOB_TYPE_COUNT] = {
-            0, 0x101010u, 0x101010u, 0x101010u, 0xe06000u,
-            0xa02020u, 0x000000u, 0x000000u, 0xd02020u
-        };
-        const uint32_t body = mob_body[mob->type];
-        const uint32_t legs = mob_legs[mob->type];
-        if (!body) continue;
-        /* perspective-ish size: a body half a block wide at `depth` blocks. */
-        const int half =
-            (int)(0.30f / depth * half_w) < 1 ? 1
-                                              : (int)(0.30f / depth * half_w);
-        const int leg_rows = half > 1 ? half : 1;
-        const int head_rows = half > 1 ? 1 : 0;
-        const int rows = leg_rows + half + head_rows;
-        /* Hurt flash: one pale frame so a landed swing is unmistakable. */
-        const int hurt = mob->hurt_timer > 0.0f;
-        /* Facing ticks: the feet shuffle one row per half block walked. */
-        const int step_phase = ((int)(mob->anim * 4.0f) & 1) == 0 ? -1 : 1;
-        for (int row = 0; row < rows; ++row) {
-            const int py = sy + row - (leg_rows + half - 1);
-            if (py < 0 || py >= h) continue;
-            const int in_body = row >= leg_rows;
-            for (int col = -half; col <= half; ++col) {
-                const int narrow =
-                    in_body && half > 1 && (col == -half || col == half);
-                if (narrow && ((col + row) & 1)) continue;
-                const int px = sx + col;
-                if (px < 0 || px >= w) continue;
-                uint32_t color = in_body ? body : legs;
-                if (!in_body && half > 0 && row == 0)
-                    color = legs;   /* feet land in the leg color */
-                if (in_body && ((col == step_phase && row < leg_rows + 1) ||
-                                (col == -step_phase && row == leg_rows)))
-                    color = mob_eyes[mob->type]
-                                ? lerp_rgb(color, 0x000000u, 96)
-                                : color;
-                if (in_body && half > 1 && row == leg_rows + half - 1 &&
-                    (col == -1 || col == 0))
-                    color = mob_eyes[mob->type] ? mob_eyes[mob->type] : color;
-                if (hurt) color = lerp_rgb(color, 0xffffffu, 192);
-                target[(size_t)py * w + px] = color;
-            }
-        }
-    }
-}
-
 
 /* Draws the held block as a scaled tile with a lit top edge and a shaded
    right face. The shading is applied per texel, so the world behind the
@@ -4803,8 +4906,6 @@ void voxel_renderer_draw(Fbdev *fb, const Game *game) {
 
     /* Debris sits between the world and the HUD overlays. */
     if (hud_enabled) draw_break_particles(target, w, h, game);
-    /* The living crowd sits on top of the debris, under everything else. */
-    if (hud_enabled) draw_mobs(target, w, h, game);
 
     /* The first-person view model sits above the world and the debris but
        below the panels, so an open menu never shows a hand behind it. */

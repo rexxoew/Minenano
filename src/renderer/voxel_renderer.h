@@ -294,6 +294,15 @@ typedef struct {
        when no fallback prefix is pending. Appended last. */
     uint64_t water_recast_inside_cells;
     uint64_t water_recast_behind_cells;
+    /* Conditional occupancy cache audit (FASE conditional occupancy).
+       `occ_stale` counts detailed-walk iterations where the cached "section is
+       all air" flag disagreed with a fresh read of the section table for the
+       cell the walk was standing on. It is only ever incremented while
+       `voxel_renderer_set_occ_check(1)` is on. Zero over a long sweep of poses
+       is the correctness argument for the cache; a non-zero value means an
+       OCC_REFRESH() site in cast_impl is missing. Appended last for the usual
+       CSV-column reason. */
+    uint64_t occ_stale;
 } LodStats;
 void voxel_renderer_reset_lod_stats(void);
 void voxel_renderer_get_lod_stats(LodStats *out);
@@ -366,6 +375,20 @@ void voxel_renderer_set_index_incremental(int enabled);
    Test-only setter; the flag itself lives outside the guard so the shipping
    loop can read it as a folded constant. */
 void voxel_renderer_set_vertical_skip(int enabled);
+/* Occupancy-cache invariant check (FASE conditional occupancy). On, the
+   detailed walk re-derives the "section is all air" flag from the section
+   table on every iteration and counts a disagreement in
+   `LodStats.occ_stale`. Zero over a sweep of poses is the proof that the
+   cache's refresh sites are complete; a non-zero value means a stale flag,
+   which would let a ray pass through solid blocks. Off by default and only
+   reachable from a test build. */
+void voxel_renderer_set_occ_check(int enabled);
+/* Conditional occupancy cache (FASE conditional occupancy, ADOPTED, default
+   ON). Off restores the per-iteration `view.section_empty[y >> 4]` read, which
+   is byte-for-byte the pre-change renderer, so a test can require identical
+   frames. Only a test build has the setter; the shipping path never turns it
+   off. */
+void voxel_renderer_set_occ_cache(int enabled);
 /* Conditional section-entry vertical occupancy (FASE section-entry, prototype
    default OFF). Test-only setter; flag outside the guard (folds away). */
 void voxel_renderer_set_section_entry_vertical(int enabled);

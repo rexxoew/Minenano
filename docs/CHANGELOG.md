@@ -1,5 +1,34 @@
 # Changelog
 
+## Iteration 47 — remoção total dos mobs (2026-09-28)
+
+**Mobs removidos 100%.** A simulação (`mobs.c`) estava correta e coberta por
+testes; o desenho não estava. `draw_mobs()` pintava um billboard 2D chapado,
+sempre de frente para a câmera, com **um único raio de oclusão** disparado no
+peito do mob. Dois defeitos visíveis no aparelho: a 20 blocos o sprite colapsa
+em 3x2 pixels (sem cabeça, sem pernas — o "quadrado flutuante"), e todo pixel
+fora do raio central era pintado por cima do terreno sem teste, então um mob com
+o peito visível por cima de um muro aparecia inteiro, inclusive atrás do muro.
+
+Removido em vez de reescrito, por decisão do usuário: um corpo 3D de verdade
+exige interseção raio-vs-caixa dentro do DDA do renderer, que é uma fase de
+render própria (e precisa de medição no Nano) — não uma mudança de dados.
+
+Apagados: `src/game/mobs.c`, `src/game/mobs.h`, `tests/test_mobs.c`,
+`draw_mobs()` e sua chamada em `voxel_renderer.c`, todo o wiring em `game.c`
+(callbacks de mundo, `mobs_update_game`, `mob_melee_damage`, `mob_is_night` e o
+golpe antes da escavação), os campos `MobPool mobs` / `mob_spawn_timer` /
+`mobs_enabled` em `game.h`, a linha `game.mobs_enabled = 1` em `main.c`, o
+cenário `mobs` do playtest, os dois helpers que só existiam para mobs
+(`ground_support_y`, `game_line_of_sight`) e `mobs.c` de todos os scripts de
+build. Docs atualizados: README, ARCHITECTURE, LIMITATIONS, ROADMAP, CONTROLS,
+TESTING e PLAYTEST_SESSION. Suíte host verde; nenhum símbolo de mob restante em
+`src/` ou `tests/`.
+
+**Efeito no jogo:** o mundo fica silencioso e a pressão de sobrevivência passa a
+ser só ambiental (queda, afogamento) — comer nunca drenou, a vida regenera e não
+há áudio, então a noite nunca teve feedback além dos pixels.
+
 ## Iteration 46 — plant break fix, sliding windows, biome tint blend (2026-09-27)
 
 **Bug (regressão do commit shapes): grama/cogumelos não quebravam.** A mira

@@ -174,6 +174,42 @@ int main(int argc, char **argv) {
         game.furnace_open = 1;
     } else if (argc > 6 && strcmp(argv[6], "inventory") == 0) {
         game.inventory_open = 1;
+        game.inventory_tab = INVENTORY_TAB_BLOCKS;
+        game.inventory[BLOCK_COBBLESTONE] = 64;
+        game.inventory[BLOCK_PLANKS] = 32;
+        game.inventory[BLOCK_DIRT] = 12;
+        game.inventory[BLOCK_TORCH] = 8;
+        game.material_inventory[ITEM_COAL] = 21;
+        game.material_inventory[ITEM_DIAMOND] = 3;
+        game.material_inventory[ITEM_IRON_INGOT] = 7;
+        game.material_inventory[ITEM_STICK] = 14;
+    } else if (argc > 6 && strcmp(argv[6], "items") == 0) {
+        /* The material pane, which used to be four lines of 1x text under the
+           block grid. */
+        game.inventory_open = 1;
+        game.inventory_tab = INVENTORY_TAB_ITEMS;
+        game.material_inventory[ITEM_COAL] = 21;
+        game.material_inventory[ITEM_DIAMOND] = 3;
+        game.material_inventory[ITEM_REDSTONE_DUST] = 8;
+        game.material_inventory[ITEM_LAPIS_LAZULI] = 0;
+        game.material_inventory[ITEM_IRON_INGOT] = 7;
+        game.material_inventory[ITEM_GOLD_INGOT] = 0;
+        game.material_inventory[ITEM_STICK] = 14;
+        game.material_inventory[ITEM_FLINT] = 2;
+    } else if (argc > 6 && strcmp(argv[6], "craft") == 0) {
+        /* The craft pane reached from the inventory rather than from a table:
+           the point of the tab is that this is the same screen. */
+        game.inventory_open = 1;
+        game.inventory_tab = INVENTORY_TAB_CRAFT;
+        game.crafting_selection = CRAFT_RECIPE_WOOD_STAIRS;
+        game.inventory[BLOCK_PLANKS] = 6;
+    } else if (argc > 6 && strcmp(argv[6], "craftmissing") == 0) {
+        /* The same pane with the ingredients absent: the MISSING chip and the
+           red cost lines are the feedback the player acts on. */
+        game.inventory_open = 1;
+        game.inventory_tab = INVENTORY_TAB_CRAFT;
+        game.crafting_selection = CRAFT_RECIPE_DIAMOND_BLOCK;
+        game.material_inventory[ITEM_DIAMOND] = 2;
     } else if (argc > 6 && strcmp(argv[6], "status") == 0) {
         /* HUD with a status toast, to check feedback legibility. */
         game.status_message = STATUS_SAVED;

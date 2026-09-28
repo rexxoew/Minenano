@@ -19,7 +19,6 @@
  *              survive    fall damage, drowning, death feedback, regen
  *              build      creative mode, one-hit breaks, the whole catalog
  *              craft      table, recipe browser, pickaxe, furnace
- *              mobs       ambient life, the swing, the drop, the damage
  *              all        every scenario in order
  * exit code is the number of defects the session recorded.
  */
@@ -353,7 +352,8 @@ static int column_top(Session *s, int x, int z) {
    is the player's own feet, which the game rightly refuses with "TOO CLOSE",
    and on a column with a plant in it the ray stops at the plant, which is the
    same cell. A neighbour's ground block is neither. */
-static int find_solid_ground(Session *s, int *out_x, int *out_z, int *out_y) {
+static int find_solid_ground(Session *s, int *out_x, int *out_z, int *out_y,
+                             int skip) {
     const int px = minenano_floorf(s->game.x);
     const int pz = minenano_floorf(s->game.z);
     for (int flat_only = 1; flat_only >= 0; --flat_only) {
@@ -376,6 +376,13 @@ static int find_solid_ground(Session *s, int *out_x, int *out_z, int *out_y) {
                                 level = 0;
                         if (!level) continue;
                     }
+                    /* The fall probe retries past unverifiable columns, so it
+                       can skip the first matches instead of always taking
+                       the nearest one. */
+                    if (skip > 0) {
+                        --skip;
+                        continue;
+                    }
                     *out_x = x;
                     *out_z = z;
                     *out_y = y;
@@ -385,25 +392,6 @@ static int find_solid_ground(Session *s, int *out_x, int *out_z, int *out_y) {
         }
     }
     return 0;
-}
-
-/* Feet y a body stands at on this column of the loaded world: the highest
-   solid cell with air above, or -1 when the column has none (an ocean, a
-   column outside the resident window, or an overhang). The oracle answers for
-   the generated world; this answers for the one the player is standing in. */
-static int world_surface_y(const Session *s, int x, int z) {
-    if (x < 1 || x >= WORLD_WIDTH - 1 || z < 1 || z >= WORLD_DEPTH - 1)
-        return -1;
-    if (!s->game.world || !world_chunk_is_ready(s->game.world, x >> 4, z >> 4))
-        return -1;
-    for (int y = WORLD_HEIGHT - 2; y > 1; --y) {
-        const uint8_t block = game_block(&s->game, x, y, z);
-        if (block == BLOCK_WATER || block == BLOCK_FLOWING_WATER) return -1;
-        if (block == BLOCK_AIR) continue;
-        if (game_block(&s->game, x, y + 1, z) != BLOCK_AIR) return -1;
-        return y + 1;
-    }
-    return -1;
 }
 
 /* After the oracle picks a column the player may have left the resident
@@ -705,22 +693,49 @@ static void scenario_survive(Session *s, int *keep_playing) {
     /* Fall damage: drop the player from 20 blocks up, then report what the
        screen says about it. The drop column is solid, dry ground found with
        the generator oracle — a marine spawn turns the fall into a swim, and
-       water cancels fall damage by design. */
+       water cancels fall damage by design.
+       The column is then verified against the live world, not just the
+       oracle: a teleport onto an unverified column can land the player
+       inside geometry (or above a still-streaming one, which reads as
+       bedrock) and ground on the very first frame, exercising no fall at
+       all. Only verified-clear air above verified-solid ground counts. */
     s->game.health = MAX_PLAYER_HEALTH;
     int dropped_from_height = 0;
-    {
+    for (int skip = 0; skip < 6 && !dropped_from_height; ++skip) {
         int gx = 0, gz = 0, gy = 0;
-        if (find_solid_ground(s, &gx, &gz, &gy)) {
-            s->game.x = (float)gx + 0.5f;
-            s->game.z = (float)gz + 0.5f;
-            wait_column_resident(s);
-            s->game.y = (float)gy + 21.0f; /* eye height, ~19 blocks of fall */
-            s->game.fall_start_y = s->game.y + 1.0f;
-            dropped_from_height = 1;
-        } else {
-            note(s, "no solid, dry ground in range; the fall was not exercised");
+        if (!find_solid_ground(s, &gx, &gz, &gy, skip)) break;
+        if (gy + 20 > WORLD_HEIGHT - 2) continue; /* drop must stay in-world */
+        s->game.x = (float)gx + 0.5f;
+        s->game.z = (float)gz + 0.5f;
+        wait_column_resident(s);
+        /* Drain the whole window, not just the standing chunk: any cell on
+           the fall path that is still streaming reads as bedrock and would
+           split the fall into sub-threshold legs (or ground instantly). */
+        {
+            int drained = 0;
+            while (drained < 6000 && !s->game.world_ready) {
+                frame(s);
+                ++drained;
+            }
         }
+        /* World truth for the fall path and the floor. */
+        int clear = 1;
+        for (int y = gy + 2; y <= gy + 20 && clear; ++y)
+            if (game_block(&s->game, gx, y, gz) != BLOCK_AIR) clear = 0;
+        const uint8_t floor = game_block(&s->game, gx, gy, gz);
+        if (!clear || floor == BLOCK_AIR || floor == BLOCK_WATER ||
+            floor == BLOCK_FLOWING_WATER || floor == BLOCK_BEDROCK)
+            continue;
+        /* Re-pin x/z: the drain above ran physics at the old eye height. */
+        s->game.x = (float)gx + 0.5f;
+        s->game.z = (float)gz + 0.5f;
+        s->game.y = (float)gy + 21.0f; /* eye height, ~19 blocks of fall */
+        s->game.fall_start_y = s->game.y + 1.0f;
+        dropped_from_height = 1;
     }
+    if (!dropped_from_height)
+        note(s, "no verifiable dry column in range; the fall was not "
+                "exercised");
     s->game.grounded = 0;
     s->game.vertical_velocity = 0.0f;
     int landing = 0;
@@ -740,8 +755,13 @@ static void scenario_survive(Session *s, int *keep_playing) {
 
     /* Drowning: walk into a real sea and stay under. The sea is found with the
        generator oracle by the shared preview scene, which also re-centres the
-       two caches, so the player arrives the way they would after a long walk. */
-    if (preview_setup_scene(&s->game, "water") != 1)
+       two caches, so the player arrives the way they would after a long walk.
+       Some worlds have no 128-wide sea anywhere (the scene demands water 64
+       blocks out in all four directions) and no pond in reach either; then
+       there is nothing to drown in and the probe stands down instead of
+       reporting the generator. */
+    const int sea_scene = preview_setup_scene(&s->game, "water") == 1;
+    if (!sea_scene)
         note(s, "no sea scene available");
     mark(s, "at the sea");
     capture(s, "21-sea");
@@ -766,7 +786,10 @@ static void scenario_survive(Session *s, int *keep_playing) {
             }
         }
         note(s, "entered the water after %d frames", entering);
-        expect(s, s->game.in_water, "walking into a sea never put the player in it");
+        /* A missing sea is a property of the world, not a defect: only
+           cry when water was actually available (scene or nearby pond). */
+        expect(s, s->game.in_water || !sea_scene,
+                "walking into a sea never put the player in it");
     }
     int wx = 0, wz = 0, wy = 0;
     if (find_surface_water(s, &wx, &wz, &wy)) {
@@ -999,7 +1022,7 @@ static void scenario_craft(Session *s, int *keep_playing) {
        TOO CLOSE, so the sweep stops short of straight down. */
     {
         int gx = 0, gz = 0, gy = 0;
-        if (find_solid_ground(s, &gx, &gz, &gy)) {
+        if (find_solid_ground(s, &gx, &gz, &gy, 0)) {
             s->game.x = (float)gx + 0.5f;
             s->game.z = (float)gz + 0.5f;
             wait_column_resident(s);
@@ -1019,15 +1042,20 @@ static void scenario_craft(Session *s, int *keep_playing) {
     s->game.selected_block = BLOCK_CRAFTING_TABLE;
     const uint32_t blocks_before_table = s->game.changed_blocks;
     int table_placed = 0;
-    for (int attempt = 0; attempt < 8 && !table_placed; ++attempt) {
-        /* Look down four steps, then back up four: a player's search is not
+    for (int attempt = 0; attempt < 12 && !table_placed; ++attempt) {
+        /* Look down six steps, then back up six: a player's search is not
            one-way. A steep look lands on the player's own cell, which the game
            rightly refuses with TOO CLOSE, so a monotonic sweep can march past
            the one angle that works and end up reporting the game for its own
-           bookkeeping. */
-        const int down = attempt < 4;
+           bookkeeping.
+           The holds are long on purpose: at ~0.01 rad/frame the old four
+           short steps stopped near -0.4, where flat ground 5+ m out is past
+           the 5-block reach on seeds whose plateau ends early. Six longer
+           steps reach about -0.9, where the ground is ~2 m out on any flat
+           column the oracle picked — the fiddle a real player does. */
+        const int down = attempt < 6;
         hold(s, down ? RG_BTN_SOUTH : RG_BTN_NORTH);
-        frames(s, 8);
+        frames(s, 12);
         release(s, down ? RG_BTN_SOUTH : RG_BTN_NORTH);
         frames(s, 2);
         /* Nothing in reach, or the player's own cell under the crosshair: the
@@ -1264,256 +1292,6 @@ static void scenario_craft(Session *s, int *keep_playing) {
 }
 
 /* ------------------------------------------------------------------------- */
-/* Scenario: mobs                                                            */
-/* ------------------------------------------------------------------------- */
-
-static const char *mob_name(uint8_t type) {
-    switch (type) {
-        case MOB_PIG: return "PIG";
-        case MOB_COW: return "COW";
-        case MOB_SHEEP: return "SHEEP";
-        case MOB_CHICKEN: return "CHICKEN";
-        case MOB_ZOMBIE: return "ZOMBIE";
-        case MOB_SKELETON: return "SKELETON";
-        case MOB_CREEPER: return "CREEPER";
-        case MOB_SPIDER: return "SPIDER";
-        default: return "NOTHING";
-    }
-}
-
-/* Dry columns with air above, on the two rings a spawn picks from (10 and 17
-   blocks, 24 angles each). The spawn is random over the same area, so this is
-   the probe's own answer to "was there anywhere to put an animal here?": an
-   ocean seed is a fact about the world, not a defect in the game. */
-static int ring_land_columns(const Session *s) {
-    static const float radii[2] = {10.0f, 17.0f};
-    int land = 0;
-    for (int r = 0; r < 2; ++r) {
-        for (int i = 0; i < 24; ++i) {
-            const float angle = (float)i * (6.2831853f / 24.0f);
-            const int x = minenano_floorf(s->game.x + cosf(angle) * radii[r]);
-            const int z = minenano_floorf(s->game.z + sinf(angle) * radii[r]);
-            if (x < 1 || x >= WORLD_WIDTH - 1 || z < 1 || z >= WORLD_DEPTH - 1)
-                continue;
-            for (int y = WORLD_HEIGHT - 2; y > 1; --y) {
-                uint8_t block = BLOCK_AIR;
-                if (worldgen_block_at(s->game.seed, MINENANO_WORLDGEN_VERSION,
-                                      x, y, z, &block) != WORLDGEN_OK)
-                    break;
-                if (block == BLOCK_WATER || block == BLOCK_FLOWING_WATER)
-                    break;   /* an ocean column has no floor to stand on */
-                if (block == BLOCK_AIR) continue;
-                uint8_t above = BLOCK_BEDROCK;
-                if (worldgen_block_at(s->game.seed, MINENANO_WORLDGEN_VERSION,
-                                      x, y + 1, z, &above) == WORLDGEN_OK &&
-                    above == BLOCK_AIR)
-                    ++land;
-                break;
-            }
-        }
-    }
-    return land;
-}
-
-static void scenario_mobs(Session *s, int *keep_playing) {
-    /* 1. A world of its own. The shipping program turns ambient life on at
-       startup (`src/main.c`); this scenario asks for the same switch after the
-       world lands, because everything else in this file needs the quiet,
-       deterministic world and the player does not. */
-    open_title_screen(s);
-    tap(s, RG_BTN_DPAD_DOWN);
-    key(s, RG_BTN_EAST, 1);
-    frame(s);
-    key(s, RG_BTN_EAST, 0);
-    frame(s);
-    wait_ready(s, "mobs world");
-    s->game.mobs_enabled = 1;
-    s->game.day_phase = 0.5f;   /* noon: light is what the passive rule reads */
-    mark(s, "mobs world ready");
-    capture(s, "01-world");
-
-    /* 2. Ambient life. The timer is 20 s and fires three attempts, so a player
-       who stands still expects company inside a couple of minutes; the probe
-       waits eight cycles and only complains when the ring had somewhere to
-       put a body. */
-    int waited = 0;
-    while (waited < 9600 && mobs_alive_count(&s->game.mobs, MOB_NONE) == 0) {
-        frame(s);
-        ++waited;
-    }
-    const int ambient = mobs_alive_count(&s->game.mobs, MOB_NONE);
-    int hostiles = 0;
-    for (int i = 0; i < MOB_POOL_LIMIT; ++i) {
-        const Mob *m = &s->game.mobs.mobs[i];
-        if ((m->flags & MOB_FLAG_ALIVE) == 0u) continue;
-        if (m->type >= MOB_HOSTILE_FIRST) ++hostiles;
-    }
-    note(s, "ambient life: %d alive after %d frames (%.1f s of game time), "
-            "%d of them hostile",
-         ambient, waited, (double)waited * FRAME_SECONDS, hostiles);
-    if (ambient > 0) {
-        for (int i = 0; i < MOB_POOL_LIMIT; ++i) {
-            const Mob *m = &s->game.mobs.mobs[i];
-            if ((m->flags & MOB_FLAG_ALIVE) == 0u) continue;
-            note(s, "  %s at (%.1f, %.1f, %.1f), health %.0f",
-                 mob_name(m->type), m->x, m->y, m->z, m->health);
-        }
-        capture(s, "02-ambient");
-    } else {
-        const int land = ring_land_columns(s);
-        note(s, "no animal appeared; %d dry columns in the two spawn rings",
-             land);
-        expect(s, land < 8,
-               "160 s of daylight with %d columns to stand on produced no "
-               "mob", land);
-    }
-
-    /* 3. The swing. A body in front of the crosshair is what the break button
-       answers, so the body is staged on flat ground the probe clears itself:
-       random spawns sit ten to seventeen blocks away, and what is under test
-       here is the press, the drop and the damage, not the dice. */
-    int ground_x = 0, ground_z = 0, ground_y = 0;
-    if (!find_solid_ground(s, &ground_x, &ground_z, &ground_y)) {
-        defect(s, "no dry ground to stage the swing on");
-        *keep_playing = 1;
-        return;
-    }
-    s->game.x = (float)ground_x + 0.5f;
-    s->game.z = (float)ground_z + 0.5f;
-    s->game.y = (float)(ground_y + 1) + PLAYER_EYE_HEIGHT;
-    s->game.vertical_velocity = 0.0f;
-    s->game.grounded = 1;
-    s->game.yaw = 0.0f;   /* facing +Z: the body stands straight ahead */
-    s->game.pitch = 0.0f;
-    wait_column_resident(s);
-    for (int dz = 1; dz <= 3; ++dz) {
-        (void)game_set_block(&s->game, ground_x, ground_y + 1, ground_z + dz,
-                             BLOCK_AIR);
-        (void)game_set_block(&s->game, ground_x, ground_y + 2, ground_z + dz,
-                             BLOCK_AIR);
-    }
-    memset(&s->game.mobs, 0, sizeof(s->game.mobs));
-    Mob *staged = &s->game.mobs.mobs[0];
-    staged->x = (float)ground_x + 0.5f;
-    staged->y = (float)(ground_y + 1);
-    staged->z = (float)ground_z + 1.5f;
-    staged->type = MOB_SHEEP;
-    staged->health = 8.0f;
-    staged->flags = MOB_FLAG_ALIVE | MOB_FLAG_GROUNDED;
-    frames(s, 2);
-    note(s, "staged %s at (%.1f, %.1f, %.1f) for a player at (%.1f, %.1f, %.1f)",
-         mob_name(staged->type), staged->x, staged->y, staged->z, s->game.x,
-         s->game.y, s->game.z);
-
-    /* It has to reach the screen, not just the pool: the same frame drawn with
-       the body in the pool and without it, pixel for pixel. */
-    {
-        static uint32_t with_body[SESSION_WIDTH * SESSION_HEIGHT];
-        voxel_renderer_draw(&s->fb, &s->game);
-        memcpy(with_body, s->fb.pixels, sizeof(with_body));
-        const MobPool pool = s->game.mobs;
-        memset(&s->game.mobs, 0, sizeof(s->game.mobs));
-        voxel_renderer_draw(&s->fb, &s->game);
-        int drawn = 0;
-        for (size_t i = 0; i < (size_t)SESSION_WIDTH * SESSION_HEIGHT; ++i)
-            if (with_body[i] != s->fb.pixels[i]) ++drawn;
-        s->game.mobs = pool;
-        note(s, "the body owns %d pixels of the frame", drawn);
-        expect(s, drawn > 0, "a mob in the pool drew nothing on screen");
-        capture(s, "03-swing-target");
-    }
-
-    const uint8_t wool_before = s->game.inventory[BLOCK_WOOL];
-    const uint32_t changed_before = s->game.changed_blocks;
-    s->game.break_cooldown = 0.0f;
-    int swings = 0;
-    while (swings < 12 && (staged->flags & MOB_FLAG_ALIVE) != 0u) {
-        tap(s, RG_BTN_TR);   /* the shoulder the mine action lives on */
-        ++swings;
-    }
-    note(s, "eight-health sheep: %d presses, alive=%d, blocks edited %u -> %u",
-         swings, (int)((staged->flags & MOB_FLAG_ALIVE) != 0u), changed_before,
-         s->game.changed_blocks);
-    expect(s, (staged->flags & MOB_FLAG_ALIVE) == 0u,
-           "%d presses on a body in front of the crosshair left it alive",
-           swings);
-    expect(s, s->game.changed_blocks == changed_before,
-           "the swings edited %u blocks while a body was in front",
-           s->game.changed_blocks - changed_before);
-    expect(s, s->game.item_count > 0,
-           "a killed sheep left no drop behind (no other family has an item "
-           "id yet, so this is the only drop the game can make)");
-
-    /* 4. Walking onto the drop: the same button a player uses to get anywhere. */
-    int walked = 0;
-    while (walked < 90 && s->game.inventory[BLOCK_WOOL] == wool_before) {
-        hold(s, RG_BTN_DPAD_UP);
-        frame(s);
-        ++walked;
-    }
-    release(s, RG_BTN_DPAD_UP);
-    frames(s, 4);
-    note(s, "walked %d frames onto the drop: wool %d, %d item entities left",
-         walked, (int)s->game.inventory[BLOCK_WOOL], (int)s->game.item_count);
-    expect(s, s->game.inventory[BLOCK_WOOL] > wool_before,
-           "walking over a killed sheep's wool never picked it up");
-
-    /* 5. A hostile that reaches the player takes health away through the same
-       door as a fall or a drowning. It starts on its own column's floor — a
-       body staged at the player's height can land inside a hill on a seed
-       with relief and then never move — and the corridor between them is
-       levelled, because this probe is about contact, not about the hill the
-       generator put in the way. */
-    const int hostile_x = minenano_floorf(s->game.x);
-    int hostile_z = minenano_floorf(s->game.z) + 3;
-    int hostile_feet = world_surface_y(s, hostile_x, hostile_z);
-    if (hostile_feet < 1) {
-        /* Away from relief: step the staging column back toward the player. */
-        hostile_z = minenano_floorf(s->game.z) + 2;
-        hostile_feet = world_surface_y(s, hostile_x, hostile_z);
-    }
-    if (hostile_feet < 1) {
-        defect(s, "no floor to stage a hostile on within reach");
-        *keep_playing = 1;
-        return;
-    }
-    const int player_feet = minenano_floorf(s->game.y - PLAYER_EYE_HEIGHT);
-    const int low = player_feet < hostile_feet ? player_feet : hostile_feet;
-    const int high = player_feet < hostile_feet ? hostile_feet : player_feet;
-    for (int z = hostile_z; z >= minenano_floorf(s->game.z); --z)
-        for (int y = low; y <= high + 1; ++y)
-            (void)game_set_block(&s->game, hostile_x, y, z, BLOCK_AIR);
-    memset(&s->game.mobs, 0, sizeof(s->game.mobs));
-    Mob *hostile = &s->game.mobs.mobs[0];
-    hostile->x = (float)hostile_x + 0.5f;
-    hostile->y = (float)hostile_feet;
-    hostile->z = (float)hostile_z + 0.5f;
-    hostile->type = MOB_ZOMBIE;
-    hostile->health = 20.0f;
-    hostile->flags = MOB_FLAG_ALIVE | MOB_FLAG_GROUNDED | MOB_FLAG_HOSTILE;
-    frames(s, 2);
-    const int health_before = s->game.health;
-    int closed = 0;
-    while (closed < 900 && s->game.health == health_before) {
-        frame(s);
-        ++closed;
-    }
-    note(s, "a zombie staged %.1f blocks away: first damage after %d frames, "
-            "health %d -> %d, it ended at (%.1f, %.1f, %.1f)",
-         (double)hostile_z + 0.5 - s->game.z, closed, health_before,
-         (int)s->game.health, hostile->x, hostile->y, hostile->z);
-    expect(s, s->game.health < health_before,
-           "a zombie within reach for %d frames never took health away "
-           "(it stopped at %.2f blocks)",
-           closed, fabs((double)hostile->x - s->game.x) >
-                           fabs((double)hostile->z - s->game.z)
-                       ? fabs((double)hostile->x - s->game.x)
-                       : fabs((double)hostile->z - s->game.z));
-    capture(s, "04-hostile-contact");
-    *keep_playing = 1;
-}
-
-/* ------------------------------------------------------------------------- */
 /* main                                                                      */
 /* ------------------------------------------------------------------------- */
 
@@ -1573,7 +1351,7 @@ int main(int argc, char **argv) {
     if (argc < 4) {
         fprintf(stderr,
                 "usage: %s <atlas> <out-dir> <scenario>\n"
-                "scenarios: first-run survive build craft mobs all\n", argv[0]);
+                "scenarios: first-run survive build craft all\n", argv[0]);
         return 2;
     }
     const char *atlas = argv[1];
@@ -1586,7 +1364,6 @@ int main(int argc, char **argv) {
         {"survive", scenario_survive, 0},
         {"build", scenario_build, 0},
         {"craft", scenario_craft, 0},
-        {"mobs", scenario_mobs, 0},
     };
     const int scenario_count = (int)(sizeof(scenarios) / sizeof(scenarios[0]));
 

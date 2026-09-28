@@ -1,6 +1,6 @@
 /* Chunk-crossing stress (investigation for a Nano crash while exploring).
  * Mirrors main.c: fixed-step game_update + one game_load_progress per step,
- * mobs enabled like shipping, periodic jump/mine/place/save. Walks across
+ * periodic jump/mine/place/save. Walks across
  * chunk boundaries so windows shift, columns evict (dirty flush through the
  * region store) and LOD caches re-centre. Reports per-frame/load timings
  * and window-shift events; any crash here reproduces the device failure on
@@ -82,7 +82,6 @@ int main(int argc, char **argv) {
         fputs("init failed\n", stderr);
         return 7;
     }
-    game.mobs_enabled = 1; /* shipping */
     printf("spawn (%.1f,%.1f,%.1f) yaw %.2f\n", (double)game.x,
            (double)game.y, (double)game.z, (double)game.yaw);
     Fbdev fb = {0};

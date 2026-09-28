@@ -253,14 +253,15 @@ resultado mede o estado do arquivo, não o da mudança.
 
 ## 10. Shapes ainda não integrados
 
-- **Linha de visão dos mobs** (`game_line_of_sight`): usa `ray_stops_at()` por
-  amostra, então um mob enxerga através de uma cerca.
-- **`ground_support_y()` — FECHADA.** Apoio de itens dropados passou a usar
-  `ground_support_surface()` (float, topo do volume de colisão), então um item largado
-  numa laje repousa em **y+0.5** em vez de flutuar em y+1. O wrapper inteiro
-  `ground_support_y()` continua existindo para o callback de mobs, que devolve `int`,
-  e usa `ceilf` — o que preserva **exatamente** o comportamento anterior dos mobs
-  (topo de cubo cheio já é inteiro; laje e neve continuam reportando a célula acima).
+- **Linha de visão dos mobs — FECHADA por remoção (iteração 47).**
+  `game_line_of_sight` existia só para o golpe nos mobs e usava `ray_stops_at()`
+  por amostra, então um mob enxergava através de uma cerca. O helper e os mobs
+  foram removidos.
+- **`ground_support_y()` — FECHADA por remoção (iteração 47).** Apoio de itens
+  dropados usa `ground_support_surface()` (float, topo do volume de colisão),
+  então um item largado numa laje repousa em **y+0.5** em vez de flutuar em y+1.
+  O wrapper `int` existia apenas para o callback de mobs, que devolvia `int`, e
+  foi removido junto com o módulo.
 - **Porta de dois blocos — FECHADA.** A colocação põe a metade de cima com
   `SHAPE_META_DOOR_UPPER` quando há espaço (uma porta com bloco em cima fica de uma
   célula, como era antes), e `remove_door_pair()` limpa as duas metades **nos dois

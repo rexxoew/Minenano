@@ -91,6 +91,13 @@ int main(void) {
     Game a;
     memset(&a, 0, sizeof(a));
     CHECK(game_alloc(&a));
+    /* LOD2 is a prototype the renderer leaves off, so game_alloc no longer
+       creates the cache: the program asks for it only when the renderer wants
+       it. This test is about the cache, so it asks. The NULL check first is the
+       regression guard for that policy — a cache created by default is a cache
+       streamed for a renderer that never reads it. */
+    CHECK(a.lod2 == NULL);
+    CHECK(game_set_lod2_enabled(&a, 1));
     CHECK(game_new_world(&a, TEST_SEED));
     drain_window(&a);
     CHECK(a.world_ready == 1);
@@ -106,6 +113,8 @@ int main(void) {
     Game b;
     memset(&b, 0, sizeof(b));
     CHECK(game_alloc(&b));
+    CHECK(b.lod2 == NULL);
+    CHECK(game_set_lod2_enabled(&b, 1));
     CHECK(game_load(&b) == 1);
     CHECK(b.seed == TEST_SEED);
     drain_window(&b);

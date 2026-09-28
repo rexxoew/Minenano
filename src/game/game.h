@@ -7,7 +7,6 @@
 #include "calib.h"
 #include "lod.h"
 #include "lod2.h"
-#include "mobs.h"
 #include "world.h"
 
 /* The legacy 128x48x128 aliases (WORLD_X/WORLD_Y/WORLD_Z/WORLD_VOLUME) were
@@ -59,6 +58,15 @@ enum {
 };
 
 enum { RECIPE_BLOCK = 0, RECIPE_MATERIAL = 1, RECIPE_TOOL = 2 };
+/* Names for the rows of MINENANO_CRAFT_RECIPES, **in table order**. They are
+   indices, so a name that drifts out of step with the table silently selects
+   the wrong recipe — which is exactly what had happened: the list stopped
+   matching at index 13, so CRAFT_RECIPE_DIAMOND_BLOCK (15) named a row that
+   the table fills with IRON AXE. It went unnoticed because nothing but a test
+   used a name past 12.
+   The order below is the table's; game.c carries `_Static_assert`s that check
+   the count and a few rows, so the next insertion that forgets this list fails
+   the build instead of the player. */
 enum {
     CRAFT_RECIPE_FURNACE = 0,
     CRAFT_RECIPE_CHEST,
@@ -73,12 +81,39 @@ enum {
     CRAFT_RECIPE_STONE_PICK,
     CRAFT_RECIPE_IRON_PICK,
     CRAFT_RECIPE_DIAMOND_PICK,
+    CRAFT_RECIPE_WOOD_AXE,
+    CRAFT_RECIPE_STONE_AXE,
+    CRAFT_RECIPE_IRON_AXE,
+    CRAFT_RECIPE_DIAMOND_AXE,
+    CRAFT_RECIPE_WOOD_SHOVEL,
+    CRAFT_RECIPE_STONE_SHOVEL,
+    CRAFT_RECIPE_IRON_SHOVEL,
+    CRAFT_RECIPE_DIAMOND_SHOVEL,
+    CRAFT_RECIPE_WOOD_SWORD,
+    CRAFT_RECIPE_STONE_SWORD,
+    CRAFT_RECIPE_IRON_SWORD,
+    CRAFT_RECIPE_DIAMOND_SWORD,
+    CRAFT_RECIPE_SHEARS,
     CRAFT_RECIPE_IRON_BLOCK,
     CRAFT_RECIPE_GOLD_BLOCK,
     CRAFT_RECIPE_DIAMOND_BLOCK,
     CRAFT_RECIPE_LAPIS_BLOCK,
     CRAFT_RECIPE_JUKEBOX,
     CRAFT_RECIPE_NOTE_BLOCK,
+    CRAFT_RECIPE_SANDSTONE,
+    CRAFT_RECIPE_WOOD_SLAB,
+    CRAFT_RECIPE_COBBLE_SLAB,
+    CRAFT_RECIPE_STONE_SLAB,
+    CRAFT_RECIPE_SANDSTONE_SLAB,
+    CRAFT_RECIPE_IRON_DOOR,
+    CRAFT_RECIPE_SIGN,
+    CRAFT_RECIPE_LEVER,
+    CRAFT_RECIPE_STONE_BUTTON,
+    CRAFT_RECIPE_WOOD_PLATE,
+    CRAFT_RECIPE_STONE_PLATE,
+    CRAFT_RECIPE_REDSTONE_TORCH,
+    CRAFT_RECIPE_RAIL,
+    CRAFT_RECIPE_POWERED_RAIL,
     CRAFT_RECIPE_COUNT
 };
 typedef struct {
@@ -335,6 +370,16 @@ enum {
     FPS_LIMIT_COUNT
 };
 
+/* The three panes of the inventory screen, in the order they are shown.
+   BLOCKS is the placement grid, ITEMS the material counters that used to be
+   four lines of cramped 1x text under it, CRAFT the recipe browser. */
+enum {
+    INVENTORY_TAB_BLOCKS = 0,
+    INVENTORY_TAB_ITEMS,
+    INVENTORY_TAB_CRAFT,
+    INVENTORY_TAB_COUNT
+};
+
 enum {
     SENS_LOW = 0,
     SENS_NORMAL,
@@ -538,19 +583,6 @@ typedef struct Game {
     /* Counts down while a hardness block is being mined so the mining loop
        emits one flake per MINING_PARTICLE_INTERVAL. Never serialized. */
     float mining_particle_timer;
-    /* B5 mobs: a tiny deterministic population driven by the world seed. The
-       pool is value state (never allocated) and is deliberately not saved:
-       living things scatter on reload, which old region files kept as blocks
-       stay as blocks — nobody ever depends on a mob being where they were. */
-    MobPool mobs;
-    /* Spawn cadence in seconds; counts down while the window is resident. */
-    float mob_spawn_timer;
-    /* B5 wiring gate. 0 is a quiet world — what every host suite wants, since
-       unprompted entities that stumble into melee range would make pre-existing
-       checks (mining, drops, saves) flaky by changing the targeted-block and
-       inventory outcomes. 1 lets ambient spawning and ambient mob AI run, and
-       is what `src/main.c` sets for the shipping session. */
-    uint8_t mobs_enabled;
     /* The currently equipped tool: which one (`tool_kind`) and its material
        tier plus remaining uses. Crafting a tool equips it; a tool that reaches
        zero durability is lost and the slot empties. */
@@ -565,6 +597,13 @@ typedef struct Game {
     uint8_t crafting_open;
     uint8_t crafting_selection;
     uint8_t selected_block;
+    /* Which pane of the inventory screen is showing. The screen is one panel
+       with three panes rather than three screens: at 240x240 a separate
+       crafting screen spent a whole panel on a title bar and a recipe count,
+       and the material counters had to be squeezed into four lines of 1x text
+       under the block grid. CRAFT is reachable from the block grid, so
+       crafting no longer depends on standing at a table. */
+    uint8_t inventory_tab;
     Settings settings;
     uint8_t grounded;
     /* Game mode, plus the startup menu state. `world_ready` is 0 while the
@@ -621,6 +660,14 @@ int game_alloc(Game *game);
    interactive path must NOT use it — see game_new_world. */
 int game_init(Game *game, uint32_t seed);
 void game_free(Game *game);
+/* LOD2 cache policy. Creating the cache is not free to *run*: one
+   lod2_generate_chunk derives 65,536 worldgen cells, and the frame loop
+   streams it once per simulation substep. The renderer is what decides whether
+   anything samples LOD2 (voxel_renderer_lod2_enabled), so the program hands
+   that decision here; with it off the cache is never created and
+   `game->lod2` stays NULL. Returns the state now in effect (0 when disabled
+   or when the allocation failed). */
+int game_set_lod2_enabled(Game *game, int enabled);
 /* Requests a brand-new world and returns immediately: the window streams
    through game_load_progress, one unit per call, exactly like a load. The
    spawn is chosen once the terrain is resident (game->needs_spawn_search), so

@@ -44,13 +44,6 @@ The repository has an audited, playable software voxel slice running at native
   browses, A crafts, and B closes. It is recipe-first, not a manual grid for
   moving items. Full Beta crafting, item stacks, other drop rules and remaining block
   behaviors are unfinished.
-- **Mobs:** a fixed **24-slot pool** of pigs, cows, sheep, chickens, zombies,
-  skeletons, creepers and spiders, deterministic from the world seed and
-  simulated without allocation: passives wander and graze in daylight, hostiles
-  pursue and take one health per contact in the dark or at night, and the mine
-  button swings at a body that is both within reach and in the open. Only sheep
-  drop anything (wool) — the item table has no feather, leather or beef yet.
-  Mobs are never saved; a reloaded world repopulates on the 20-second timer.
 - **Game modes:** **Survival** (damage, drops, tool wear, finite stock) and
   **Creative** (invincible, one-hit breaking of any block, unlimited placement
   and the whole catalog selectable). The mode is picked on the title screen,
@@ -81,8 +74,8 @@ via Zig, SquashFS gzip compression, and desktop launcher metadata in
 performance are **not yet tested on the handheld** (`DEVICE NOT TESTED`). Local
 game/world/region-store/worldgen/collision, sky, LOD correctness and
 completeness, RG Nano event-mapping, L tap/hold and calibration suites pass
-(18 binaries plus the atlas check). The catalog is not gameplay parity: faithful metadata, geometry,
-textures and behavior, full crafting, remaining drop rules, survival and mobs
+(23 binaries plus the atlas check). The catalog is not gameplay parity: faithful metadata, geometry,
+textures and behavior, full crafting, remaining drop rules and survival
 remain on the roadmap.
 
 ![Minenano full demonstration scene with all blocks](docs/images/minenano-demo-all-blocks.png)

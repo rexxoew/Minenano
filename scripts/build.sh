@@ -16,7 +16,6 @@ zig cc -target arm-linux-musleabihf -mcpu=cortex_a7 -O2 -DNDEBUG \
   "$root/src/game/lod.c" \
   "$root/src/game/lod2.c" \
   "$root/src/game/calib.c" \
-  "$root/src/game/mobs.c" \
   "$root/src/game/shapes.c" \
   "$root/src/platform/rg_nano/input_map.c" \
   "$root/src/platform/rg_nano/input_events.c" \

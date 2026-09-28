@@ -3,6 +3,331 @@
 
 #include <string.h>
 
+/* =========================================================================
+   TEMPORARY ORACLE COST PROBE — diagnostic only.
+
+   Compiled ONLY when MINENANO_WG_PROBE is defined. No build script defines
+   it, so the shipping host and ARM builds contain none of this and the OPK is
+   unaffected. The block only COUNTS and TIMES: it reads no generator state,
+   writes no generator state, changes no value, no order, no decision and no
+   early-out. Everything else in this file is byte-identical with the probe on
+   and off, which tests/wg_oracle_probe.c checks by hashing generated sections
+   both ways.
+
+   Harness: tests/wg_oracle_probe.c
+   Report:  docs/WORLDGEN_ORACLE_COST_REPORT.md
+   ========================================================================= */
+#ifdef MINENANO_WG_PROBE
+
+#include <stdint.h>
+
+/* The platform clock, used only to calibrate the cheap one below. */
+#ifdef _WIN32
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+static unsigned long long wg_platform_ns(void) {
+    static LARGE_INTEGER freq;
+    LARGE_INTEGER c;
+    if (!freq.QuadPart && !QueryPerformanceFrequency(&freq)) return 0;
+    QueryPerformanceCounter(&c);
+    return (unsigned long long)((double)c.QuadPart * 1e9 /
+                                (double)freq.QuadPart);
+}
+#else
+#include <time.h>
+static unsigned long long wg_platform_ns(void) {
+    struct timespec v;
+    clock_gettime(CLOCK_MONOTONIC, &v);
+    return (unsigned long long)v.tv_sec * 1000000000ull +
+           (unsigned long long)v.tv_nsec;
+}
+#endif
+
+/* A probe that reads QueryPerformanceCounter at ~64 sites per oracle call
+   costs more than the thing it measures: measured, it inflated a chunk from
+   48 ms to 119 ms. The TSC is a few nanoseconds, so calibrate it once against
+   the platform clock and use it from then on. */
+#if defined(__x86_64__) || defined(_M_X64)
+static double wg_ns_per_tick = 0.0;
+static unsigned long long wg_ticks(void) { return __builtin_ia32_rdtsc(); }
+static unsigned long long wg_probe_now(void) {
+    if (wg_ns_per_tick == 0.0) {
+        const unsigned long long q0 = wg_platform_ns();
+        const unsigned long long t0 = wg_ticks();
+        for (volatile int spin = 0; spin < 2000000; ++spin) {
+        }
+        const unsigned long long q1 = wg_platform_ns();
+        const unsigned long long t1 = wg_ticks();
+        wg_ns_per_tick = (t1 > t0 && q1 > q0)
+                             ? (double)(q1 - q0) / (double)(t1 - t0)
+                             : 1.0;
+        if (wg_ns_per_tick <= 0.0 || wg_ns_per_tick > 100.0) wg_ns_per_tick = 1.0;
+    }
+    return (unsigned long long)((double)wg_ticks() * wg_ns_per_tick);
+}
+#else
+static unsigned long long wg_probe_now(void) { return wg_platform_ns(); }
+#endif
+
+enum {
+    WG_SURFACE_HEIGHT = 0,   /* worldgen_surface_height                    */
+    WG_BIOME,                /* worldgen_biome_at                          */
+    WG_SURFACE_BLOCK,        /* column_surface_block (+ snow_covered)       */
+    WG_FROZEN,               /* column_frozen                              */
+    WG_TERRAIN,              /* terrain_cell (cave noise, ore, bedrock)     */
+    WG_TREE,                 /* tree_cell                                  */
+    WG_PLANT,                /* plant_for_column (ground cover)             */
+    WG_FEATURE,              /* feature_cell (structures)                   */
+    WG_TREE_FOR_CHUNK,       /* tree_for_chunk, 9x per tree_cell            */
+    WG_TREE_BLOCKED,         /* tree_blocked_by_feature                     */
+    WG_FEATURE_FOR_CELL,     /* feature_for_cell, nested 9x per caller      */
+    WG_ORE,                  /* ore_at                                     */
+    WG_NOISE3,               /* noise3                                     */
+    WG_FBM2,                 /* fbm2                                       */
+    WG_NOISE2,               /* noise2 (count only)                        */
+    WG_HASH3,                /* hash3 (count only)                         */
+    WG_FOOTPRINT_SH,         /* worldgen_surface_height inside a footprint  */
+    WG_PLANT_SH,             /* worldgen_surface_height inside plant rule   */
+    WG_COMPONENT_COUNT
+};
+
+typedef struct {
+    unsigned long long calls;
+    unsigned long long early;   /* calls that returned "nothing found" */
+    unsigned long long total_ns;
+    unsigned long long max_ns;
+} WgProbeComp;
+
+static WgProbeComp wg_probe_comp[WG_COMPONENT_COUNT];
+static int wg_probe_timing = 0;
+static unsigned long long wg_probe_oracle_calls = 0;
+/* Scope guard: only work done INSIDE worldgen_block_at is attributed. Without
+   it the direct worldgen_surface_height calls the LOD1 derivation makes for
+   every one of its 16,384 cells would land in the same bucket as the oracle's
+   own, and the section generator would pollute the counts too. */
+static int wg_probe_depth = 0;
+/* Whole-oracle timing, so a component table has a denominator that is the
+   real cost of the call and not the sum of its parts. */
+static unsigned long long wg_oracle_total_ns = 0;
+static unsigned long long wg_oracle_timed = 0;
+static unsigned long long wg_oracle_t0 = 0;
+/* feature_for_cell duplication within one oracle call, and the outcome of its
+   footprint test. Only counts: nothing here feeds back into the generator. */
+#define WG_FFC_KEYS 160
+static uint64_t wg_ffc_key[WG_FFC_KEYS];
+static int wg_ffc_n;
+static unsigned long long wg_ffc_total, wg_ffc_dupe, wg_ffc_max_rep;
+static unsigned long long wg_ffc_from_tree, wg_ffc_from_feature;
+static unsigned long long wg_ffc_entered, wg_ffc_water, wg_ffc_slope,
+    wg_ffc_ok, wg_ffc_samples;
+/* Samples taken before the water rejection fired. Tells whether the existing
+   scan order already finds a rejecting sample early. */
+static unsigned long long wg_ffc_water_samples, wg_ffc_this_eval;
+/* Cache operation counters. Incremented, never timed individually: a clock
+   read per operation would cost more than the operation. */
+static unsigned long long wg_ffc_lookups, wg_ffc_comparisons, wg_ffc_hits,
+    wg_ffc_misses, wg_ffc_stores;
+/* Diagnostic cache modes. 0 = shipping behaviour; 1 = lookup but never store
+   (so it can never hit: isolates the scan); 2 = store but never look up
+   (isolates the store); 3 = neither (a faithful no-cache baseline inside the
+   probe build, so every mode carries the same probe overhead). */
+static int wg_cache_mode = 0;
+void wg_probe_set_cache_mode(int mode) { wg_cache_mode = mode; }
+/* Timing mask. Timing every site costs more than the oracle itself (measured:
+   +147% with the platform clock, +84% with the TSC), because the hottest
+   leaves are called a million times per chunk. A pass therefore times only
+   the components whose bits are set, and the harness reports the overhead of
+   each pass next to its numbers. */
+static unsigned long long wg_probe_mask = ~0ull;
+
+/* 1024 buckets of 125 ns, i.e. 0..128 us, plus an overflow bucket. */
+#define WG_HIST_BUCKETS 1024
+#define WG_HIST_NS 125ull
+static uint32_t wg_probe_hist[WG_COMPONENT_COUNT][WG_HIST_BUCKETS];
+
+static int wg_probe_bucket(unsigned long long ns) {
+    const unsigned long long b = ns / WG_HIST_NS;
+    return b < (WG_HIST_BUCKETS - 1) ? (int)b : (WG_HIST_BUCKETS - 1);
+}
+
+void wg_probe_ffc(int tag, int ax, int az) {
+    if (!wg_probe_depth) return;
+    const uint64_t key = ((uint64_t)(uint32_t)ax << 32) | (uint32_t)az;
+    ++wg_ffc_total;
+    if (tag == 0) ++wg_ffc_from_tree;
+    else ++wg_ffc_from_feature;
+    int reps = 0;
+    for (int i = 0; i < wg_ffc_n; ++i)
+        if (wg_ffc_key[i] == key) ++reps;
+    if (reps) ++wg_ffc_dupe;
+    if ((unsigned long long)reps + 1ull > wg_ffc_max_rep)
+        wg_ffc_max_rep = (unsigned long long)reps + 1ull;
+    if (wg_ffc_n < WG_FFC_KEYS) wg_ffc_key[wg_ffc_n++] = key;
+}
+void wg_probe_ffc_event(int which) {
+    if (!wg_probe_depth) return;
+    if (which == 0) { ++wg_ffc_entered; wg_ffc_this_eval = 0; }
+    else if (which == 1) {
+        ++wg_ffc_water;
+        wg_ffc_water_samples += wg_ffc_this_eval;
+    } else if (which == 2) ++wg_ffc_slope;
+    else if (which == 3) ++wg_ffc_ok;
+    else { ++wg_ffc_samples; ++wg_ffc_this_eval; }
+}
+unsigned long long wg_probe_ffc_get(int which) {
+    switch (which) {
+    case 0: return wg_ffc_total;
+    case 1: return wg_ffc_dupe;
+    case 2: return wg_ffc_max_rep;
+    case 3: return wg_ffc_from_tree;
+    case 4: return wg_ffc_from_feature;
+    case 5: return wg_ffc_entered;
+    case 6: return wg_ffc_water;
+    case 7: return wg_ffc_slope;
+    case 8: return wg_ffc_ok;
+    case 9: return wg_ffc_samples;
+    case 10: return wg_ffc_water_samples;
+    case 11: return wg_ffc_lookups;
+    case 12: return wg_ffc_comparisons;
+    case 13: return wg_ffc_hits;
+    case 14: return wg_ffc_misses;
+    case 15: return wg_ffc_stores;
+    default: return 0;
+    }
+}
+void wg_probe_reset(void) {
+    memset(wg_probe_comp, 0, sizeof(wg_probe_comp));
+    memset(wg_probe_hist, 0, sizeof(wg_probe_hist));
+    wg_probe_oracle_calls = 0;
+    wg_probe_depth = 0;
+    wg_oracle_total_ns = 0;
+    wg_oracle_timed = 0;
+    wg_ffc_n = 0;
+    wg_ffc_total = wg_ffc_dupe = wg_ffc_max_rep = 0;
+    wg_ffc_from_tree = wg_ffc_from_feature = 0;
+    wg_ffc_entered = wg_ffc_water = wg_ffc_slope = wg_ffc_ok = 0;
+    wg_ffc_samples = 0;
+    wg_ffc_water_samples = 0;
+    wg_ffc_this_eval = 0;
+    wg_ffc_lookups = wg_ffc_comparisons = wg_ffc_hits = 0;
+    wg_ffc_misses = wg_ffc_stores = 0;
+}
+unsigned long long wg_probe_oracle_total_ns(void) { return wg_oracle_total_ns; }
+unsigned long long wg_probe_oracle_timed(void) { return wg_oracle_timed; }
+void wg_probe_set_timing(int on) { wg_probe_timing = on != 0; }
+void wg_probe_set_mask(unsigned long long mask) { wg_probe_mask = mask; }
+unsigned long long wg_probe_bit(int c) {
+    return (c >= 0 && c < WG_COMPONENT_COUNT) ? (1ull << c) : 0ull;
+}
+unsigned long long wg_probe_oracle_count(void) { return wg_probe_oracle_calls; }
+int wg_probe_count(void) { return (int)WG_COMPONENT_COUNT; }
+unsigned long long wg_probe_calls(int c) {
+    return (c >= 0 && c < WG_COMPONENT_COUNT) ? wg_probe_comp[c].calls : 0;
+}
+unsigned long long wg_probe_early(int c) {
+    return (c >= 0 && c < WG_COMPONENT_COUNT) ? wg_probe_comp[c].early : 0;
+}
+unsigned long long wg_probe_total_ns(int c) {
+    return (c >= 0 && c < WG_COMPONENT_COUNT) ? wg_probe_comp[c].total_ns : 0;
+}
+unsigned long long wg_probe_max_ns(int c) {
+    return (c >= 0 && c < WG_COMPONENT_COUNT) ? wg_probe_comp[c].max_ns : 0;
+}
+/* Percentile from the histogram. Resolution 125 ns; the top bucket is "or
+   more", so p100 reports the true max, not the bucket edge. */
+double wg_probe_pct(int c, double p) {
+    if (c < 0 || c >= WG_COMPONENT_COUNT) return 0.0;
+    unsigned long long n = 0;
+    for (int i = 0; i < WG_HIST_BUCKETS; ++i) n += wg_probe_hist[c][i];
+    if (!n) return 0.0;
+    const unsigned long long want = (unsigned long long)(p * (double)n);
+    unsigned long long acc = 0;
+    for (int i = 0; i < WG_HIST_BUCKETS; ++i) {
+        acc += wg_probe_hist[c][i];
+        if (acc > want) {
+            if (i == WG_HIST_BUCKETS - 1) return (double)wg_probe_comp[c].max_ns;
+            return (double)i * (double)WG_HIST_NS + (double)WG_HIST_NS * 0.5;
+        }
+    }
+    return 0.0;
+}
+const char *wg_probe_name(int c) {
+    static const char *const names[WG_COMPONENT_COUNT] = {
+        "surface_height", "biome",       "surface_block",  "column_frozen",
+        "terrain",        "tree",        "ground_cover",   "feature",
+        "tree_for_chunk", "tree_blocked", "feature_for_cell", "ore",
+        "noise3",         "fbm2",        "noise2",         "hash3",
+        "footprint_surface_height", "plant_surface_height"};
+    return (c >= 0 && c < WG_COMPONENT_COUNT) ? names[c] : "?";
+}
+
+/* Look up a component by its name, so a harness never has to duplicate the
+   enum. Returns -1 when the name is unknown. */
+int wg_probe_index(const char *name) {
+    for (int c = 0; c < WG_COMPONENT_COUNT; ++c)
+        if (strcmp(wg_probe_name(c), name) == 0) return c;
+    return -1;
+}
+
+#define WG_TIMED(c)                                                        \
+    (wg_probe_timing && ((wg_probe_mask >> (c)) & 1ull) != 0ull)
+#define WG_BEGIN(c)                                                        \
+    unsigned long long wg_t0_ = 0;                                         \
+    do {                                                                   \
+        if (wg_probe_depth) {                                              \
+            ++wg_probe_comp[(c)].calls;                                    \
+            if (WG_TIMED(c)) wg_t0_ = wg_probe_now();                      \
+        }                                                                  \
+    } while (0)
+#define WG_END(c)                                                          \
+    do {                                                                   \
+        if (wg_probe_depth && WG_TIMED(c)) {                               \
+            const unsigned long long d_ = wg_probe_now() - wg_t0_;         \
+            wg_probe_comp[(c)].total_ns += d_;                             \
+            if (d_ > wg_probe_comp[(c)].max_ns)                            \
+                wg_probe_comp[(c)].max_ns = d_;                            \
+            ++wg_probe_hist[(c)][wg_probe_bucket(d_)];                     \
+        }                                                                  \
+    } while (0)
+#define WG_COUNT(c)                                                        \
+    do {                                                                   \
+        if (wg_probe_depth) ++wg_probe_comp[(c)].calls;                    \
+    } while (0)
+#define WG_EARLY(c)                                                        \
+    do {                                                                   \
+        if (wg_probe_depth) ++wg_probe_comp[(c)].early;                    \
+    } while (0)
+#define WG_ORACLE()                                                        \
+    do {                                                                   \
+        ++wg_probe_oracle_calls;                                           \
+        ++wg_probe_depth;                                                  \
+        wg_ffc_n = 0;                                                      \
+        if (wg_probe_timing) wg_oracle_t0 = wg_probe_now();                \
+    } while (0)
+#define WG_FFC(tag, ax, az) wg_probe_ffc((tag), (ax), (az))
+#define WG_FFC_EVENT(w) wg_probe_ffc_event(w)
+#define WG_ORACLE_END()                                                    \
+    do {                                                                   \
+        if (wg_probe_timing) {                                             \
+            wg_oracle_total_ns += wg_probe_now() - wg_oracle_t0;           \
+            ++wg_oracle_timed;                                             \
+        }                                                                  \
+        --wg_probe_depth;                                                  \
+    } while (0)
+
+#else /* !MINENANO_WG_PROBE */
+
+#define WG_BEGIN(c) ((void)0)
+#define WG_END(c) ((void)0)
+#define WG_COUNT(c) ((void)0)
+#define WG_EARLY(c) ((void)0)
+#define WG_ORACLE() ((void)0)
+#define WG_ORACLE_END() ((void)0)
+#define WG_FFC(tag, ax, az) ((void)0)
+#define WG_FFC_EVENT(w) ((void)0)
+
+#endif /* MINENANO_WG_PROBE */
+
 /* Deterministic terrain generation for the finite 864x864x128 world. Every
    output cell derives from global coordinates, so chunk borders are seams by
    construction: neighboring sections independently compute the same field
@@ -32,6 +357,7 @@ static uint32_t hash_u32(uint32_t value) {
 }
 
 static uint32_t hash3(int x, int y, int z, uint32_t salt) {
+    WG_COUNT(WG_HASH3);
     return hash_u32((uint32_t)x * 0x9e3779b1u ^ (uint32_t)y * 0x85ebca77u ^
                     (uint32_t)z * 0xc2b2ae3du ^ salt);
 }
@@ -55,6 +381,7 @@ static int wg_floorf(float value) {
 }
 
 static float noise2(float x, float z, uint32_t salt) {
+    WG_COUNT(WG_NOISE2);
     const int ix = wg_floorf(x), iz = wg_floorf(z);
     const float fx = smooth_curve(x - (float)ix);
     const float fz = smooth_curve(z - (float)iz);
@@ -67,12 +394,16 @@ static float noise2(float x, float z, uint32_t salt) {
 }
 
 static float fbm2(float x, float z, uint32_t salt) {
-    return noise2(x, z, salt) * 0.62f +
-           noise2(x * 2.03f, z * 2.03f, salt + 1u) * 0.26f +
-           noise2(x * 4.11f, z * 4.11f, salt + 2u) * 0.12f;
+    WG_BEGIN(WG_FBM2);
+    const float wg_r_ = noise2(x, z, salt) * 0.62f +
+                        noise2(x * 2.03f, z * 2.03f, salt + 1u) * 0.26f +
+                        noise2(x * 4.11f, z * 4.11f, salt + 2u) * 0.12f;
+    WG_END(WG_FBM2);
+    return wg_r_;
 }
 
 static float noise3(float x, float y, float z, uint32_t salt) {
+    WG_BEGIN(WG_NOISE3);
     const int ix = wg_floorf(x), iy = wg_floorf(y), iz = wg_floorf(z);
     const float fx = smooth_curve(x - (float)ix);
     const float fy = smooth_curve(y - (float)iy);
@@ -91,7 +422,9 @@ static float noise3(float x, float y, float z, uint32_t salt) {
     const float x11 = c011 + (c111 - c011) * fx;
     const float y0 = x00 + (x10 - x00) * fy;
     const float y1 = x01 + (x11 - x01) * fy;
-    return y0 + (y1 - y0) * fz;
+    const float wg_r_ = y0 + (y1 - y0) * fz;
+    WG_END(WG_NOISE3);
+    return wg_r_;
 }
 
 /* ------------------------------------------------------------------------- */
@@ -331,7 +664,9 @@ static void terrain_cell(int gx, int gy, int gz, int height, uint8_t biome,
             *out = BLOCK_COAL_ORE;
             return;
         }
+        WG_BEGIN(WG_ORE);
         const uint8_t ore = ore_at(gx, gy, gz, ore_salt);
+        WG_END(WG_ORE);
         if (ore != BLOCK_AIR) {
             *out = ore;
             return;
@@ -450,15 +785,115 @@ static uint8_t tree_leaf_block(uint8_t kind) {
     return BLOCK_LEAVES;
 }
 
+/* -------------------------------------------------------------------------
+   Per-call feature-cell cache.
+
+   `feature_for_cell` is a pure function of (seed, version, ax, az): it reads
+   only static tables and other pure functions, writes only its out parameter,
+   and touches no state. Measured, 68.1% of the evaluations issued inside one
+   `worldgen_block_at` call are repeats of a key already evaluated in that same
+   call (the tree path and the feature path both enumerate the same 96-block
+   cells), with up to 9 repeats of a single key.
+
+   The cache therefore lives on the stack of `worldgen_block_at` and dies with
+   it. It is passed explicitly down the call chain, so the section generator —
+   which also calls these functions — passes NULL and keeps its own path. No
+   global state, no persistence, no change to any decision: a hit returns the
+   same struct a recomputation would have returned.
+   ------------------------------------------------------------------------- */
+#define WG_FEATURE_CTX_SLOTS 40
+
+typedef struct {
+    int32_t ax, az;
+    uint8_t ok;
+    uint8_t type, rotation;
+    int16_t anchor_x, anchor_z;
+    uint32_t id;
+} WgFeatureCtxEntry;
+
+typedef struct {
+    WgFeatureCtxEntry e[WG_FEATURE_CTX_SLOTS];
+    int used;
+} WgFeatureCtx;
+
+/* Diagnostic-only size report for the end-to-end report. Compiled out with the
+   rest of the probe. */
+#ifdef MINENANO_WG_PROBE
+unsigned long long wg_probe_ctx_bytes(void) {
+    return (unsigned long long)sizeof(WgFeatureCtx);
+}
+#endif
+
+
 /* Rejects anchors inside structure footprints; defined with the structures
    below, which only read height and biome. */
 static int tree_blocked_by_feature(uint32_t seed, uint32_t version, int gx,
-                                   int gz);
+                                   int gz, WgFeatureCtx *ctx);
 static int feature_for_cell(uint32_t seed, uint32_t version, int ax, int az,
                             WorldFeature *out);
 
+/* Linear scan: one oracle call evaluates ~30 keys of which ~10 are unique, so
+   scanning the used prefix beats clearing a larger table. A miss recomputes;
+   a key is compared in full, so a collision can only cost work, never a wrong
+   answer. */
+static int feature_for_cell_ctx(uint32_t seed, uint32_t version, int ax,
+                                int az, WorldFeature *out, WgFeatureCtx *ctx) {
+#ifdef MINENANO_WG_PROBE
+    const int wg_mode = wg_cache_mode;
+#else
+    const int wg_mode = 0;
+#endif
+    if (ctx && wg_mode != 2 && wg_mode != 3) {
+#ifdef MINENANO_WG_PROBE
+        ++wg_ffc_lookups;
+#endif
+        for (int i = 0; i < ctx->used; ++i) {
+            const WgFeatureCtxEntry *c = &ctx->e[i];
+#ifdef MINENANO_WG_PROBE
+            ++wg_ffc_comparisons;
+#endif
+            if (c->ax != ax || c->az != az) continue;
+#ifdef MINENANO_WG_PROBE
+            ++wg_ffc_hits;
+#endif
+            if (!c->ok) return 0;
+            out->type = c->type;
+            out->rotation = c->rotation;
+            out->anchor_x = c->anchor_x;
+            out->anchor_z = c->anchor_z;
+            out->id = c->id;
+            return 1;
+        }
+#ifdef MINENANO_WG_PROBE
+        ++wg_ffc_misses;
+#endif
+    }
+    WorldFeature f;
+    const int ok = feature_for_cell(seed, version, ax, az, &f);
+    if (ctx && wg_mode != 1 && wg_mode != 3 &&
+        ctx->used < WG_FEATURE_CTX_SLOTS) {
+#ifdef MINENANO_WG_PROBE
+        ++wg_ffc_stores;
+#endif
+        WgFeatureCtxEntry *c = &ctx->e[ctx->used++];
+        c->ax = ax;
+        c->az = az;
+        c->ok = (uint8_t)(ok != 0);
+        if (ok) {
+            c->type = f.type;
+            c->rotation = f.rotation;
+            c->anchor_x = f.anchor_x;
+            c->anchor_z = f.anchor_z;
+            c->id = f.id;
+        }
+    }
+    if (ok) *out = f;
+    return ok;
+}
+
+
 static int tree_for_chunk(uint32_t seed, uint32_t version, int cx, int cz,
-                          TreeAnchor *out) {
+                          TreeAnchor *out, WgFeatureCtx *ctx) {
     const uint32_t h = hash4(cx, 0, cz, version, seed ^ 0x7f4a7c15u);
     const int gx = cx * 16 + (int)((h >> 8) % 16u);
     const int gz = cz * 16 + (int)((h >> 16) % 16u);
@@ -478,7 +913,11 @@ static int tree_for_chunk(uint32_t seed, uint32_t version, int cx, int cz,
     const int ground = worldgen_surface_height(seed, version, gx, gz);
     if (ground <= WORLD_SEA_LEVEL + 1) return 0;   /* no trees on water/beach */
     if (ground > TREE_LINE) return 0;
-    if (tree_blocked_by_feature(seed, version, gx, gz)) return 0;
+    int wg_blk_;
+    WG_BEGIN(WG_TREE_BLOCKED);
+    wg_blk_ = tree_blocked_by_feature(seed, version, gx, gz, ctx);
+    WG_END(WG_TREE_BLOCKED);
+    if (wg_blk_) { WG_EARLY(WG_TREE_BLOCKED); return 0; }
     const uint32_t s = hash4(cx, 7, cz, version, seed ^ 0x2c9277b5u);
     const unsigned pick = s % 100u;
     uint8_t kind;
@@ -523,7 +962,7 @@ static int tree_for_chunk(uint32_t seed, uint32_t version, int cx, int cz,
    the same (dz, dx) order as worldgen_generate_section, so trunks and canopies
    resolve identically. */
 static int tree_cell(uint32_t seed, uint32_t version, int gx, int gy, int gz,
-                     uint8_t *out) {
+                     uint8_t *out, WgFeatureCtx *ctx) {
     const int cx = gx >> 4, cz = gz >> 4;
     TreeAnchor trees[9];
     int count = 0;
@@ -533,8 +972,12 @@ static int tree_cell(uint32_t seed, uint32_t version, int gx, int gy, int gz,
             if (ncx < 0 || ncx >= WORLD_CHUNKS_X || ncz < 0 ||
                 ncz >= WORLD_CHUNKS_Z)
                 continue;
-            if (tree_for_chunk(seed, version, ncx, ncz, &trees[count]))
-                ++count;
+            int wg_tok_;
+            WG_BEGIN(WG_TREE_FOR_CHUNK);
+            wg_tok_ = tree_for_chunk(seed, version, ncx, ncz, &trees[count], ctx);
+            WG_END(WG_TREE_FOR_CHUNK);
+            if (wg_tok_) ++count;
+            else WG_EARLY(WG_TREE_FOR_CHUNK);
         }
     }
     for (int i = 0; i < count; ++i) {
@@ -627,8 +1070,10 @@ static int plant_for_column(uint32_t seed, uint32_t version, int gx, int gz,
         static const int DX[4] = {1, -1, 0, 0};
         static const int DZ[4] = {0, 0, 1, -1};
         for (int d = 0; d < 4; ++d) {
+            WG_BEGIN(WG_PLANT_SH);
             const int nh = worldgen_surface_height(seed, version, gx + DX[d],
                                                    gz + DZ[d]);
+            WG_END(WG_PLANT_SH);
             if (nh >= 0 && nh <= WORLD_SEA_LEVEL) {
                 out->block = BLOCK_SUGAR_CANE;
                 out->count = (uint8_t)(1u + (h >> 10) % 3u);
@@ -675,7 +1120,7 @@ static int plant_for_column(uint32_t seed, uint32_t version, int gx, int gz,
 /* True when the global column stands inside a structure footprint, so a trunk
    never grows through planks or a doorway. */
 static int tree_blocked_by_feature(uint32_t seed, uint32_t version, int gx,
-                                   int gz) {
+                                   int gz, WgFeatureCtx *ctx) {
     const int cell_x = gx / FEATURE_CELL_SIZE;
     const int cell_z = gz / FEATURE_CELL_SIZE;
     for (int dz = -1; dz <= 1; ++dz) {
@@ -683,7 +1128,12 @@ static int tree_blocked_by_feature(uint32_t seed, uint32_t version, int gx,
             const int ax = cell_x + dx, az = cell_z + dz;
             if (ax < 0 || az < 0) continue;
             WorldFeature feature;
-            if (!feature_for_cell(seed, version, ax, az, &feature)) continue;
+            int wg_fok_;
+            WG_FFC(0, ax, az);
+            WG_BEGIN(WG_FEATURE_FOR_CELL);
+            wg_fok_ = feature_for_cell_ctx(seed, version, ax, az, &feature, ctx);
+            WG_END(WG_FEATURE_FOR_CELL);
+            if (!wg_fok_) { WG_EARLY(WG_FEATURE_FOR_CELL); continue; }
             const int span = worldgen_feature_span(feature.type);
             if (gx >= feature.anchor_x && gx < feature.anchor_x + span &&
                 gz >= feature.anchor_z && gz < feature.anchor_z + span)
@@ -812,17 +1262,22 @@ static int feature_for_cell(uint32_t seed, uint32_t version, int ax, int az,
                           : type == FEATURE_RUIN ? 5 : 4;
     const int step = span > 4 ? span / 4 : 1;
     int min_h = 1 << 30, max_h = -(1 << 30);
+    WG_FFC_EVENT(0);
     for (int dz = 0; dz < span; dz += step) {
         for (int dx = 0; dx < span; dx += step) {
+            WG_FFC_EVENT(4);
+            WG_BEGIN(WG_FOOTPRINT_SH);
             const int hh = worldgen_surface_height(seed, version, x + dx,
                                                   z + dz);
+            WG_END(WG_FOOTPRINT_SH);
             if (hh < 0) return 0;
             if (hh < min_h) min_h = hh;
             if (hh > max_h) max_h = hh;
-            if (hh <= WORLD_SEA_LEVEL + 1) return 0;
+            if (hh <= WORLD_SEA_LEVEL + 1) { WG_FFC_EVENT(1); return 0; }
         }
     }
-    if (max_h - min_h > max_slope) return 0;
+    if (max_h - min_h > max_slope) { WG_FFC_EVENT(2); return 0; }
+    WG_FFC_EVENT(3);
     out->type = type;
     out->rotation = (uint8_t)((h >> 26) & 3u);
     out->anchor_x = (int16_t)x;
@@ -830,6 +1285,7 @@ static int feature_for_cell(uint32_t seed, uint32_t version, int ax, int az,
     out->id = h;
     return 1;
 }
+
 
 /* Doorway mask shared by houses and cabins: one open cell per wall side. */
 static int template_door(uint8_t rotation, int dx, int dz, int size) {
@@ -1144,7 +1600,7 @@ size_t worldgen_features_for_chunk(uint32_t seed, uint32_t version,
 
 /* Lowest-id feature covering the cell wins, matching the section stamp. */
 static int feature_cell(uint32_t seed, uint32_t version, int gx, int gy,
-                        int gz, uint8_t *out) {
+                        int gz, uint8_t *out, WgFeatureCtx *ctx) {
     const int cell_x = gx / FEATURE_CELL_SIZE;
     const int cell_z = gz / FEATURE_CELL_SIZE;
     int found = 0;
@@ -1155,7 +1611,12 @@ static int feature_cell(uint32_t seed, uint32_t version, int gx, int gy,
             const int ax = cell_x + dx, az = cell_z + dz;
             if (ax < 0 || az < 0) continue;
             WorldFeature feature;
-            if (!feature_for_cell(seed, version, ax, az, &feature)) continue;
+            int wg_fok_;
+            WG_FFC(1, ax, az);
+            WG_BEGIN(WG_FEATURE_FOR_CELL);
+            wg_fok_ = feature_for_cell_ctx(seed, version, ax, az, &feature, ctx);
+            WG_END(WG_FEATURE_FOR_CELL);
+            if (!wg_fok_) { WG_EARLY(WG_FEATURE_FOR_CELL); continue; }
             uint8_t value = BLOCK_AIR;
             if (!feature_template_cell(&feature, seed, version, gx, gy, gz,
                                        &value))
@@ -1184,18 +1645,40 @@ int worldgen_block_at(uint32_t seed, uint32_t version, int x, int y, int z,
     if (!out || x < 0 || x >= WORLD_WIDTH || z < 0 || z >= WORLD_DEPTH ||
         y < 0 || y >= WORLD_HEIGHT)
         return WORLDGEN_INVALID_COORD;
+    WG_ORACLE();
     const uint32_t cave_salt = seed ^ 0x6f4f2311u;
     const uint32_t ore_salt = seed ^ 0x1b873593u;
-    const int height = worldgen_surface_height(seed, version, x, z);
-    if (height < 0) return height;
-    const uint8_t biome = worldgen_biome_at(seed, version, x, z);
-    const uint8_t surface_block = column_surface_block(x, z, height, biome,
-                                                       seed);
+    int height;
+    { WG_BEGIN(WG_SURFACE_HEIGHT);
+      height = worldgen_surface_height(seed, version, x, z);
+      WG_END(WG_SURFACE_HEIGHT); }
+    if (height < 0) { WG_ORACLE_END(); return height; }
+    uint8_t biome;
+    { WG_BEGIN(WG_BIOME);
+      biome = worldgen_biome_at(seed, version, x, z);
+      WG_END(WG_BIOME); }
+    uint8_t surface_block;
+    { WG_BEGIN(WG_SURFACE_BLOCK);
+      surface_block = column_surface_block(x, z, height, biome, seed);
+      WG_END(WG_SURFACE_BLOCK); }
+    int frozen;
+    { WG_BEGIN(WG_FROZEN);
+      frozen = column_frozen(height, biome);
+      WG_END(WG_FROZEN); }
     uint8_t value = BLOCK_AIR;
-    terrain_cell(x, y, z, height, biome, surface_block,
-                 column_frozen(height, biome), cave_salt, ore_salt, &value);
+    { WG_BEGIN(WG_TERRAIN);
+      terrain_cell(x, y, z, height, biome, surface_block, frozen, cave_salt,
+                   ore_salt, &value);
+      WG_END(WG_TERRAIN); }
+    WgFeatureCtx wg_ctx;
+    wg_ctx.used = 0;
     uint8_t tree = BLOCK_AIR;
-    if (tree_cell(seed, version, x, y, z, &tree)) {
+    int wg_tree_hit_;
+    { WG_BEGIN(WG_TREE);
+      wg_tree_hit_ = tree_cell(seed, version, x, y, z, &tree, &wg_ctx);
+      WG_END(WG_TREE); }
+    if (!wg_tree_hit_) WG_EARLY(WG_TREE);
+    if (wg_tree_hit_) {
         if (tree == BLOCK_WOOD || tree == BLOCK_BIRCH_WOOD ||
             tree == BLOCK_SPRUCE_WOOD)
             value = tree;   /* trunks always win */
@@ -1205,15 +1688,31 @@ int worldgen_block_at(uint32_t seed, uint32_t version, int x, int y, int z,
     /* Ground cover grows into open air only, exactly like the section stamp.
        Structure footprints stay clear: no flowers on house floors. */
     PlantAnchor plant;
-    if (plant_for_column(seed, version, x, z, height, surface_block, biome,
-                         &plant) &&
-        !tree_blocked_by_feature(seed, version, x, z) &&
-        y > height && y <= height + (int)plant.count && value == BLOCK_AIR)
+    int wg_plant_hit_ = 0, wg_blocked_ = 0;
+    { WG_BEGIN(WG_PLANT);
+      wg_plant_hit_ = plant_for_column(seed, version, x, z, height,
+                                       surface_block, biome, &plant);
+      WG_END(WG_PLANT); }
+    if (!wg_plant_hit_) WG_EARLY(WG_PLANT);
+    if (wg_plant_hit_) {
+        { WG_BEGIN(WG_TREE_BLOCKED);
+          wg_blocked_ = tree_blocked_by_feature(seed, version, x, z, &wg_ctx);
+          WG_END(WG_TREE_BLOCKED); }
+        if (wg_blocked_) WG_EARLY(WG_TREE_BLOCKED);
+    }
+    if (wg_plant_hit_ && !wg_blocked_ && y > height &&
+        y <= height + (int)plant.count && value == BLOCK_AIR)
         value = plant.block;
     /* Structures are stamped last and always win, including deliberate air. */
     uint8_t feature = BLOCK_AIR;
-    if (feature_cell(seed, version, x, y, z, &feature)) value = feature;
+    int wg_feat_hit_;
+    { WG_BEGIN(WG_FEATURE);
+      wg_feat_hit_ = feature_cell(seed, version, x, y, z, &feature, &wg_ctx);
+      WG_END(WG_FEATURE); }
+    if (!wg_feat_hit_) WG_EARLY(WG_FEATURE);
+    if (wg_feat_hit_) value = feature;
     *out = value;
+    WG_ORACLE_END();
     return WORLDGEN_OK;
 }
 
@@ -1315,7 +1814,8 @@ int worldgen_generate_section(uint32_t seed, uint32_t version, int chunk_x,
             if (ncx < 0 || ncx >= WORLD_CHUNKS_X || ncz < 0 ||
                 ncz >= WORLD_CHUNKS_Z)
                 continue;
-            if (tree_for_chunk(seed, version, ncx, ncz, &trees[tree_count]))
+            if (tree_for_chunk(seed, version, ncx, ncz, &trees[tree_count],
+                               NULL))
                 ++tree_count;
         }
     }
