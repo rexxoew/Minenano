@@ -7,3 +7,9 @@ nano_profile.txt
 /third_party/research/
 .minenano-save
 .minenano-save.tmp
+# Temp debug artifacts: LOD/streaming image dumps, a stray Windows redirect
+# target, and the assistant's session memory. None of it is source.
+lodtemp-*.ppm
+streaming-*.ppm
+nul
+.workbuddy-ai/
