@@ -225,6 +225,48 @@ int main(void) {
         CHECK((pressed & INPUT_PLACE) == 0);
     }
 
+    /* --- M is the desktop alias for the L shoulder: tap-M places once --- */
+    {
+        rg_nano_input_init(&state);
+        frame(&state, RG_KEY_M, 1, &held, &pressed);
+        CHECK((pressed & INPUT_PLACE) == 0);      /* not decided yet */
+        CHECK(rg_nano_input_l_state(&state) == RG_L_PENDING_TAP);
+        frame(&state, RG_KEY_M, 0, &held, &pressed);
+        CHECK((pressed & INPUT_PLACE) != 0);      /* the place action */
+        CHECK(rg_nano_input_l_state(&state) == RG_L_IDLE);
+        frame(&state, 0, 0, &held, &pressed);
+        CHECK((pressed & INPUT_PLACE) == 0);
+    }
+
+    /* --- M+partner chords like L+partner: modified action, clean release - */
+    {
+        rg_nano_input_init(&state);
+        frame(&state, RG_KEY_M, 1, &held, &pressed);
+        frame(&state, RG_KEY_X, 1, &held, &pressed);   /* M + X places */
+        CHECK(rg_nano_input_l_state(&state) == RG_L_CHORD);
+        CHECK((held | pressed) & INPUT_PLACE);
+        frame(&state, RG_KEY_X, 0, &held, &pressed);
+        frame(&state, RG_KEY_M, 0, &held, &pressed);
+        CHECK((pressed & INPUT_PLACE) == 0);
+        CHECK(rg_nano_input_l_state(&state) == RG_L_IDLE);
+    }
+
+    /* --- A plain M hold never places while down, places once on release - */
+    {
+        rg_nano_input_init(&state);
+        uint32_t saw_place = 0;
+        frame(&state, RG_KEY_M, 1, &held, &pressed);
+        if (pressed & INPUT_PLACE) saw_place = 1;
+        for (int i = 0; i < 36; ++i) {
+            frame(&state, 0, 0, &held, &pressed);
+            if (pressed & INPUT_PLACE) saw_place = 1;
+        }
+        CHECK(saw_place == 0);
+        CHECK(rg_nano_input_l_state(&state) == RG_L_PENDING_TAP);
+        frame(&state, RG_KEY_M, 0, &held, &pressed);
+        CHECK((pressed & INPUT_PLACE) != 0);
+    }
+
     puts("RG Nano L place/chord control checks passed");
     return 0;
 }

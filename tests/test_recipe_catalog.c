@@ -1,4 +1,4 @@
-/* Integrity of the recipe catalog: 46 enums, 46 table entries, 46 identities.
+/* Integrity of the recipe catalog: 49 enums, 49 table entries, 49 identities.
  *
  * The relation the phase asked to prove is
  *
@@ -207,6 +207,13 @@ static const Snapshot SNAPSHOT[] = {
      BLOCK_POWERED_RAIL, 6, 3,
      {M(ITEM_GOLD_INGOT, 6), M(ITEM_STICK, 1), M(ITEM_REDSTONE_DUST, 1)},
      {1,1,1, 0,2,0, 0,3,0}},
+    {EV(CRAFT_RECIPE_PLANKS), "PLANKS x4", RECIPE_BLOCK, BLOCK_PLANKS, 4, 1,
+     {B(BLOCK_WOOD, 1)}, {1,0,0, 0,0,0, 0,0,0}},
+    {EV(CRAFT_RECIPE_STICK), "STICK x4", RECIPE_MATERIAL, ITEM_STICK, 4, 1,
+     {B(BLOCK_PLANKS, 2)}, {0,1,0, 0,1,0, 0,0,0}},
+    {EV(CRAFT_RECIPE_CRAFTING_TABLE), "CRAFTING TABLE", RECIPE_BLOCK,
+     BLOCK_CRAFTING_TABLE, 1, 1,
+     {B(BLOCK_PLANKS, 4)}, {1,1,0, 1,1,0, 0,0,0}},
 };
 #define SNAPSHOT_COUNT ((int)(sizeof(SNAPSHOT) / sizeof(SNAPSHOT[0])))
 
@@ -363,6 +370,10 @@ static void print_matrix(void) {
             (void)snprintf(output, sizeof(output), "TOOL kind %u tier %u",
                            (unsigned)TOOL_OUTPUT_KIND(r->output_id),
                            (unsigned)TOOL_OUTPUT_TIER(r->output_id));
+        else if (r->output_kind == RECIPE_MATERIAL)
+            (void)snprintf(output, sizeof(output), "%s x%u",
+                           material_name(r->output_id),
+                           (unsigned)r->output_count);
         else
             (void)snprintf(output, sizeof(output), "%s x%u",
                            game_block_name(r->output_id),

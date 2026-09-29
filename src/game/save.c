@@ -414,7 +414,14 @@ int game_save(Game *game) {
         /* Appended after the generator version, which used to close the file
            (B4). A manifest written before the tool set existed simply ends
            here and is read back as the pickaxe its tier already described. */
-        write_bytes(file, &game->tool_kind, sizeof(game->tool_kind));
+        write_bytes(file, &game->tool_kind, sizeof(game->tool_kind)) &&
+        /* Appended after the tool kind: the nine assignable hotbar slots plus
+           the focused slot. A manifest ending at the tool kind predates
+           assignable hotbars and loads the default list (same pattern as
+           game_mode and tool_kind; old builds keep reading, ignoring this
+           tail). */
+        write_bytes(file, game->hotbar, sizeof(game->hotbar)) &&
+        write_bytes(file, &game->hotbar_index, sizeof(game->hotbar_index));
     if (write_ok) {
         (void)sync_file(file);
         fclose(file);
@@ -536,6 +543,30 @@ int game_load(Game *game) {
             saved_tool = pickaxe_tier == PICKAXE_NONE ? TOOL_NONE : TOOL_PICKAXE;
         }
         tool_kind = saved_tool;
+        /* Appended after the tool kind: a manifest that ends at the tool
+           kind predates assignable hotbars, so the default list applies.
+           Stored ids are validated — anything outside the catalog falls
+           back to the default list rather than refusing the world. */
+        {
+            uint8_t saved_hotbar[9];
+            uint8_t saved_focus = 0;
+            int hotbar_ok = 1;
+            if (read_bytes(file, saved_hotbar, sizeof(saved_hotbar)) &&
+                read_bytes(file, &saved_focus, sizeof(saved_focus))) {
+                for (int i = 0; i < 9; ++i) {
+                    if (saved_hotbar[i] >= BLOCK_COUNT) hotbar_ok = 0;
+                }
+                if (saved_focus >= 9) hotbar_ok = 0;
+            } else {
+                hotbar_ok = 0;
+            }
+            if (hotbar_ok) {
+                memcpy(game->hotbar, saved_hotbar, sizeof(game->hotbar));
+                game->hotbar_index = saved_focus;
+            } else {
+                game_hotbar_reset_default(game);
+            }
+        }
         for (uint8_t i = 0; i < furnace_count; ++i) {
             const FurnaceEntity *f = &furnaces[i];
             if (f->x < 0 || f->x >= WORLD_WIDTH || f->y < 0 ||

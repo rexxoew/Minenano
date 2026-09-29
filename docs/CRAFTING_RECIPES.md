@@ -31,7 +31,10 @@ never `pattern[]`. A targeted furnace still opens its own interface.
 
 ## Recipes available in the browser
 
-**The catalog is 46 recipes.** The table below is the original thirteen, kept
+**The catalog is 49 recipes**: the thirteen below plus the browser set, the
+slabs/buttons/rails expansion and the three 2x2 essentials (planks, sticks,
+crafting table) rescued from the retired Select quick-craft. The table below
+is the original thirteen, kept
 because it is the design record the audit checks the implementation against —
 `tests/test_recipe_catalog.c` transcribes this table and compares it cell by
 cell. For all 46, with the full audit matrix, see

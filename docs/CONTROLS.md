@@ -185,8 +185,8 @@ na mesma pressão (§5.2.1).
 - **Perda de sincronia:** `SYN_DROPPED`, `resync` e desconexão de dispositivo
   reiniciam a máquina, porque as bordas que ela estava observando podem nunca
   ter existido.
-- **Teclado (PC):** `M` continua modificador puro, para que uma sessão de
-  desenvolvimento alcance todos os acordes de imediato; `P` coloca
+- **Teclado (PC):** `M` é o apelido do ombro `L` e aciona a mesma máquina:
+  toque-`M` coloca ao soltar, `M` + parceiro vira acorde; `P` coloca
   diretamente.
 
 ### 5.3 Pular — toque `L + A` (`INPUT_JUMP`)
@@ -209,10 +209,13 @@ na mesma pressão (§5.2.1).
 
 ### 5.6 Hotbar — `L + ←/→` (no mundo)
 
-- 9 slots (`MINENANO_HOTBAR`): grama, terra, pedra, pedregulho, madeira,
-  tábuas, folhas, areia, minério de carvão.
-- O ciclo **pula slots sem estoque**. Se a seleção atual vier do inventário e
-  não estiver na hotbar, o último slot exibe temporariamente essa seleção.
+- 9 slots **atribuíveis** (lista inicial: grama, terra, pedra, pedregulho,
+  madeira, tábuas, folhas, areia, minério de carvão; salva em `world.dat`).
+- O ciclo **pula slots sem estoque** (no Criativo para em todos). Se a seleção
+  atual vier do inventário e não estiver na hotbar, o último slot exibe
+  temporariamente essa seleção.
+- Para fixar um bloco num slot: inventário → pane BLOCKS → `↑/↓` até o bloco,
+  `←/→` até o slot, `A` fixa (no Survival exige estoque).
 - Teclado: `-` / `=`.
 
 ### 5.7 Usar / Interagir / Craft — toque `Select` (`INPUT_CRAFT`)
@@ -224,7 +227,7 @@ contextual em `game.c`:
 |---|---|
 | **Bancada** (`BLOCK_CRAFTING_TABLE`) | Abre o navegador de receitas 3×3 (§6.3) |
 | **Fornalha** (apagada ou acesa, com registro no save) | Abre a interface da fornalha (§6.4); sem registro → mensagem `INVENTORY FULL` |
-| **Nada relevante** | Crafting rápido 2×2 — na ordem: madeira→tábuas, bancada (se tiver 0), gravetos, arenito |
+| **Nada relevante** | Abre o inventário na pane de receitas (CRAFT) para navegação — **não fabrica nada sozinho** |
 
 ---
 
@@ -286,8 +289,10 @@ Rodapé do menu no HUD: `A SELECT  B RESUME  Y INVERT Y` (ou
 
 | Botão | Ação |
 |---|---|
-| **D-pad Cima/Baixo** | ±8 entradas (uma linha da grade) |
-| **D-pad Esquerda/Direita** | ±1 entrada (também `L+←/→` da hotbar) |
+| **D-pad Cima/Baixo** | ±8 entradas do catálogo (uma linha da grade) |
+| **D-pad Esquerda/Direita** | ±1 entrada do catálogo (legado; o playtest percorre a lista assim) |
+| **L + Esquerda/Direita** (ou `-`/`=`) | Anda os 9 slots da hotbar (foco, sem pular vazios — vazio precisa ser alcançável para ser preenchido) |
+| **A** | Fixa o bloco do cursor no slot focado (no Survival exige estoque; sem estoque → `NO BLOCKS LEFT`) |
 | **B** | Fecha |
 | **L + Y** / **E** | Também fecha (alterna) |
 
@@ -403,7 +408,7 @@ novo, desligamento inesperado e fim de bateria.
 | **E** | Inventário (`L+Y`) |
 | **C** | Craft/usar (`Select`) |
 | **K** | Selecionar como `Select` (libera crafting ao soltar; `K`+`M`/`N` = acorde firmware) |
-| **M** | Modificador `L` |
+| **M** | Ombro `L` (inclusive toque-`M` coloca ao soltar; `M`+parceiro = acorde) |
 | **N** | Mineração como `R` |
 | **- / =** | Hotbar anterior / próximo |
 | **Esc** ou **S** | Menu de pausa (`Start`) |
@@ -436,4 +441,5 @@ usando o primeiro que aceitar escrita.
 - Não há binding físico para salvar/carregar/sair rápido no console (§4);
   `SAVE GAME` / `LOAD GAME` / `QUIT` no menu Start cobrem o fluxo completo.
 - Interações do Beta completo que ainda não existem (placas, redstone,
-  combate etc.) — o comando “usar” hoje cobre bancada, fornalha e craft rápido.
+  combate etc.) — o comando “usar” hoje cobre bancada, fornalha e o
+  navegador de receitas (sem autocraft).

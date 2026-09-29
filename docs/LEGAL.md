@@ -21,6 +21,22 @@ TinyGL Evolved is MIT-licensed and may be considered for a later fixed-function
 renderer, subject to rechecking upstream license notices at the time of
 vendoring. No third-party library is bundled yet.
 
+The `minecraftoss` crates vendored in `chasmlol/2010-rust-rewrite-mashup`
+(`third_party/minecraftoss`, five crates, ~5.6 MB of Rust) were audited at
+commit `0875efd` and are **reference-only**. The subtree carries no `LICENSE`,
+`NOTICE` or `COPYING` file of its own; the hosting repository's Apache-2.0 grant
+and its `NOTICE` cover its IW4L base only, and that `NOTICE` states that no
+third-party source code is vendored there, which the subtree contradicts. The
+crates describe themselves as an engine that "aims to match Minecraft Java
+Edition 26.3 exactly", and their module headers call the behaviour
+"source-informed from the pinned 26.3" `Mob`, `LightEngine`,
+`SerializableChunkData` and `NoiseBasedChunkGenerator` classes, so no upstream
+project with a reviewable licence can be identified for them. The project will
+not copy, translate or bundle that source. Its observable behaviour may inform
+an original, clean-room C implementation of a feature, and any such
+specification must name this audit and its limits. A local read-only checkout
+for that work lives in the gitignored `build/ref-2010-rust-rewrite-mashup`.
+
 Minenano is an independent voxel game and is not affiliated with Mojang or
 Microsoft. “Minecraft” is used only to describe the requested genre and the
 research candidates in these notes.

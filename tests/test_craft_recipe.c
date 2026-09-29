@@ -83,6 +83,9 @@ static void stock_recipe(Game *game, const CraftRecipe *recipe,
         stock(game, &recipe->ingredients[i], amount);
 }
 
+static int conservation(void);
+static int select_opens_browser(void);
+
 int main(void) {
     /* --- 1 and 2: the catalog is well formed and every row is reachable --- */
     {
@@ -96,7 +99,8 @@ int main(void) {
                   recipe->ingredient_count <= 3);
             CHECK(recipe->output_count >= 1);
             CHECK(recipe->output_kind == RECIPE_BLOCK ||
-                  recipe->output_kind == RECIPE_TOOL);
+                  recipe->output_kind == RECIPE_TOOL ||
+                  recipe->output_kind == RECIPE_MATERIAL);
             for (uint8_t i = 0; i < recipe->ingredient_count; ++i) {
                 const RecipeIngredient *ingredient = &recipe->ingredients[i];
                 CHECK(ingredient->count >= 1);
@@ -124,6 +128,9 @@ int main(void) {
             if (recipe->output_kind == RECIPE_BLOCK) {
                 CHECK(game.inventory[recipe->output_id] ==
                       recipe->output_count);
+            } else if (recipe->output_kind == RECIPE_MATERIAL) {
+                CHECK(game.material_inventory[recipe->output_id] ==
+                      recipe->output_count);
             } else {
                 CHECK(game.tool_kind == TOOL_OUTPUT_KIND(recipe->output_id));
                 CHECK(game.pickaxe_tier == TOOL_OUTPUT_TIER(recipe->output_id));
@@ -131,7 +138,8 @@ int main(void) {
             }
         }
         game_free(&game);
-        (void)puts("catalog: 46 recipes well formed and craftable");
+        (void)printf("catalog: %d recipes well formed and craftable\n",
+                       MINENANO_CRAFT_RECIPE_COUNT);
     }
 
     /* --- 3: consume exactly, produce exactly ----------------------------- */
@@ -359,5 +367,116 @@ int main(void) {
     }
 
     (void)puts("all craft-by-recipe checks passed successfully!");
-    return 0;
+    return conservation() + select_opens_browser();
+}
+
+/* --- 12: conservation across all 46 (no loss, no dupe) ------------------
+   Exact stock, one craft through the gameplay path, then every cell of both
+   stock arrays must match before-minus-listed-plus-produced. Tool recipes
+   start unequipped so the no-downgrade rule cannot refuse. */
+static int conservation(void) {
+    int failures = 0;
+    for (int r = 0; r < MINENANO_CRAFT_RECIPE_COUNT; ++r) {
+        Game game;
+        new_game(&game, TEST_SEED);
+        const CraftRecipe *recipe = &MINENANO_CRAFT_RECIPES[r];
+        game.tool_kind = TOOL_NONE;
+        game.pickaxe_tier = PICKAXE_NONE;
+        for (uint8_t i = 0; i < recipe->ingredient_count; ++i)
+            stock(&game, &recipe->ingredients[i],
+                  recipe->ingredients[i].count);
+        uint8_t inv_before[BLOCK_COUNT], mat_before[ITEM_COUNT];
+        memcpy(inv_before, game.inventory, sizeof(inv_before));
+        memcpy(mat_before, game.material_inventory, sizeof(mat_before));
+        if (!game_craft_recipe(&game, (uint8_t)r)) {
+            (void)fprintf(stderr, "FAIL conservation setup: recipe %d (%s) "
+                                  "refused exact stock\n",
+                          r, recipe->name);
+            ++failures;
+            game_free(&game);
+            continue;
+        }
+        for (int id = 0; id < BLOCK_COUNT; ++id) {
+            unsigned want = inv_before[id];
+            for (uint8_t i = 0; i < recipe->ingredient_count; ++i)
+                if (recipe->ingredients[i].kind == RECIPE_BLOCK &&
+                    recipe->ingredients[i].id == (uint8_t)id)
+                    want -= recipe->ingredients[i].count;
+            if (recipe->output_kind == RECIPE_BLOCK &&
+                recipe->output_id == (uint8_t)id)
+                want += recipe->output_count;
+            if (game.inventory[id] != (uint8_t)want) {
+                (void)fprintf(stderr, "FAIL conservation: recipe %d (%s) "
+                                      "block %d has %u, want %u\n",
+                              r, recipe->name, id, game.inventory[id], want);
+                ++failures;
+            }
+        }
+        for (int id = 0; id < ITEM_COUNT; ++id) {
+            unsigned want = mat_before[id];
+            for (uint8_t i = 0; i < recipe->ingredient_count; ++i)
+                if (recipe->ingredients[i].kind == RECIPE_MATERIAL &&
+                    recipe->ingredients[i].id == (uint8_t)id)
+                    want -= recipe->ingredients[i].count;
+            if (recipe->output_kind == RECIPE_MATERIAL &&
+                recipe->output_id == (uint8_t)id)
+                want += recipe->output_count;
+            if (game.material_inventory[id] != (uint8_t)want) {
+                (void)fprintf(stderr, "FAIL conservation: recipe %d (%s) "
+                                      "material %d has %u, want %u\n",
+                              r, recipe->name, id,
+                              game.material_inventory[id], want);
+                ++failures;
+            }
+        }
+        if (recipe->output_kind == RECIPE_TOOL &&
+            (game.pickaxe_durability == 0 ||
+             game.tool_kind != TOOL_OUTPUT_KIND(recipe->output_id) ||
+             game.pickaxe_tier != TOOL_OUTPUT_TIER(recipe->output_id))) {
+            (void)fprintf(stderr, "FAIL conservation: recipe %d (%s) did not "
+                                  "equip its tool\n",
+                          r, recipe->name);
+            ++failures;
+        }
+        game_free(&game);
+    }
+    if (failures == 0)
+        (void)printf("conservation: %d recipes, nothing lost, nothing duped\n",
+                     MINENANO_CRAFT_RECIPE_COUNT);
+    return failures;
+}
+
+/* --- 13: Select outside a table/furnace browses, never auto-crafts -----
+   INPUT_CRAFT with no crafting table or furnace in reach must open the
+   inventory on the recipe pane and leave every stock untouched (the old
+   2x2 quick-craft fired from a screen-opening button). */
+static int select_opens_browser(void) {
+    Game game;
+    new_game(&game, TEST_SEED);
+    /* Stock wood the retired quick-craft would have spent on planks. */
+    game.inventory[BLOCK_WOOD] = 4;
+    game.inventory[BLOCK_PLANKS] = 0;
+    game.material_inventory[ITEM_STICK] = 0;
+    game_update(&game, 0, INPUT_CRAFT, 0.02f);
+    int failures = 0;
+    if (!game.inventory_open) {
+        (void)fputs("FAIL select: inventory did not open\n", stderr);
+        ++failures;
+    }
+    if (game.inventory_tab != INVENTORY_TAB_CRAFT) {
+        (void)fputs("FAIL select: inventory did not open on the craft pane\n",
+                    stderr);
+        ++failures;
+    }
+    if (game.inventory[BLOCK_WOOD] != 4 ||
+        game.inventory[BLOCK_PLANKS] != 0 ||
+        game.material_inventory[ITEM_STICK] != 0) {
+        (void)fputs("FAIL select: stocks moved without a recipe confirm\n",
+                    stderr);
+        ++failures;
+    }
+    game_free(&game);
+    if (failures == 0)
+        (void)puts("select: opens the recipe browser, crafts nothing");
+    return failures;
 }

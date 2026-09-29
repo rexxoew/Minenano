@@ -188,9 +188,9 @@ The RG Nano controls follow the Nintendo button diamond (confirmed in
   instant blocks auto-repeat every 0.18 s. With a living body within four
   blocks and in your line of sight, the same press is a swing instead.
 - **Select (tap, fires on release):** Opens the targeted crafting table's
-  recipe browser or furnace; elsewhere quick crafts 2x2 essentials (planks,
-  sticks, a table or sandstone). Tools and furnaces require the table's 3x3
-  recipe browser.
+  recipe browser or furnace; elsewhere opens the inventory on the recipe
+  pane for browsing — it never auto-crafts. All 49 recipes (including the
+  2x2 essentials: planks, sticks, crafting table) live in the browser.
 - **Start:** Pause menu (D-pad moves the cursor, A activates or changes the
   value, B resumes, Y inverts the Y axis). Options cover invert X/Y,
   sensitivity, internal render size, FPS limit, render distance, game mode and
@@ -199,12 +199,17 @@ The RG Nano controls follow the Nintendo button diamond (confirmed in
   and is never persisted. The `CALIBRATE` entry was removed from this menu on
   request; `src/game/calib.c` and its host self-test remain for a debug build
   that links them directly.
+- **Tap L (release):** Place the selected block — no chord needed. On desktop
+  the `M` key is the L shoulder (tap-`M` places, `M`+key chords work).
 - **Hold L (Action Modifier, shown as `[L]` in the HUD):**
   - `L + A`: Jump
   - `L + B`: Sprint
   - `L + X`: Place the selected block, repeating while held
-  - `L + Y`: Open inventory (D-pad selects the active block, B closes)
+  - `L + Y`: Open inventory (B closes)
   - `L + D-pad Left/Right`: Cycle hotbar (strafe is suppressed while L is held)
+- **Inventory (BLOCKS pane):** `Up/Down` browses the catalog, `Left/Right`
+  (±1) steps entries, `L`+arrows (or `-`/`=`) walks the 9 assignable hotbar
+  slots, `A` pins the cursor's block into the focused slot, `B` closes.
 
 `Select + L/R` is preserved for firmware volume/brightness shortcuts (the
 chord suppresses all game input until released).

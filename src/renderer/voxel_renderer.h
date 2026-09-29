@@ -303,6 +303,82 @@ typedef struct {
        OCC_REFRESH() site in cast_impl is missing. Appended last for the usual
        CSV-column reason. */
     uint64_t occ_stale;
+    /* Column-range air skip audit (FASE column-range). `colrange_pool` counts
+       iterations where the test ran (table resolved, flag on);
+       `colrange_hits` iterations where the current (x,z) band proved the
+       current layer outside (skippable); `colrange_skips` jumps taken with
+       simmed>1 (real work removed); `colrange_cells_saved` sums (simmed-1);
+       `colrange_len_hist[i]` counts skips with simmed==i (i=0..63) and
+       [64] collects >=64; `colrange_len_total` sums simmed over skips;
+       `colrange_len_max` is the longest skip seen. Appended last. */
+    uint64_t colrange_skips;
+    uint64_t colrange_pool;
+    uint64_t colrange_cells_saved;
+    uint64_t colrange_hits;
+    uint32_t colrange_len_hist[65];
+    uint64_t colrange_len_total;
+    uint32_t colrange_len_max;
+    /* SKY PIXEL profile (FASE sky-pixel, measurement only). `ns_sky` is the
+       wall time inside voxel_sky_sample() over a draw (all three draw-path
+       call sites: miss pixels, water-back sky, haze sky) — a timed sub-region
+       of ns_shade, so sky-vs-shade is composition, not inference.
+       `sky_samples` counts the calls. The which-sub-path split lives in
+       SkyStats (sky.h); both are test builds only. Appended last. */
+    uint64_t ns_sky;
+    uint64_t sky_samples;
+    /* DDA post-column-range reprofile (measurement only). Near/far splits
+       the primary LOD0 walk by distance travelled (<=24 blocks vs beyond;
+       24 = legacy FAR fog, documented threshold, not a mechanism boundary).
+       Air is split three ways: inband (y inside the current (x,z)
+       [col_min,col_max] = genuinely unknown, must be inspected), outband
+       (outside the band yet walked singly = 1-cell tails and section/edge
+       leftovers, the pool a finer skip could still take), edge (band not
+       readable here: chunk change pending, out of bounds, or NULL tables).
+       colrange_singles counts colrange runs of exactly 1 (fall through to
+       the single-cell path by design). Test builds only. Appended last. */
+    uint64_t lod0_cells_near;
+    uint64_t lod0_cells_far;
+    uint64_t lod0_air_inband;
+    uint64_t lod0_air_outband;
+    uint64_t lod0_air_edge;
+    uint64_t colrange_singles;
+    /* SHADE_REST + overhead profile (measurement only). Classes count every
+       shade_hit() call by branch: textured / flat / haze (UNLOADED) / water,
+       near (distance <= 24 blocks) vs far, resident vs distant. `sh_resolves`
+       counts the per-hit column resolve; `sh_ao` the face_ao calls and
+       `sh_probes` each ao_probe; `sh_tint_eval` the biome_tint calls,
+       `sh_tint_applied` the applied tints and `sh_blend` the border-blend
+       path; `sh_crack`/`sh_outline` the taken overlays. Timed detail runs on
+       1 pixel in 64 (`shade_detail_active`, set by the draw loop): ns_sh_ao
+       (resolve+AO+light level), ns_sh_tex (UV+sample+cracks),
+       ns_sh_tint (tint block), ns_sh_core (fog+final shade+outline),
+       ns_sh_haze (haze shade); sh_detail_n/tex/tint/haze count the sampled
+       calls per region. Test builds only. Appended last. */
+    uint64_t sh_tex;
+    uint64_t sh_flat;
+    uint64_t sh_haze;
+    uint64_t sh_water;
+    uint64_t sh_near;
+    uint64_t sh_far;
+    uint64_t sh_resident;
+    uint64_t sh_distant;
+    uint64_t sh_ao;
+    uint64_t sh_probes;
+    uint64_t sh_tint_eval;
+    uint64_t sh_tint_applied;
+    uint64_t sh_blend;
+    uint64_t sh_crack;
+    uint64_t sh_outline;
+    uint64_t sh_resolves;
+    uint64_t sh_detail_n;
+    uint64_t sh_detail_tex;
+    uint64_t sh_detail_tint;
+    uint64_t sh_detail_haze;
+    uint64_t ns_sh_ao;
+    uint64_t ns_sh_tex;
+    uint64_t ns_sh_tint;
+    uint64_t ns_sh_core;
+    uint64_t ns_sh_haze;
 } LodStats;
 void voxel_renderer_reset_lod_stats(void);
 void voxel_renderer_get_lod_stats(LodStats *out);
@@ -392,6 +468,12 @@ void voxel_renderer_set_occ_cache(int enabled);
 /* Conditional section-entry vertical occupancy (FASE section-entry, prototype
    default OFF). Test-only setter; flag outside the guard (folds away). */
 void voxel_renderer_set_section_entry_vertical(int enabled);
+/* Column-range air skip (FASE column-range, PROTOTYPE default OFF). Test-only
+   setter; flag outside the guard (folds away). */
+void voxel_renderer_set_column_range_skip(int enabled);
+/* SHADE_REST profile detail timers (measurement only): while on, the draw
+   loop arms 1 pixel in 64 for timed shade regions. Test builds only. */
+void voxel_renderer_set_shade_detail(int enabled);
 /* Partial-shape hit (FASE shapes). DEFAULT ON: a block that does not fill its
    cell is hit on its own geometry, and a ray that misses the geometry keeps
    marching. Off restores the pre-shape behaviour exactly (every solid block is

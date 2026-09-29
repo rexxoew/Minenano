@@ -7,16 +7,15 @@
 /* Stored in MNR2 world.dat. Bumping it invalidates generated terrain: the
    loader refuses worlds whose generator version it cannot reproduce.
 
-   Version 3 is the "living world" generator: ten biomes (coast, mountains,
-   swamp, jungle and savanna joined the original four), five tree species,
-   ground cover (tall grass, flowers, mushrooms, sugar cane, cactus, dead
-   bush, snow) and five structure types (tower, village with a farm, cabin,
-   desert pyramid, ruin). Dwellings follow the Beta village look: log
-   corner pillars, plank walls, glass windows, a closed wooden door and a
-   stepped pyramid roof, with lamp posts on the farm corners. Older worlds
-   are refused, as agreed, because their region records hold terrain this
-   build cannot reproduce. */
-#define MINENANO_WORLDGEN_VERSION 3u
+   Version 4 is the "transitions and water" generator over version 3's living
+   world: feathered biome fringes (patchy upper beaches, shore sand/gravel
+   dabs, feathered mountain snowline), tapered bedrock 0-4 and breathing
+   topsoil 3-5, pumpkins, fairy-ring mushrooms, clay blobs on shores, water
+   and lava lakes with rims, buried mossy-cobble dungeons, and nine small
+   structures (well, dock, cairn, camp, swamp hut, arch, market stall,
+   lighthouse, oasis). Older worlds are refused, as agreed, because their
+   region records hold terrain this build cannot reproduce. */
+#define MINENANO_WORLDGEN_VERSION 4u
 
 #define WORLDGEN_OK 0
 #define WORLDGEN_UNSUPPORTED_VERSION (-1)
@@ -93,7 +92,17 @@ enum {
     /* Added by generator version 2. */
     FEATURE_CABIN,
     FEATURE_PYRAMID,
-    FEATURE_RUIN
+    FEATURE_RUIN,
+    /* Added by generator version 4. Appended only: old values never move. */
+    FEATURE_WELL,
+    FEATURE_DOCK,
+    FEATURE_CAIRN,
+    FEATURE_CAMP,
+    FEATURE_SWAMP_HUT,
+    FEATURE_ARCH,
+    FEATURE_STALL,
+    FEATURE_LIGHTHOUSE,
+    FEATURE_OASIS
 };
 
 typedef struct {

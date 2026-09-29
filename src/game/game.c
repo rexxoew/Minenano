@@ -165,7 +165,18 @@ const CraftRecipe MINENANO_CRAFT_RECIPES[] = {
      {RM(ITEM_IRON_INGOT, 6), RM(ITEM_STICK, 1)}, {1,1,1, 0,2,0, 1,1,1}},
     {"POWERED RAIL x6", RECIPE_BLOCK, BLOCK_POWERED_RAIL, 6, 3,
      {RM(ITEM_GOLD_INGOT, 6), RM(ITEM_STICK, 1), RM(ITEM_REDSTONE_DUST, 1)},
-     {1,1,1, 0,2,0, 0,3,0}}
+     {1,1,1, 0,2,0, 0,3,0}},
+    /* --- 2x2 essentials (ex-quick-craft) ----------------------------------
+       Select no longer auto-fires these, so they live in the browser like
+       every other recipe. Same yields as the retired chain: 1 wood -> 4
+       planks, 2 planks -> 4 sticks, 4 planks -> 1 table. STICK is the first
+       recipe whose output is a material, not a block or a tool. */
+    {"PLANKS x4", RECIPE_BLOCK, BLOCK_PLANKS, 4, 1,
+     {RB(BLOCK_WOOD, 1)}, {1,0,0, 0,0,0, 0,0,0}},
+    {"STICK x4", RECIPE_MATERIAL, ITEM_STICK, 4, 1,
+     {RB(BLOCK_PLANKS, 2)}, {0,1,0, 0,1,0, 0,0,0}},
+    {"CRAFTING TABLE", RECIPE_BLOCK, BLOCK_CRAFTING_TABLE, 1, 1,
+     {RB(BLOCK_PLANKS, 4)}, {1,1,0, 1,1,0, 0,0,0}}
 };
 const int MINENANO_CRAFT_RECIPE_COUNT =
     (int)(sizeof(MINENANO_CRAFT_RECIPES) / sizeof(MINENANO_CRAFT_RECIPES[0]));
@@ -196,7 +207,143 @@ _Static_assert(MINENANO_CRAFT_RECIPES[CRAFT_RECIPE_DIAMOND_BLOCK].output_id ==
                "CRAFT_RECIPE_DIAMOND_BLOCK is not the diamond-block row");
 _Static_assert(MINENANO_CRAFT_RECIPES[CRAFT_RECIPE_POWERED_RAIL].output_id ==
                    BLOCK_POWERED_RAIL,
-               "CRAFT_RECIPE_POWERED_RAIL is not the last row");
+                "CRAFT_RECIPE_POWERED_RAIL is not the last row");
+/* Full-row guard: every CRAFT_RECIPE_* name is pinned to its table row's
+   output, so any insertion, removal or reorder that forgets game.h fails the
+   build (the count check above only sees insertions/removals, and the five
+   spot checks below it could not see a swap between unchecked rows). */
+_Static_assert(MINENANO_CRAFT_RECIPES[CRAFT_RECIPE_FURNACE].output_id ==
+                   BLOCK_FURNACE,
+                "CRAFT_RECIPE_FURNACE is not the furnace row");
+_Static_assert(MINENANO_CRAFT_RECIPES[CRAFT_RECIPE_CHEST].output_id ==
+                   BLOCK_CHEST,
+                "CRAFT_RECIPE_CHEST is not the chest row");
+_Static_assert(MINENANO_CRAFT_RECIPES[CRAFT_RECIPE_TORCH].output_id ==
+                   BLOCK_TORCH,
+                "CRAFT_RECIPE_TORCH is not the torch row");
+_Static_assert(MINENANO_CRAFT_RECIPES[CRAFT_RECIPE_COBBLE_STAIRS].output_id ==
+                   BLOCK_COBBLESTONE_STAIRS,
+                "CRAFT_RECIPE_COBBLE_STAIRS is not the cobble-stairs row");
+_Static_assert(MINENANO_CRAFT_RECIPES[CRAFT_RECIPE_FENCE].output_id ==
+                   BLOCK_FENCE,
+                "CRAFT_RECIPE_FENCE is not the fence row");
+_Static_assert(MINENANO_CRAFT_RECIPES[CRAFT_RECIPE_LADDER].output_id ==
+                   BLOCK_LADDER,
+                "CRAFT_RECIPE_LADDER is not the ladder row");
+_Static_assert(MINENANO_CRAFT_RECIPES[CRAFT_RECIPE_TRAPDOOR].output_id ==
+                   BLOCK_TRAPDOOR,
+                "CRAFT_RECIPE_TRAPDOOR is not the trapdoor row");
+_Static_assert(MINENANO_CRAFT_RECIPES[CRAFT_RECIPE_WOOD_DOOR].output_id ==
+                   BLOCK_WOOD_DOOR,
+                "CRAFT_RECIPE_WOOD_DOOR is not the wood-door row");
+_Static_assert(MINENANO_CRAFT_RECIPES[CRAFT_RECIPE_WOOD_PICK].output_id ==
+                   TOOL_OUTPUT(TOOL_PICKAXE, PICKAXE_WOOD),
+                "CRAFT_RECIPE_WOOD_PICK is not the wood-pickaxe row");
+_Static_assert(MINENANO_CRAFT_RECIPES[CRAFT_RECIPE_STONE_PICK].output_id ==
+                   TOOL_OUTPUT(TOOL_PICKAXE, PICKAXE_STONE),
+                "CRAFT_RECIPE_STONE_PICK is not the stone-pickaxe row");
+_Static_assert(MINENANO_CRAFT_RECIPES[CRAFT_RECIPE_IRON_PICK].output_id ==
+                   TOOL_OUTPUT(TOOL_PICKAXE, PICKAXE_IRON),
+                "CRAFT_RECIPE_IRON_PICK is not the iron-pickaxe row");
+_Static_assert(MINENANO_CRAFT_RECIPES[CRAFT_RECIPE_WOOD_AXE].output_id ==
+                   TOOL_OUTPUT(TOOL_AXE, PICKAXE_WOOD),
+                "CRAFT_RECIPE_WOOD_AXE is not the wood-axe row");
+_Static_assert(MINENANO_CRAFT_RECIPES[CRAFT_RECIPE_STONE_AXE].output_id ==
+                   TOOL_OUTPUT(TOOL_AXE, PICKAXE_STONE),
+                "CRAFT_RECIPE_STONE_AXE is not the stone-axe row");
+_Static_assert(MINENANO_CRAFT_RECIPES[CRAFT_RECIPE_IRON_AXE].output_id ==
+                   TOOL_OUTPUT(TOOL_AXE, PICKAXE_IRON),
+                "CRAFT_RECIPE_IRON_AXE is not the iron-axe row");
+_Static_assert(MINENANO_CRAFT_RECIPES[CRAFT_RECIPE_DIAMOND_AXE].output_id ==
+                   TOOL_OUTPUT(TOOL_AXE, PICKAXE_DIAMOND),
+                "CRAFT_RECIPE_DIAMOND_AXE is not the diamond-axe row");
+_Static_assert(MINENANO_CRAFT_RECIPES[CRAFT_RECIPE_WOOD_SHOVEL].output_id ==
+                   TOOL_OUTPUT(TOOL_SHOVEL, PICKAXE_WOOD),
+                "CRAFT_RECIPE_WOOD_SHOVEL is not the wood-shovel row");
+_Static_assert(MINENANO_CRAFT_RECIPES[CRAFT_RECIPE_STONE_SHOVEL].output_id ==
+                   TOOL_OUTPUT(TOOL_SHOVEL, PICKAXE_STONE),
+                "CRAFT_RECIPE_STONE_SHOVEL is not the stone-shovel row");
+_Static_assert(MINENANO_CRAFT_RECIPES[CRAFT_RECIPE_IRON_SHOVEL].output_id ==
+                   TOOL_OUTPUT(TOOL_SHOVEL, PICKAXE_IRON),
+                "CRAFT_RECIPE_IRON_SHOVEL is not the iron-shovel row");
+_Static_assert(MINENANO_CRAFT_RECIPES[CRAFT_RECIPE_DIAMOND_SHOVEL].output_id ==
+                   TOOL_OUTPUT(TOOL_SHOVEL, PICKAXE_DIAMOND),
+                "CRAFT_RECIPE_DIAMOND_SHOVEL is not the diamond-shovel row");
+_Static_assert(MINENANO_CRAFT_RECIPES[CRAFT_RECIPE_WOOD_SWORD].output_id ==
+                   TOOL_OUTPUT(TOOL_SWORD, PICKAXE_WOOD),
+                "CRAFT_RECIPE_WOOD_SWORD is not the wood-sword row");
+_Static_assert(MINENANO_CRAFT_RECIPES[CRAFT_RECIPE_STONE_SWORD].output_id ==
+                   TOOL_OUTPUT(TOOL_SWORD, PICKAXE_STONE),
+                "CRAFT_RECIPE_STONE_SWORD is not the stone-sword row");
+_Static_assert(MINENANO_CRAFT_RECIPES[CRAFT_RECIPE_IRON_SWORD].output_id ==
+                   TOOL_OUTPUT(TOOL_SWORD, PICKAXE_IRON),
+                "CRAFT_RECIPE_IRON_SWORD is not the iron-sword row");
+_Static_assert(MINENANO_CRAFT_RECIPES[CRAFT_RECIPE_DIAMOND_SWORD].output_id ==
+                   TOOL_OUTPUT(TOOL_SWORD, PICKAXE_DIAMOND),
+                "CRAFT_RECIPE_DIAMOND_SWORD is not the diamond-sword row");
+_Static_assert(MINENANO_CRAFT_RECIPES[CRAFT_RECIPE_SHEARS].output_id ==
+                   TOOL_OUTPUT(TOOL_SHEARS, TIER_SHEARS),
+                "CRAFT_RECIPE_SHEARS is not the shears row");
+_Static_assert(MINENANO_CRAFT_RECIPES[CRAFT_RECIPE_GOLD_BLOCK].output_id ==
+                   BLOCK_GOLD_BLOCK,
+                "CRAFT_RECIPE_GOLD_BLOCK is not the gold-block row");
+_Static_assert(MINENANO_CRAFT_RECIPES[CRAFT_RECIPE_LAPIS_BLOCK].output_id ==
+                   BLOCK_LAPIS_BLOCK,
+                "CRAFT_RECIPE_LAPIS_BLOCK is not the lapis-block row");
+_Static_assert(MINENANO_CRAFT_RECIPES[CRAFT_RECIPE_JUKEBOX].output_id ==
+                   BLOCK_JUKEBOX,
+                "CRAFT_RECIPE_JUKEBOX is not the jukebox row");
+_Static_assert(MINENANO_CRAFT_RECIPES[CRAFT_RECIPE_NOTE_BLOCK].output_id ==
+                   BLOCK_NOTE_BLOCK,
+                "CRAFT_RECIPE_NOTE_BLOCK is not the note-block row");
+_Static_assert(MINENANO_CRAFT_RECIPES[CRAFT_RECIPE_SANDSTONE].output_id ==
+                   BLOCK_SANDSTONE,
+                "CRAFT_RECIPE_SANDSTONE is not the sandstone row");
+_Static_assert(MINENANO_CRAFT_RECIPES[CRAFT_RECIPE_WOOD_SLAB].output_id ==
+                   BLOCK_SLAB,
+                "CRAFT_RECIPE_WOOD_SLAB is not the wood-slab row");
+_Static_assert(MINENANO_CRAFT_RECIPES[CRAFT_RECIPE_COBBLE_SLAB].output_id ==
+                   BLOCK_SLAB,
+                "CRAFT_RECIPE_COBBLE_SLAB is not the cobble-slab row");
+_Static_assert(MINENANO_CRAFT_RECIPES[CRAFT_RECIPE_STONE_SLAB].output_id ==
+                   BLOCK_SLAB,
+                "CRAFT_RECIPE_STONE_SLAB is not the stone-slab row");
+_Static_assert(MINENANO_CRAFT_RECIPES[CRAFT_RECIPE_SANDSTONE_SLAB].output_id ==
+                   BLOCK_SLAB,
+                "CRAFT_RECIPE_SANDSTONE_SLAB is not the sandstone-slab row");
+_Static_assert(MINENANO_CRAFT_RECIPES[CRAFT_RECIPE_IRON_DOOR].output_id ==
+                   BLOCK_IRON_DOOR,
+                "CRAFT_RECIPE_IRON_DOOR is not the iron-door row");
+_Static_assert(MINENANO_CRAFT_RECIPES[CRAFT_RECIPE_SIGN].output_id ==
+                   BLOCK_STANDING_SIGN,
+                "CRAFT_RECIPE_SIGN is not the sign row");
+_Static_assert(MINENANO_CRAFT_RECIPES[CRAFT_RECIPE_LEVER].output_id ==
+                   BLOCK_LEVER,
+                "CRAFT_RECIPE_LEVER is not the lever row");
+_Static_assert(MINENANO_CRAFT_RECIPES[CRAFT_RECIPE_STONE_BUTTON].output_id ==
+                   BLOCK_STONE_BUTTON,
+                "CRAFT_RECIPE_STONE_BUTTON is not the stone-button row");
+_Static_assert(MINENANO_CRAFT_RECIPES[CRAFT_RECIPE_WOOD_PLATE].output_id ==
+                   BLOCK_WOOD_PRESSURE_PLATE,
+                "CRAFT_RECIPE_WOOD_PLATE is not the wood-plate row");
+_Static_assert(MINENANO_CRAFT_RECIPES[CRAFT_RECIPE_STONE_PLATE].output_id ==
+                   BLOCK_STONE_PRESSURE_PLATE,
+                "CRAFT_RECIPE_STONE_PLATE is not the stone-plate row");
+_Static_assert(MINENANO_CRAFT_RECIPES[CRAFT_RECIPE_REDSTONE_TORCH].output_id ==
+                   BLOCK_REDSTONE_TORCH_ON,
+                "CRAFT_RECIPE_REDSTONE_TORCH is not the redstone-torch row");
+_Static_assert(MINENANO_CRAFT_RECIPES[CRAFT_RECIPE_RAIL].output_id ==
+                   BLOCK_RAIL,
+                "CRAFT_RECIPE_RAIL is not the rail row");
+_Static_assert(MINENANO_CRAFT_RECIPES[CRAFT_RECIPE_PLANKS].output_id ==
+                   BLOCK_PLANKS,
+                "CRAFT_RECIPE_PLANKS is not the planks row");
+_Static_assert(MINENANO_CRAFT_RECIPES[CRAFT_RECIPE_STICK].output_id ==
+                   ITEM_STICK,
+                "CRAFT_RECIPE_STICK is not the stick row");
+_Static_assert(MINENANO_CRAFT_RECIPES[CRAFT_RECIPE_CRAFTING_TABLE].output_id ==
+                   BLOCK_CRAFTING_TABLE,
+                "CRAFT_RECIPE_CRAFTING_TABLE is not the table row");
 #undef RB
 #undef RM
 
@@ -1567,6 +1714,7 @@ int game_new_world(Game *game, uint32_t seed) {
     game->crafting_selection = 0;
     game->inventory[BLOCK_DIRT] = 20;
     game->inventory[BLOCK_PLANKS] = 8;
+    game_hotbar_reset_default(game);
     game->selected_block = BLOCK_DIRT;
     /* Provisional pose: physics does not run until the window is resident and
        the spawn search has moved the player onto real terrain, so this value
@@ -2523,24 +2671,54 @@ static uint32_t navigation_repeat(Game *game, uint32_t held, uint32_t pressed,
     return INPUT_STRAFE_RIGHT;
 }
 
-static void hotbar_cycle(Game *game, int direction) {
-    int index = 0;
+void game_hotbar_reset_default(Game *game) {
+    if (!game) return;
+    int slots = MINENANO_HOTBAR_SLOTS;
+    if (slots > 9) slots = 9;
+    for (int i = 0; i < slots; ++i) game->hotbar[i] = MINENANO_HOTBAR[i];
+    for (int i = slots; i < 9; ++i) game->hotbar[i] = BLOCK_DIRT;
+    /* Focus starts where a fresh spawn's selection is. */
+    game->hotbar_index = 0;
+    for (int i = 0; i < 9; ++i) {
+        if (game->hotbar[i] == BLOCK_DIRT) {
+            game->hotbar_index = (uint8_t)i;
+            break;
+        }
+    }
+}
+
+int game_hotbar_assign(Game *game, int slot, uint8_t block) {
+    if (!game || slot < 0 || slot >= 9 || block >= BLOCK_COUNT) return 0;
+    if (game->game_mode != GAME_MODE_CREATIVE &&
+        game->inventory[block] == 0)
+        return 0;
+    game->hotbar[slot] = block;
+    game->hotbar_index = (uint8_t)slot;
+    game->selected_block = block;
+    return 1;
+}
+
+void game_hotbar_cycle(Game *game, int direction) {
+    if (!game) return;
+    int index = game->hotbar_index < 9 ? game->hotbar_index : 0;
     int in_hotbar = 0;
-    for (int i = 0; i < MINENANO_HOTBAR_SLOTS; ++i) {
-        if (MINENANO_HOTBAR[i] == game->selected_block) {
+    for (int i = 0; i < 9; ++i) {
+        if (game->hotbar[i] == game->selected_block) {
             index = i;
             in_hotbar = 1;
             break;
         }
     }
-    /* The last slot temporarily shows an inventory selection that is not one
-       of the nine default shortcuts. Continue cycling from that visible slot. */
-    if (!in_hotbar) index = direction > 0 ? MINENANO_HOTBAR_SLOTS - 1 : 0;
-    for (int attempt = 0; attempt < MINENANO_HOTBAR_SLOTS; ++attempt) {
-        index = (index + direction + MINENANO_HOTBAR_SLOTS) % MINENANO_HOTBAR_SLOTS;
-        if (game->inventory[MINENANO_HOTBAR[index]] > 0) break;
+    /* The focused slot temporarily shows an inventory selection that is not
+       one of the nine shortcuts. Continue cycling from that visible slot. */
+    if (!in_hotbar) index = direction > 0 ? 9 - 1 : 0;
+    const int creative = game->game_mode == GAME_MODE_CREATIVE;
+    for (int attempt = 0; attempt < 9; ++attempt) {
+        index = (index + direction + 9) % 9;
+        if (creative || game->inventory[game->hotbar[index]] > 0) break;
     }
-    game->selected_block = MINENANO_HOTBAR[index];
+    game->hotbar_index = (uint8_t)index;
+    game->selected_block = game->hotbar[index];
 }
 
 static void inventory_move_selection(Game *game, int delta) {
@@ -2724,10 +2902,34 @@ void game_update(Game *game, uint32_t held, uint32_t pressed, float dt) {
         }
         if (nav_pressed & INPUT_FORWARD) inventory_move_selection(game, -8);
         else if (nav_pressed & INPUT_BACK) inventory_move_selection(game, 8);
-        else if (nav_pressed & (INPUT_STRAFE_LEFT | INPUT_HOTBAR_PREV))
+        /* Plain left/right keeps the legacy catalog step (±1, the playtest
+           walks the whole list this way). L-held arrows arrive as HOTBAR
+           bits (mirroring play, where L+arrows cycle the bar) and walk the
+           nine hotbar slots WITHOUT skipping empties: the focus is the
+           assignment target, so an empty slot must be reachable to be
+           filled. The selection follows onto stocked slots (always in
+           creative); A pins the catalog cursor's block into the focused
+           slot, Minecraft-style assignment without a mouse. HOTBAR bits
+           are checked first because a held-L press raises both. */
+        else if (nav_pressed & INPUT_HOTBAR_PREV) {
+            game->hotbar_index = (uint8_t)((game->hotbar_index + 9 - 1) % 9);
+            if (game->game_mode == GAME_MODE_CREATIVE ||
+                game->inventory[game->hotbar[game->hotbar_index]] > 0)
+                game->selected_block = game->hotbar[game->hotbar_index];
+        } else if (nav_pressed & INPUT_HOTBAR_NEXT) {
+            game->hotbar_index = (uint8_t)((game->hotbar_index + 1) % 9);
+            if (game->game_mode == GAME_MODE_CREATIVE ||
+                game->inventory[game->hotbar[game->hotbar_index]] > 0)
+                game->selected_block = game->hotbar[game->hotbar_index];
+        } else if (nav_pressed & INPUT_STRAFE_LEFT)
             inventory_move_selection(game, -1);
-        else if (nav_pressed & (INPUT_STRAFE_RIGHT | INPUT_HOTBAR_NEXT))
+        else if (nav_pressed & INPUT_STRAFE_RIGHT)
             inventory_move_selection(game, 1);
+        if (pressed & INPUT_MENU_CONFIRM) {
+            if (!game_hotbar_assign(game, game->hotbar_index,
+                                    game->selected_block))
+                game_notify(game, STATUS_NO_BLOCKS_LEFT);
+        }
         return;
     }
     if (game->furnace_open) {
@@ -2809,13 +3011,16 @@ void game_update(Game *game, uint32_t held, uint32_t pressed, float dt) {
             } else game_notify(game, STATUS_INVENTORY_FULL);
             return;
         }
-        /* Not at a table and not at a furnace: quick craft the 2x2
-           essentials (planks, sticks, a table, sandstone), as the controls
-           reference documents. The recipe browser stays table-gated for
-           everything else, and L+Y still opens the inventory on its craft
-           pane for browsing. */
-        game_notify(game, game_craft(game) ? STATUS_CRAFTED
-                                           : STATUS_NEED_MATERIALS);
+        /* Not at a table and not at a furnace: Select opens the inventory on
+           the recipe pane for browsing. It never auto-crafts: the old 2x2
+           quick-craft fired from a button whose job is opening screens, which
+           meant one press could both summon and spend materials. The recipe
+           browser stays table-gated for crafting; L+Y still opens the
+           inventory on its current pane. */
+        inventory_ensure_selection(game);
+        game->inventory_open = 1;
+        game->inventory_tab = INVENTORY_TAB_CRAFT;
+        game->nav_repeat_timer = -1.0f;
         return;
     }
 
@@ -3063,8 +3268,8 @@ void game_update(Game *game, uint32_t held, uint32_t pressed, float dt) {
             game_notify(game, placement_status(placed));
         game->place_cooldown = PLACE_REPEAT;
     }
-    if (pressed & INPUT_HOTBAR_NEXT) hotbar_cycle(game, 1);
-    if (pressed & INPUT_HOTBAR_PREV) hotbar_cycle(game, -1);
+    if (pressed & INPUT_HOTBAR_NEXT) game_hotbar_cycle(game, 1);
+    if (pressed & INPUT_HOTBAR_PREV) game_hotbar_cycle(game, -1);
 
     /* First-person swing: a sawtooth while the mine button is held on a
        target, one pulse per placement (set in place_target), and an ease back
@@ -3076,38 +3281,6 @@ void game_update(Game *game, uint32_t held, uint32_t pressed, float dt) {
         game->held_swing -= dt * 4.5f;
         if (game->held_swing < 0.0f) game->held_swing = 0.0f;
     }
-}
-
-int game_craft(Game *game) {
-    if (!game) return 0;
-    if (game->inventory[BLOCK_WOOD] > 0 &&
-        game->inventory[BLOCK_PLANKS] <= 95) {
-        game->inventory[BLOCK_WOOD]--;
-        game->inventory[BLOCK_PLANKS] += 4;
-        mark_persistent_change(game);
-        return 1;
-    }
-    if (game->inventory[BLOCK_CRAFTING_TABLE] == 0 &&
-        game->inventory[BLOCK_PLANKS] >= 4) {
-        game->inventory[BLOCK_PLANKS] -= 4;
-        game->inventory[BLOCK_CRAFTING_TABLE]++;
-        mark_persistent_change(game);
-        return 1;
-    }
-    if (game->inventory[BLOCK_PLANKS] >= 2 &&
-        game->material_inventory[ITEM_STICK] <= MATERIAL_STACK_LIMIT - 4) {
-        game->inventory[BLOCK_PLANKS] -= 2;
-        game->material_inventory[ITEM_STICK] += 4;
-        mark_persistent_change(game);
-        return 1;
-    }
-    if (game->inventory[BLOCK_SAND] >= 4 && game->inventory[BLOCK_SANDSTONE] < 99) {
-        game->inventory[BLOCK_SAND] -= 4;
-        game->inventory[BLOCK_SANDSTONE]++;
-        mark_persistent_change(game);
-        return 1;
-    }
-    return 0;
 }
 
 int game_can_craft_recipe(const Game *game, uint8_t recipe_id) {
@@ -3127,6 +3300,12 @@ int game_can_craft_recipe(const Game *game, uint8_t recipe_id) {
         if (recipe->output_id >= BLOCK_COUNT ||
             !game_block_is_placeable(recipe->output_id) ||
             (unsigned)game->inventory[recipe->output_id] + recipe->output_count > 99u)
+            return 0;
+    } else if (recipe->output_kind == RECIPE_MATERIAL) {
+        if (recipe->output_id >= ITEM_COUNT ||
+            (unsigned)game->material_inventory[recipe->output_id] +
+                    recipe->output_count >
+                (unsigned)MATERIAL_STACK_LIMIT)
             return 0;
     } else return 0;
 
@@ -3158,6 +3337,8 @@ int game_craft_recipe(Game *game, uint8_t recipe_id) {
         game->tool_kind = kind;
         game->pickaxe_tier = tier;
         game->pickaxe_durability = (uint16_t)tool_durability_for(kind, tier);
+    } else if (recipe->output_kind == RECIPE_MATERIAL) {
+        game->material_inventory[recipe->output_id] += recipe->output_count;
     } else {
         game->inventory[recipe->output_id] += recipe->output_count;
     }

@@ -600,10 +600,18 @@ static uint8_t ore_at(int x, int y, int z, uint32_t salt) {
 
 /* Snow cover turns the surface block white in taiga patches and above the
    snow line on mountains, nowhere else. Ground cover consults the same rule,
-   so no blade of grass grows out of the snow. */
+   so no blade of grass grows out of the snow. The mountain line is feathered
+   (102-105 by hash) so the white cap dissolves into rock instead of drawing
+   a contour. */
 static int snow_covered(int gx, int gz, int height, uint8_t biome,
                         uint32_t seed) {
-    if (biome == BIOME_MOUNTAINS) return height >= SNOW_LEVEL;
+    if (biome == BIOME_MOUNTAINS) {
+        if (height >= SNOW_LEVEL + 2) return 1;
+        if (height >= SNOW_LEVEL - 2)
+            return (int)(hash3(gx, 0, gz, seed ^ 0x2d1f7a55u) % 100u) <
+                   (height - (SNOW_LEVEL - 3)) * 25;
+        return 0;
+    }
     if (biome == BIOME_TAIGA)
         return height > WORLD_SEA_LEVEL + 1 &&
                (hash3(gx, 0, gz, seed ^ 0x2d1f7a55u) % 100u) < 34u;
@@ -611,14 +619,32 @@ static int snow_covered(int gx, int gz, int height, uint8_t biome,
 }
 
 /* Surface block of a column: one rule shared by every cell of that column and
-   by the ground-cover pass, so the two can never disagree. */
+   by the ground-cover pass, so the two can never disagree. Shores feather:
+   the beach band is patchy (sand holds ~3 in 4 columns at the waterline and
+   thins upward into grass), and sand/gravel dabs spill a few blocks above
+   the waterline on any biome, so coasts read as patches rather than as a
+   painted stripe. All of it is one hash per column. */
 static uint8_t column_surface_block(int gx, int gz, int height, uint8_t biome,
                                     uint32_t seed) {
     if (height <= WORLD_SEA_LEVEL)
         return biome == BIOME_TAIGA ? BLOCK_GRAVEL : BLOCK_SAND;   /* sea floor */
-    if (biome == BIOME_DESERT || biome == BIOME_BEACH) return BLOCK_SAND;
+    if (biome == BIOME_DESERT) return BLOCK_SAND;
+    if (biome == BIOME_BEACH) {
+        /* Patchy upper beach: the waterline holds sand, higher cells feather
+           into the inland surface instead of drawing a hard stripe. */
+        if (height == WORLD_SEA_LEVEL + 1)
+            return (hash3(gx, 0, gz, seed ^ 0xbeac4u) % 100u) < 78u
+                       ? BLOCK_SAND
+                       : BLOCK_GRASS;
+        return BLOCK_SAND;
+    }
     if (snow_covered(gx, gz, height, biome, seed)) return BLOCK_SNOW_BLOCK;
     if (biome == BIOME_MOUNTAINS && height >= MOUNTAIN_LEVEL) return BLOCK_STONE;
+    if (height >= WORLD_SEA_LEVEL + 2 && height <= WORLD_SEA_LEVEL + 5) {
+        const uint32_t shore = hash3(gx, 0, gz, seed ^ 0x5a0au);
+        if (shore % 97u < 3u) return BLOCK_SAND;
+        if (shore % 101u < 2u) return BLOCK_GRAVEL;
+    }
     return BLOCK_GRASS;
 }
 
@@ -638,6 +664,26 @@ static void terrain_cell(int gx, int gy, int gz, int height, uint8_t biome,
     if (gy == 0) {
         *out = BLOCK_BEDROCK;
         return;
+    }
+    /* Bedrock floor tapers 1-4 like the era's (y=0 always holds, so the
+       y=0-everywhere test still passes); the flat slab is gone. */
+    if (gy <= 4 &&
+        hash3(gx, gy, gz, cave_salt ^ 0xbed0u) % 5u < (unsigned)(5 - gy)) {
+        *out = BLOCK_BEDROCK;
+        return;
+    }
+    /* Clay blobs: one 4x4-block cell in eight, on sandy shores and shallows,
+       top two cells. The era drops clay discs where water meets sand; this is
+       the oracle-pure version — no neighbour reads, one hash per candidate
+       cell, and it runs before the carve/ore rules it cannot overlap. */
+    if ((surface_block == BLOCK_SAND || surface_block == BLOCK_SANDSTONE) &&
+        gy >= height - 1 && gy <= height &&
+        height >= WORLD_SEA_LEVEL - 3 && height <= WORLD_SEA_LEVEL + 1) {
+        const int bx = gx / 4, bz = gz / 4;
+        if (hash3(bx, 0, bz, ore_salt ^ 0xc1au) % 8u == 0u) {
+            *out = BLOCK_CLAY;
+            return;
+        }
     }
     if (gy > height) {
         if (gy > WORLD_SEA_LEVEL) {
@@ -676,16 +722,192 @@ static void terrain_cell(int gx, int gy, int gz, int height, uint8_t biome,
         *out = surface_block;
         return;
     }
-    if (gy >= height - 3) {
+    /* Topsoil depth breathes 3-5 dirt-equivalents under the surface by column
+       (the era varies it with its stone noise); sand caps keep sand over
+       sandstone. The +0 case is byte-identical to the old fixed rule. */
+    const int dirt_extra = (int)(hash3(gx, 0, gz, ore_salt ^ 0xd1au) % 3u);
+    if (gy >= height - 3 - dirt_extra) {
         *out = sandy ? BLOCK_SAND : BLOCK_DIRT;
         return;
     }
-    if (sandy && gy >= height - 6) {
+    if (sandy && gy >= height - 6 - dirt_extra) {
         *out = BLOCK_SANDSTONE;
         return;
     }
     (void)biome;
     *out = BLOCK_STONE;
+}
+
+/* ------------------------------------------------------------------------- */
+/* Lakes                                                                   */
+/* ------------------------------------------------------------------------- */
+
+/* Water and lava pools in the era's style: a squashed ellipsoid bowl with a
+   dressed rim, only where banks hold it. One candidate per chunk (water on
+   2 of 8 chunk hashes, lava on 1 of 8), sunk 2-4 below the local surface so
+   shorelines form instead of craters. Everything is a pure function of
+   (seed, version, coordinates): the oracle scans the 3x3 chunk neighbourhood
+   per cell, the section stamp walks each candidate's clamped box, and both
+   run the same core below. Never touches bedrock, never builds above the
+   local terrain surface, never fills where a bank is missing. */
+typedef struct {
+    int ox, oz, cy, wy, rx, rz, ry;
+    uint8_t lava;
+} LakeDisc;
+
+static int lake_for_chunk(uint32_t seed, uint32_t version, int cx, int cz,
+                          LakeDisc *out) {
+    if (!out || cx < 0 || cx >= WORLD_CHUNKS_X || cz < 0 || cz >= WORLD_CHUNKS_Z)
+        return 0;
+    const uint32_t h = hash3(cx, 0, cz, seed ^ 0x1a4e5u);
+    const unsigned kind = h % 8u;
+    uint8_t lava;
+    if (kind <= 1u) lava = 0;
+    else if (kind == 2u) lava = 1;
+    else return 0;
+    const int ox = cx * 16 + (int)((h >> 8) % 16u);
+    const int oz = cz * 16 + (int)((h >> 16) % 16u);
+    const int ground = worldgen_surface_height(seed, version, ox, oz);
+    if (ground < 0) return 0;
+    if (!lava && ground <= WORLD_SEA_LEVEL + 1) return 0;  /* water on land */
+    const int cy = ground - 2 - (int)((h >> 20) % 3u);
+    if (cy < 6) return 0;
+    out->ox = ox;
+    out->oz = oz;
+    out->cy = cy;
+    out->wy = cy + 1;
+    out->rx = 2 + (int)((h >> 24) % 3u);
+    out->rz = 2 + (int)((h >> 28) % 3u);
+    out->ry = 2;
+    out->lava = lava;
+    return 1;
+}
+
+/* The shared core: 1 + filled cell, 0 = untouched. `height` is this column's
+   terrain surface, `cur` what the earlier layers left here. */
+static int lake_disc_cell(uint32_t seed, uint32_t version, const LakeDisc *d,
+                          int gx, int gy, int gz, int height, uint8_t cur,
+                          uint8_t *out) {
+    const int dx = gx - d->ox, dz = gz - d->oz, dy = gy - d->cy;
+    if (dx < -d->rx - 1 || dx > d->rx + 1 || dz < -d->rz - 1 ||
+        dz > d->rz + 1 || dy < -d->ry - 1 || dy > d->ry + 1)
+        return 0;
+    if (gy > height || cur == BLOCK_BEDROCK) return 0;
+    const float q = (float)(dx * dx) / (float)(d->rx * d->rx) +
+                    (float)(dy * dy) / (float)(d->ry * d->ry) +
+                    (float)(dz * dz) / (float)(d->rz * d->rz);
+    if (q < 1.0f) {
+        /* Still water needs banks: every lateral neighbour must stand above
+           the waterline, or the whole bowl is refused (no waterfalls). */
+        static const int NX[4] = {1, -1, 0, 0};
+        static const int NZ[4] = {0, 0, 1, -1};
+        for (int n = 0; n < 4; ++n) {
+            const int hx = gx + NX[n], hz = gz + NZ[n];
+            int nh;
+            if (hx < 0 || hx >= WORLD_WIDTH || hz < 0 || hz >= WORLD_DEPTH)
+                return 0;
+            nh = worldgen_surface_height(seed, version, hx, hz);
+            if (nh <= d->wy) return 0;
+        }
+        *out = gy <= d->wy ? (d->lava ? BLOCK_STATIONARY_LAVA : BLOCK_WATER)
+                           : BLOCK_AIR;
+        return 1;
+    }
+    if (q < 1.44f && gy == height && height > WORLD_SEA_LEVEL) {
+        if (d->lava) {
+            *out = BLOCK_STONE;
+            return 1;
+        }
+        *out = (hash3(gx, 0, gz, seed ^ 0x917u) & 1u) ? BLOCK_GRAVEL
+                                                      : BLOCK_SAND;
+        return 1;
+    }
+    return 0;
+}
+
+/* ------------------------------------------------------------------------- */
+/* Dungeons                                                                  */
+/* ------------------------------------------------------------------------- */
+
+/* Buried mossy-cobble rooms in the era's style, minus the parts this game
+   cannot host: no spawner (no mobs), no chest (no loot tables) — a torch-lit
+   shell to find, nothing that needs an entity. Two tries per chunk, kept by
+   roughly one in six, buried at least six below the surface and never under
+   the sea (no flooded rooms). The shell only replaces natural rock/dirt (a
+   cave stays a cave, water and lava stay put, bedrock is never touched), so
+   a dungeon can open into a cave the way the era's do without ever floating.
+   Pure (seed, version, coordinates); the oracle scans the 3x3 chunk
+   neighbourhood per cell, the section stamp walks each candidate's clamped
+   box, both through dungeon_box_cell below. */
+typedef struct {
+    int cx, cy, cz, ex, ez;
+    uint32_t id;
+} DungeonBox;
+
+static int dungeon_natural(uint8_t cur) {
+    switch (cur) {
+    case BLOCK_AIR:
+    case BLOCK_WATER:
+    case BLOCK_FLOWING_WATER:
+    case BLOCK_FLOWING_LAVA:
+    case BLOCK_STATIONARY_LAVA:
+    case BLOCK_BEDROCK: return 0;
+    default: return 1;
+    }
+}
+
+static int dungeon_for_chunk(uint32_t seed, uint32_t version, int ccx, int ccz,
+                             int which, DungeonBox *out) {
+    if (!out || which < 0 || which > 1 || ccx < 0 || ccx >= WORLD_CHUNKS_X ||
+        ccz < 0 || ccz >= WORLD_CHUNKS_Z)
+        return 0;
+    const uint32_t h = hash3(ccx, which, ccz, seed ^ 0xd96e0u);
+    if (h % 6u != 0u) return 0;
+    const int cx = ccx * 16 + (int)((h >> 8) % 16u);
+    const int cz = ccz * 16 + (int)((h >> 12) % 16u);
+    const int ground = worldgen_surface_height(seed, version, cx, cz);
+    if (ground <= WORLD_SEA_LEVEL + 2) return 0;
+    const int span = ground - 12 > 1 ? ground - 12 : 1;
+    const int cy = 6 + (int)((h >> 16) % (uint32_t)span);
+    if (ground - cy < 6) return 0;
+    out->cx = cx;
+    out->cy = cy;
+    out->cz = cz;
+    out->ex = 2 + (int)((h >> 20) % 2u);
+    out->ez = 2 + (int)((h >> 24) % 2u);
+    out->id = h;
+    return 1;
+}
+
+/* 1 + claims the cell (writes *out), 0 = untouched. `floor_solid` tells
+   whether the floor below a torch spot holds (oracle evaluates it, the
+   stamp reads its own blocks). */
+static int dungeon_box_cell(const DungeonBox *b, int gx, int gy, int gz,
+                            uint8_t cur, int floor_solid, uint8_t *out) {
+    if (gx < b->cx - b->ex || gx > b->cx + b->ex || gz < b->cz - b->ez ||
+        gz > b->cz + b->ez || gy < b->cy - 2 || gy > b->cy + 2)
+        return 0;
+    const int shell = gx == b->cx - b->ex || gx == b->cx + b->ex ||
+                      gz == b->cz - b->ez || gz == b->cz + b->ez ||
+                      gy == b->cy - 2 || gy == b->cy + 2;
+    const uint32_t h = hash3(gx, gy, gz, b->id ^ 0x9e3779b9u);
+    if (shell) {
+        if (!dungeon_natural(cur)) return 0;
+        *out = (h % 5u) == 0u ? BLOCK_MOSSY_COBBLESTONE : BLOCK_COBBLESTONE;
+        return 1;
+    }
+    /* Two floor torches on opposite walls, only over a held floor. */
+    if (gy == b->cy - 1 && floor_solid &&
+        ((gx == b->cx - b->ex + 1 && gz == b->cz) ||
+         (gx == b->cx + b->ex - 1 && gz == b->cz))) {
+        *out = BLOCK_TORCH;
+        return 1;
+    }
+    if (dungeon_natural(cur)) {
+        *out = BLOCK_AIR;
+        return 1;
+    }
+    return 0;
 }
 
 /* ------------------------------------------------------------------------- */
@@ -1097,6 +1319,45 @@ static int plant_for_column(uint32_t seed, uint32_t version, int gx, int gz,
     }
     if (biome == BIOME_OCEAN || biome == BIOME_BEACH) return 0;
     if (surface_block != BLOCK_GRASS && surface_block != BLOCK_DIRT) return 0;
+    /* Pumpkin: one anchor per chunk, kept by one chunk in four, like the
+       era's 1-in-32 chunk attempts but tuned so a map actually shows them.
+       Only on grass outside snow, clear of structure footprints by the
+       caller's own rule (the section stamp and the oracle share this). */
+    {
+        const int ccx = gx / 16, ccz = gz / 16;
+        const uint32_t ch = hash3(ccx, 0, ccz, seed ^ 0x9a7a11u);
+        if ((ch % 4u) == 0u) {
+            const int ax = ccx * 16 + (int)((ch >> 8) % 16u);
+            const int az = ccz * 16 + (int)((ch >> 16) % 16u);
+            if (gx == ax && gz == az && surface_block == BLOCK_GRASS &&
+                !snow_covered(gx, gz, surface, biome, seed)) {
+                out->block = BLOCK_PUMPKIN;
+                out->count = 1;
+                return 1;
+            }
+        }
+    }
+    /* Fairy ring: a rare circle of mushrooms on grass, one ring cell in
+       seven holding it. Angle picks brown vs red; the normal roll below
+       fills every column the ring does not claim. */
+    {
+        const int rcx = gx / 8, rcz = gz / 8;
+        const uint32_t rh = hash3(rcx, 0, rcz, seed ^ 0xf41au);
+        if ((rh % 7u) == 0u && surface_block == BLOCK_GRASS &&
+            !snow_covered(gx, gz, surface, biome, seed)) {
+            const int r = 2 + (int)((rh >> 8) % 2u);
+            const int cx = rcx * 8 + (int)((rh >> 12) % 8u);
+            const int cz = rcz * 8 + (int)((rh >> 15) % 8u);
+            const int dx = gx - cx, dz = gz - cz;
+            const int d2 = dx * dx + dz * dz;
+            if (d2 >= r * r - 1 && d2 <= r * r + 1) {
+                out->block = ((dx + dz) & 1) ? BLOCK_BROWN_MUSHROOM
+                                             : BLOCK_RED_MUSHROOM;
+                out->count = 1;
+                return 1;
+            }
+        }
+    }
     if (snow_covered(gx, gz, surface, biome, seed)) return 0;
     unsigned grass, dandelion, rose, brown, red, dead;
     if (!plant_weights(biome, &grass, &dandelion, &rose, &brown, &red, &dead))
@@ -1160,6 +1421,15 @@ int worldgen_feature_span(uint8_t type) {
     case FEATURE_CABIN: return 5;
     case FEATURE_PYRAMID: return 7;
     case FEATURE_RUIN: return 5;
+    case FEATURE_WELL: return 5;
+    case FEATURE_DOCK: return 9;
+    case FEATURE_CAIRN: return 3;
+    case FEATURE_CAMP: return 7;
+    case FEATURE_SWAMP_HUT: return 7;
+    case FEATURE_ARCH: return 5;
+    case FEATURE_STALL: return 5;
+    case FEATURE_LIGHTHOUSE: return 5;
+    case FEATURE_OASIS: return 9;
     default: return 3;
     }
 }
@@ -1170,23 +1440,35 @@ typedef struct {
 } FeaturePick;
 
 /* Which structures a biome offers, with the weight that doubles as its
-   percentage chance inside one FEATURE_CELL_SIZE cell. */
+   percentage chance inside one FEATURE_CELL_SIZE cell. Rare-biome tables
+   run hotter totals on purpose: a desert or beach centre shows up on only a
+   few cells per map, so a low total would silence the whole table most
+   seeds. */
 static const FeaturePick FEATURES_PLAINS[] = {
-    {FEATURE_VILLAGE, 15}, {FEATURE_TOWER, 8}, {FEATURE_RUIN, 9}};
+    {FEATURE_VILLAGE, 15}, {FEATURE_TOWER, 8}, {FEATURE_RUIN, 9},
+    {FEATURE_WELL, 6}, {FEATURE_CAMP, 5}, {FEATURE_STALL, 7},
+    {FEATURE_ARCH, 5}, {FEATURE_SWAMP_HUT, 5}};
 static const FeaturePick FEATURES_FOREST[] = {
-    {FEATURE_CABIN, 18}, {FEATURE_TOWER, 7}, {FEATURE_RUIN, 8}};
+    {FEATURE_CABIN, 18}, {FEATURE_TOWER, 7}, {FEATURE_RUIN, 8},
+    {FEATURE_CAMP, 6}, {FEATURE_ARCH, 5}};
 static const FeaturePick FEATURES_TAIGA[] = {
-    {FEATURE_CABIN, 18}, {FEATURE_TOWER, 7}};
+    {FEATURE_CABIN, 18}, {FEATURE_TOWER, 7}, {FEATURE_CAMP, 5},
+    {FEATURE_CAIRN, 8}};
 static const FeaturePick FEATURES_MOUNTAINS[] = {
-    {FEATURE_CABIN, 12}, {FEATURE_TOWER, 8}};
+    {FEATURE_CABIN, 12}, {FEATURE_TOWER, 8}, {FEATURE_CAIRN, 12},
+    {FEATURE_ARCH, 4}};
 static const FeaturePick FEATURES_DESERT[] = {
-    {FEATURE_PYRAMID, 10}, {FEATURE_RUIN, 8}};
+    {FEATURE_PYRAMID, 40}, {FEATURE_RUIN, 18}, {FEATURE_WELL, 12},
+    {FEATURE_OASIS, 10}};
 static const FeaturePick FEATURES_SAVANNA[] = {
-    {FEATURE_VILLAGE, 14}, {FEATURE_RUIN, 9}};
+    {FEATURE_VILLAGE, 14}, {FEATURE_RUIN, 9}, {FEATURE_WELL, 6},
+    {FEATURE_CAMP, 4}, {FEATURE_STALL, 5}, {FEATURE_SWAMP_HUT, 4}};
 static const FeaturePick FEATURES_JUNGLE[] = {
-    {FEATURE_RUIN, 11}, {FEATURE_TOWER, 7}};
+    {FEATURE_RUIN, 11}, {FEATURE_TOWER, 7}, {FEATURE_CAMP, 5}};
 static const FeaturePick FEATURES_SWAMP[] = {
-    {FEATURE_RUIN, 11}, {FEATURE_CABIN, 10}};
+    {FEATURE_RUIN, 11}, {FEATURE_CABIN, 10}, {FEATURE_SWAMP_HUT, 14}};
+static const FeaturePick FEATURES_BEACH[] = {
+    {FEATURE_DOCK, 30}, {FEATURE_LIGHTHOUSE, 14}, {FEATURE_WELL, 10}};
 
 static const FeaturePick *feature_table(uint8_t biome, int *count) {
     switch (biome) {
@@ -1214,6 +1496,9 @@ static const FeaturePick *feature_table(uint8_t biome, int *count) {
     case BIOME_SWAMP:
         *count = (int)(sizeof FEATURES_SWAMP / sizeof FEATURES_SWAMP[0]);
         return FEATURES_SWAMP;
+    case BIOME_BEACH:
+        *count = (int)(sizeof FEATURES_BEACH / sizeof FEATURES_BEACH[0]);
+        return FEATURES_BEACH;
     default:
         *count = 0;
         return NULL;
@@ -1261,6 +1546,14 @@ static int feature_for_cell(uint32_t seed, uint32_t version, int ax, int az,
                           : type == FEATURE_PYRAMID ? 3
                           : type == FEATURE_RUIN ? 5 : 4;
     const int step = span > 4 ? span / 4 : 1;
+    /* Waterfront types sample the shoreline instead of dry land: the dock
+       needs water inside the footprint and dry ground beside it, the swamp
+       hut tolerates shallows, the lighthouse wants low dry coast. The oasis
+       digs its own pond, so it takes the dry rule like everything else.
+       Everything non-waterfront keeps the dry rule. */
+    const int waterfront = type == FEATURE_DOCK ||
+                           type == FEATURE_SWAMP_HUT ||
+                           type == FEATURE_LIGHTHOUSE;
     int min_h = 1 << 30, max_h = -(1 << 30);
     WG_FFC_EVENT(0);
     for (int dz = 0; dz < span; dz += step) {
@@ -1268,15 +1561,39 @@ static int feature_for_cell(uint32_t seed, uint32_t version, int ax, int az,
             WG_FFC_EVENT(4);
             WG_BEGIN(WG_FOOTPRINT_SH);
             const int hh = worldgen_surface_height(seed, version, x + dx,
-                                                  z + dz);
+                                                   z + dz);
             WG_END(WG_FOOTPRINT_SH);
             if (hh < 0) return 0;
             if (hh < min_h) min_h = hh;
             if (hh > max_h) max_h = hh;
-            if (hh <= WORLD_SEA_LEVEL + 1) { WG_FFC_EVENT(1); return 0; }
+            if (!waterfront && hh <= WORLD_SEA_LEVEL + 1) {
+                WG_FFC_EVENT(1);
+                return 0;
+            }
         }
     }
-    if (max_h - min_h > max_slope) { WG_FFC_EVENT(2); return 0; }
+    if (type == FEATURE_DOCK) {
+        /* Piers straddle the waterline. */
+        if (min_h > WORLD_SEA_LEVEL || max_h < WORLD_SEA_LEVEL + 1) {
+            WG_FFC_EVENT(1);
+            return 0;
+        }
+    } else if (type == FEATURE_SWAMP_HUT) {
+        if (min_h < WORLD_SEA_LEVEL - 3) {
+            WG_FFC_EVENT(1);
+            return 0;
+        }
+        if (max_h - min_h > 4) { WG_FFC_EVENT(2); return 0; }
+    } else if (type == FEATURE_LIGHTHOUSE) {
+        if (min_h < WORLD_SEA_LEVEL + 1 || min_h > WORLD_SEA_LEVEL + 4) {
+            WG_FFC_EVENT(1);
+            return 0;
+        }
+        if (max_h - min_h > max_slope) { WG_FFC_EVENT(2); return 0; }
+    } else if (max_h - min_h > max_slope) {
+        WG_FFC_EVENT(2);
+        return 0;
+    }
     WG_FFC_EVENT(3);
     out->type = type;
     out->rotation = (uint8_t)((h >> 26) & 3u);
@@ -1556,6 +1873,343 @@ static int feature_template_cell(const WorldFeature *f, uint32_t seed,
         *out = (h % 5u) == 0u ? BLOCK_MOSSY_COBBLESTONE : BLOCK_COBBLESTONE;
         return 1;
     }
+    if (f->type == FEATURE_WELL) {
+        /* Cobble ring, water heart, four fence posts and a slab lid with a
+           lamp corner. */
+        const int dx = gx - f->anchor_x, dz = gz - f->anchor_z;
+        if (dx < 0 || dx > 4 || dz < 0 || dz > 4) return 0;
+        const int ground = worldgen_surface_height(seed, version,
+                                                   f->anchor_x + 2,
+                                                   f->anchor_z + 2);
+        if (ground < 0) return 0;
+        const int ly = gy - ground;
+        const int ring = dx == 0 || dx == 4 || dz == 0 || dz == 4;
+        if (ly == 0) {
+            if (ring) {
+                *out = BLOCK_COBBLESTONE;
+                return 1;
+            }
+            if (dx == 2 && dz == 2) {
+                *out = BLOCK_WATER;
+                return 1;
+            }
+            return 0;
+        }
+        if (ly == 1 || ly == 2) {
+            if ((dx == 1 || dx == 3) && (dz == 1 || dz == 3)) {
+                *out = BLOCK_FENCE;
+                return 1;
+            }
+            return 0;
+        }
+        if (ly == 3) {
+            *out = BLOCK_SLAB;
+            return 1;
+        }
+        if (ly == 4 && dx == 0 && dz == 0) {
+            *out = BLOCK_TORCH;
+            return 1;
+        }
+        return 0;
+    }
+    if (f->type == FEATURE_DOCK) {
+        /* Single-file pier from the anchor toward open water, axis by
+           rotation. Deck only where pilings reach the seabed (cap 5), so a
+           deep end reads as a broken pier, never as floating planks. */
+        const int along_x = (f->rotation & 1u) == 0;
+        const int t = along_x ? gx - f->anchor_x : gz - f->anchor_z;
+        const int side = along_x ? gz - f->anchor_z : gx - f->anchor_x;
+        if (t < 0 || t > 8 || side != 0) return 0;
+        const int ground = worldgen_surface_height(seed, version,
+                                                   f->anchor_x, f->anchor_z);
+        if (ground < 0) return 0;
+        const int deck = ground > WORLD_SEA_LEVEL + 1 ? ground + 1
+                                                      : WORLD_SEA_LEVEL + 2;
+        const int px = along_x ? f->anchor_x + t : f->anchor_x;
+        const int pz = along_x ? f->anchor_z : f->anchor_z + t;
+        const int seabed = worldgen_surface_height(seed, version, px, pz);
+        if (seabed < 0) return 0;
+        const int depth = deck - seabed;
+        if (depth < 1 || depth > 5) return 0;
+        if (gy == deck) {
+            *out = BLOCK_PLANKS;
+            return 1;
+        }
+        if (gy > seabed && gy < deck) {
+            *out = BLOCK_FENCE;
+            return 1;
+        }
+        if (gy == deck + 1 && t == 8) {
+            *out = BLOCK_TORCH;
+            return 1;
+        }
+        return 0;
+    }
+    if (f->type == FEATURE_CAIRN) {
+        /* Trail marker: cobble floor, a stacked pillar, torch or snow cap. */
+        const int dx = gx - f->anchor_x, dz = gz - f->anchor_z;
+        if (dx < 0 || dx > 2 || dz < 0 || dz > 2) return 0;
+        const int ground = worldgen_surface_height(seed, version,
+                                                   f->anchor_x + 1,
+                                                   f->anchor_z + 1);
+        if (ground < 0) return 0;
+        const int ly = gy - ground;
+        const int height = 3 + (int)((f->id >> 4) % 3u);
+        if (ly == 0) {
+            *out = BLOCK_COBBLESTONE;
+            return 1;
+        }
+        if (dx == 1 && dz == 1) {
+            if (ly >= 1 && ly <= height) {
+                *out = (ly & 1) ? BLOCK_STONE : BLOCK_COBBLESTONE;
+                return 1;
+            }
+            if (ly == height + 1) {
+                *out = ground >= SNOW_LEVEL - 2 ? BLOCK_SNOW_BLOCK
+                                                : BLOCK_TORCH;
+                return 1;
+            }
+        }
+        return 0;
+    }
+    if (f->type == FEATURE_CAMP) {
+        /* Wool tent on fence poles, a cobble fire ring with a torch heart
+           and a lying-log pile. */
+        const int dx = gx - f->anchor_x, dz = gz - f->anchor_z;
+        if (dx < 0 || dx > 6 || dz < 0 || dz > 6) return 0;
+        const int ground = worldgen_surface_height(seed, version,
+                                                   f->anchor_x + 3,
+                                                   f->anchor_z + 3);
+        if (ground < 0) return 0;
+        const int ly = gy - ground;
+        if (ly == 1 && dz >= 2 && dz <= 4 && dx >= 1 && dx <= 5) {
+            *out = BLOCK_WOOL;
+            return 1;
+        }
+        if (ly == 2 && dz == 3 && dx >= 1 && dx <= 5) {
+            *out = BLOCK_WOOL;
+            return 1;
+        }
+        if ((ly == 1 || ly == 2) &&
+            ((dx == 0 && dz == 3) || (dx == 6 && dz == 3))) {
+            *out = BLOCK_FENCE;
+            return 1;
+        }
+        if (ly == 0 && ((dx == 5 && dz == 0) || (dx == 5 && dz == 2) ||
+                        (dx == 4 && dz == 1) || (dx == 6 && dz == 1))) {
+            *out = BLOCK_COBBLESTONE;
+            return 1;
+        }
+        if (ly == 1 && dx == 5 && dz == 1) {
+            *out = BLOCK_TORCH;
+            return 1;
+        }
+        if (ly == 1 && dx == 1 && (dz == 1 || dz == 2)) {
+            *out = BLOCK_WOOD;
+            return 1;
+        }
+        return 0;
+    }
+    if (f->type == FEATURE_SWAMP_HUT) {
+        /* Stilt hut over shallows: plank deck on fence pilings, plank walls
+           with a rotation door, slab roof and a lamp inside. Deck cells over
+           deep spots are left out (holes, not floaters). */
+        const int dx = gx - f->anchor_x, dz = gz - f->anchor_z;
+        if (dx < 0 || dx > 6 || dz < 0 || dz > 6) return 0;
+        const int ground = worldgen_surface_height(seed, version,
+                                                   f->anchor_x + 3,
+                                                   f->anchor_z + 3);
+        if (ground < 0) return 0;
+        const int deck = ground > WORLD_SEA_LEVEL + 1 ? ground + 1
+                                                      : WORLD_SEA_LEVEL + 2;
+        const int on_deck = dx >= 1 && dx <= 5 && dz >= 1 && dz <= 5;
+        const int ring = on_deck && (dx == 1 || dx == 5 || dz == 1 || dz == 5);
+        if (gy == deck) {
+            if (on_deck) {
+                *out = BLOCK_PLANKS;
+                return 1;
+            }
+            return 0;
+        }
+        if (ring && gy < deck) {
+            const int seabed = worldgen_surface_height(seed, version, gx, gz);
+            if (seabed >= 0 && deck - seabed >= 1 && deck - seabed <= 5 &&
+                gy > seabed) {
+                *out = BLOCK_FENCE;
+                return 1;
+            }
+            return 0;
+        }
+        const int in_hut = dx >= 2 && dx <= 4 && dz >= 2 && dz <= 4;
+        if (in_hut && (gy == deck + 1 || gy == deck + 2)) {
+            if (template_door(f->rotation, dx - 2, dz - 2, 3)) return 0;
+            if (dx == 3 && dz == 3 && gy == deck + 1) {
+                *out = BLOCK_TORCH;
+                return 1;
+            }
+            *out = BLOCK_PLANKS;
+            return 1;
+        }
+        if (dx >= 1 && dx <= 5 && dz >= 1 && dz <= 5 && gy == deck + 3) {
+            *out = BLOCK_SLAB;
+            return 1;
+        }
+        return 0;
+    }
+    if (f->type == FEATURE_ARCH) {
+        /* Two pillars and a lintel, mossy by hash; every third arch fell
+           (stubs and ground stones, no floating lintel). */
+        const int dx = gx - f->anchor_x, dz = gz - f->anchor_z;
+        if (dx < 0 || dx > 4 || dz < 0 || dz > 4) return 0;
+        const int ground = worldgen_surface_height(seed, version,
+                                                   f->anchor_x + 2,
+                                                   f->anchor_z + 2);
+        if (ground < 0) return 0;
+        const int ly = gy - ground;
+        const uint32_t h = hash3(gx, gy, gz, f->id ^ 0xa9c4u);
+        const uint8_t stone =
+            (h % 5u) == 0u ? BLOCK_MOSSY_COBBLESTONE : BLOCK_COBBLESTONE;
+        if ((f->id % 3u) == 0u) {
+            if (ly == 0 && ((dx == 1 && dz == 2) || (dx == 3 && dz == 2))) {
+                *out = stone;
+                return 1;
+            }
+            if (ly <= 1 && ((dx == 0 && dz == 2) || (dx == 4 && dz == 2))) {
+                *out = stone;
+                return 1;
+            }
+            return 0;
+        }
+        if ((dx == 0 || dx == 4) && dz == 2 && ly >= 0 && ly <= 2) {
+            *out = stone;
+            return 1;
+        }
+        if (dz == 2 && dx >= 0 && dx <= 4 && ly == 3) {
+            *out = stone;
+            return 1;
+        }
+        if (dz == 2 && dx >= 1 && dx <= 3 && ly == 4) {
+            *out = BLOCK_SLAB;
+            return 1;
+        }
+        return 0;
+    }
+    if (f->type == FEATURE_STALL) {
+        /* Market stall: fence posts, a tattered wool awning, a plank
+           counter, an (inert) chest and a lamp on the counter. */
+        const int dx = gx - f->anchor_x, dz = gz - f->anchor_z;
+        if (dx < 0 || dx > 4 || dz < 0 || dz > 4) return 0;
+        const int ground = worldgen_surface_height(seed, version,
+                                                   f->anchor_x + 2,
+                                                   f->anchor_z + 2);
+        if (ground < 0) return 0;
+        const int ly = gy - ground;
+        if ((ly == 1 || ly == 2) &&
+            ((dx == 1 || dx == 3) && (dz == 1 || dz == 3))) {
+            *out = BLOCK_FENCE;
+            return 1;
+        }
+        if (ly == 3) {
+            const uint32_t h = hash3(gx, gy, gz, f->id ^ 0x5a11u);
+            if ((h % 7u) == 0u) return 0;   /* tattered hole */
+            *out = BLOCK_WOOL;
+            return 1;
+        }
+        if (ly == 1) {
+            if (dx >= 1 && dx <= 3 && dz == 2) {
+                *out = BLOCK_PLANKS;
+                return 1;
+            }
+            if (dx == 2 && dz == 1) {
+                *out = BLOCK_CHEST;
+                return 1;
+            }
+        }
+        if (ly == 2 && dx == 2 && dz == 2) {
+            *out = BLOCK_TORCH;
+            return 1;
+        }
+        return 0;
+    }
+    if (f->type == FEATURE_LIGHTHOUSE) {
+        /* Tapered coastal tower: cobble base, white wool band, glass lamp
+           room, slab cap and beacon torch. */
+        const int dx = gx - f->anchor_x, dz = gz - f->anchor_z;
+        if (dx < 0 || dx > 4 || dz < 0 || dz > 4) return 0;
+        const int ground = worldgen_surface_height(seed, version,
+                                                   f->anchor_x + 2,
+                                                   f->anchor_z + 2);
+        if (ground < 0) return 0;
+        const int ly = gy - ground;
+        const int core = dx >= 1 && dx <= 3 && dz >= 1 && dz <= 3;
+        if (ly == 0) {
+            *out = BLOCK_COBBLESTONE;
+            return 1;
+        }
+        if (!core) return 0;
+        if (ly == 1 || ly == 2) {
+            *out = BLOCK_COBBLESTONE;
+            return 1;
+        }
+        if (ly == 3) {
+            *out = BLOCK_WOOL;
+            return 1;
+        }
+        if (ly == 4) {
+            const int edge = dx == 1 || dx == 3 || dz == 1 || dz == 3;
+            if (edge) {
+                *out = BLOCK_GLASS;
+                return 1;
+            }
+            return 0;
+        }
+        if (ly == 5) {
+            *out = BLOCK_SLAB;
+            return 1;
+        }
+        if (ly == 6 && dx == 2 && dz == 2) {
+            *out = BLOCK_TORCH;
+            return 1;
+        }
+        return 0;
+    }
+    if (f->type == FEATURE_OASIS) {
+        /* Dug pond on dry land: a 3x3 water heart (the sampler keeps it dry,
+           so this is always a dig, never a flood), a draped sandstone ring
+           and cane tufts on dry sand nearby. */
+        const int dx = gx - f->anchor_x - 4, dz = gz - f->anchor_z - 4;
+        if (dx < -4 || dx > 4 || dz < -4 || dz > 4) return 0;
+        const int ground = worldgen_surface_height(seed, version, gx, gz);
+        if (ground < 0) return 0;
+        const int d2 = dx * dx + dz * dz;
+        if (dx >= -1 && dx <= 1 && dz >= -1 && dz <= 1) {
+            if (gy == ground) {
+                *out = BLOCK_WATER;
+                return 1;
+            }
+            return 0;
+        }
+        if (d2 >= 6 && d2 <= 12) {
+            if (gy == ground) {
+                *out = BLOCK_SANDSTONE;
+                return 1;
+            }
+            return 0;
+        }
+        /* Outer tufts: dry sand only, a third of the ring cells. */
+        if (d2 > 12 && d2 <= 20 &&
+            (gy == ground + 1 || gy == ground + 2) &&
+            ground > WORLD_SEA_LEVEL &&
+            (hash3(gx, 0, gz, f->id ^ 0x0a515u) % 3u) == 0u) {
+            const uint8_t biome = worldgen_biome_at(seed, version, gx, gz);
+            if (column_surface_block(gx, gz, ground, biome, seed) ==
+                BLOCK_SAND) {
+                *out = BLOCK_SUGAR_CANE;
+                return 1;
+            }
+        }
+        return 0;
+    }
     return 0;
 }
 
@@ -1670,6 +2324,59 @@ int worldgen_block_at(uint32_t seed, uint32_t version, int x, int y, int z,
       terrain_cell(x, y, z, height, biome, surface_block, frozen, cave_salt,
                    ore_salt, &value);
       WG_END(WG_TERRAIN); }
+    /* Dungeons carve and shell right after terrain (their `cur` is pure
+       terrain in both paths); lakes run next and see dungeon-modified cells
+       in both paths too. Trees, plants and structures follow untouched. */
+    {
+        const int ccx = x >> 4, ccz = z >> 4;
+        for (int dz = -1; dz <= 1; ++dz) {
+            for (int dx = -1; dx <= 1; ++dx) {
+                for (int w = 0; w < 2; ++w) {
+                    DungeonBox box;
+                    if (!dungeon_for_chunk(seed, version, ccx + dx, ccz + dz,
+                                           w, &box))
+                        continue;
+                    if (x < box.cx - box.ex || x > box.cx + box.ex ||
+                        z < box.cz - box.ez || z > box.cz + box.ez ||
+                        y < box.cy - 2 || y > box.cy + 2)
+                        continue;
+                    uint8_t dug = BLOCK_AIR;
+                    int torch_spot =
+                        y == box.cy - 1 &&
+                        ((x == box.cx - box.ex + 1 && z == box.cz) ||
+                         (x == box.cx + box.ex - 1 && z == box.cz));
+                    int floor_solid = 0;
+                    if (torch_spot) {
+                        uint8_t fcur = BLOCK_AIR;
+                        terrain_cell(x, box.cy - 2, z, height, biome,
+                                     surface_block, frozen, cave_salt, ore_salt,
+                                     &fcur);
+                        floor_solid = dungeon_natural(fcur);
+                    }
+                    if (dungeon_box_cell(&box, x, y, z, value, floor_solid,
+                                         &dug))
+                        value = dug;
+                }
+            }
+        }
+    }
+    {
+        const int ccx = x >> 4, ccz = z >> 4;
+        if (y <= height) {
+            for (int dz = -1; dz <= 1; ++dz) {
+                for (int dx = -1; dx <= 1; ++dx) {
+                    LakeDisc lake;
+                    if (!lake_for_chunk(seed, version, ccx + dx, ccz + dz,
+                                        &lake))
+                        continue;
+                    uint8_t fill = BLOCK_AIR;
+                    if (lake_disc_cell(seed, version, &lake, x, y, z, height,
+                                       value, &fill))
+                        value = fill;
+                }
+            }
+        }
+    }
     WgFeatureCtx wg_ctx;
     wg_ctx.used = 0;
     uint8_t tree = BLOCK_AIR;
@@ -1801,6 +2508,105 @@ int worldgen_generate_section(uint32_t seed, uint32_t version, int chunk_x,
                              biomes[lz][lx], surfaces[lz][lx],
                              column_frozen(heights[lz][lx], biomes[lz][lx]),
                              cave_salt, ore_salt, &blocks[i]);
+            }
+        }
+    }
+    /* Dungeons: candidates from the 3x3 chunk neighbourhood, each stamped
+       over its box clamped to this section. Shell/carve rules read pure
+       terrain, so a second terrain_cell call per claimed cell keeps the
+       stamp identical to the oracle (rare boxes only). */
+    for (int dz = -1; dz <= 1; ++dz) {
+        for (int dx = -1; dx <= 1; ++dx) {
+            for (int w = 0; w < 2; ++w) {
+                DungeonBox box;
+                if (!dungeon_for_chunk(seed, version, chunk_x + dx,
+                                       chunk_z + dz, w, &box))
+                    continue;
+                const int x0 = box.cx - box.ex < base_x ? base_x
+                                                       : box.cx - box.ex;
+                const int x1 = box.cx + box.ex > base_x + 15 ? base_x + 15
+                                                            : box.cx + box.ex;
+                const int z0 = box.cz - box.ez < base_z ? base_z
+                                                       : box.cz - box.ez;
+                const int z1 = box.cz + box.ez > base_z + 15 ? base_z + 15
+                                                            : box.cz + box.ez;
+                const int y0 = box.cy - 2 < base_y ? base_y : box.cy - 2;
+                const int y1 = box.cy + 2 > base_y + 15 ? base_y + 15
+                                                        : box.cy + 2;
+                for (int gy = y0; gy <= y1; ++gy) {
+                    for (int gz = z0; gz <= z1; ++gz) {
+                        for (int gx = x0; gx <= x1; ++gx) {
+                            const size_t i = (size_t)(gy - base_y) * 256 +
+                                             (size_t)(gz - base_z) * 16 +
+                                             (size_t)(gx - base_x);
+                            uint8_t cur = BLOCK_AIR;
+                            terrain_cell(gx, gy, gz, heights[gz - base_z][gx - base_x],
+                                         biomes[gz - base_z][gx - base_x],
+                                         surfaces[gz - base_z][gx - base_x],
+                                         column_frozen(heights[gz - base_z][gx - base_x],
+                                                       biomes[gz - base_z][gx - base_x]),
+                                         cave_salt, ore_salt, &cur);
+                            int floor_solid = 0;
+                            if (gy == box.cy - 1 &&
+                                ((gx == box.cx - box.ex + 1 && gz == box.cz) ||
+                                 (gx == box.cx + box.ex - 1 && gz == box.cz))) {
+                                uint8_t fcur = BLOCK_AIR;
+                                terrain_cell(gx, box.cy - 2, gz,
+                                             heights[gz - base_z][gx - base_x],
+                                             biomes[gz - base_z][gx - base_x],
+                                             surfaces[gz - base_z][gx - base_x],
+                                             column_frozen(heights[gz - base_z][gx - base_x],
+                                                           biomes[gz - base_z][gx - base_x]),
+                                             cave_salt, ore_salt, &fcur);
+                                floor_solid = dungeon_natural(fcur);
+                            }
+                            uint8_t dug = BLOCK_AIR;
+                            if (dungeon_box_cell(&box, gx, gy, gz, cur,
+                                                 floor_solid, &dug))
+                                blocks[i] = dug;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    /* Lakes: same candidates, same core, clamped to the section. Cells see
+       dungeon-modified blocks exactly like the oracle does. */
+    for (int dz = -1; dz <= 1; ++dz) {
+        for (int dx = -1; dx <= 1; ++dx) {
+            LakeDisc lake;
+            if (!lake_for_chunk(seed, version, chunk_x + dx, chunk_z + dz,
+                                &lake))
+                continue;
+            const int x0 = lake.ox - lake.rx - 1 < base_x
+                               ? base_x
+                               : lake.ox - lake.rx - 1;
+            const int x1 = lake.ox + lake.rx + 1 > base_x + 15 ? base_x + 15
+                                                              : lake.ox + lake.rx + 1;
+            const int z0 = lake.oz - lake.rz - 1 < base_z
+                               ? base_z
+                               : lake.oz - lake.rz - 1;
+            const int z1 = lake.oz + lake.rz + 1 > base_z + 15 ? base_z + 15
+                                                              : lake.oz + lake.rz + 1;
+            const int y0 = lake.cy - lake.ry - 1 < base_y
+                               ? base_y
+                               : lake.cy - lake.ry - 1;
+            const int y1 = lake.cy + lake.ry + 1 > base_y + 15 ? base_y + 15
+                                                              : lake.cy + lake.ry + 1;
+            for (int gy = y0; gy <= y1; ++gy) {
+                for (int gz = z0; gz <= z1; ++gz) {
+                    for (int gx = x0; gx <= x1; ++gx) {
+                        const int h = heights[gz - base_z][gx - base_x];
+                        if (gy > h) continue;
+                        const size_t i = (size_t)(gy - base_y) * 256 +
+                                         (size_t)(gz - base_z) * 16 +
+                                         (size_t)(gx - base_x);
+                        uint8_t fill = BLOCK_AIR;
+                        if (lake_disc_cell(seed, version, &lake, gx, gy, gz,
+                                           h, blocks[i], &fill))
+                            blocks[i] = fill;
+                    }
+                }
             }
         }
     }

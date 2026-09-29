@@ -568,14 +568,22 @@ static void scenario_first_run(Session *s, int *keep_playing) {
                "walked over a drop and the inventory did not grow");
     }
 
-    /* 6. Quick craft from the world (Select tap). */
+    /* 6. Select opens the recipe browser (never auto-crafts). */
     tap(s, RG_BTN_SELECT);
-    note(s, "Select tap -> \"%s\" (planks=%d sticks=%d table=%d)",
-         game_status_text(s->game.status_message),
+    expect(s, s->game.inventory_open,
+           "Select did not open the inventory recipe browser");
+    note(s, "Select tap -> browser open=%d tab=%d (planks=%d sticks=%d table=%d)",
+         (int)s->game.inventory_open, (int)s->game.inventory_tab,
          (int)s->game.inventory[BLOCK_PLANKS],
          (int)s->game.material_inventory[ITEM_STICK],
          (int)s->game.inventory[BLOCK_CRAFTING_TABLE]);
+    expect(s, s->game.inventory[BLOCK_PLANKS] == 8 &&
+              s->game.material_inventory[ITEM_STICK] == 0 &&
+              s->game.inventory[BLOCK_CRAFTING_TABLE] == 0,
+           "Select crafted without a recipe confirm");
     capture(s, "09-craft-status");
+    tap(s, RG_BTN_SOUTH);
+    expect(s, !s->game.inventory_open, "B did not close the inventory");
 
     /* 7. Place a block: tap L. */
     s->game.selected_block = BLOCK_DIRT;
@@ -607,7 +615,9 @@ static void scenario_first_run(Session *s, int *keep_playing) {
          game_status_text(s->game.status_message));
     capture(s, "11-place-at-feet");
 
-    /* 8. Inventory browser: L+Y, D-pad through it, B closes. */
+    /* 8. Inventory browser: L+Y, release L, D-pad through it, B closes.
+       Plain arrows browse the catalog (±8 rows, ±1 entries); L-held arrows
+       would walk the hotbar slots instead. */
     hold(s, RG_BTN_TL);
     frame(s);
     hold(s, RG_BTN_WEST);
@@ -616,6 +626,8 @@ static void scenario_first_run(Session *s, int *keep_playing) {
     capture(s, "12-inventory");
     release(s, RG_BTN_WEST);
     frames(s, 3);
+    release(s, RG_BTN_TL);
+    frames(s, 2);
     note_inventory(s, "inventory, on open");
     hold(s, RG_BTN_DPAD_DOWN);
     frames(s, 8);
@@ -898,13 +910,16 @@ static void scenario_build(Session *s, int *keep_playing) {
            "a 0.33 s press in creative did not break \"%s\"", aimed);
     capture(s, "31-creative-break");
 
-    /* The whole catalog must be reachable in creative. D-pad left/right steps
-       one entry; up/down jumps a row. */
+    /* The whole catalog must be reachable in creative. Plain D-pad
+       left/right steps one entry (L released first: L-held arrows walk the
+       nine hotbar slots instead); up/down jumps a row. */
     hold(s, RG_BTN_TL);
     frame(s);
     hold(s, RG_BTN_WEST);
     frame(s);
     release(s, RG_BTN_WEST);
+    frames(s, 2);
+    release(s, RG_BTN_TL);
     frames(s, 2);
     int visited = 0;
     uint8_t seen[BLOCK_COUNT];
@@ -1002,18 +1017,27 @@ static void scenario_craft(Session *s, int *keep_playing) {
     }
     wait_ready(s, "world");
 
-    /* Quick craft a table from the eight starter planks, then put it down and
-       use it: place, aim, Select. */
+    /* Craft a table from the eight starter planks through the recipe
+       browser: Select opens it anywhere (no auto-craft), UP wraps 0 -> 48
+       (CRAFTING TABLE), A crafts. Then put it down and use it. */
     tap(s, RG_BTN_SELECT);
-    note(s, "quick craft -> \"%s\" (planks=%d table=%d)",
+    expect(s, s->game.inventory_open,
+           "Select did not open the inventory recipe browser");
+    tap(s, RG_BTN_DPAD_UP);
+    tap(s, RG_BTN_EAST);
+    note(s, "browser table -> \"%s\" (planks=%d table=%d)",
          game_status_text(s->game.status_message),
          (int)s->game.inventory[BLOCK_PLANKS],
          (int)s->game.inventory[BLOCK_CRAFTING_TABLE]);
     if (s->game.inventory[BLOCK_CRAFTING_TABLE] == 0) {
-        defect(s, "could not craft a crafting table from %d starter planks",
+        defect(s, "could not craft a crafting table from %d starter planks "
+                  "through the browser",
                (int)s->game.inventory[BLOCK_PLANKS]);
+        tap(s, RG_BTN_SOUTH);
         return;
     }
+    tap(s, RG_BTN_SOUTH);
+    expect(s, !s->game.inventory_open, "B did not close the inventory");
     /* Stand on a solid, dry column (terrain found with the oracle — spawn may
        be a cliff edge where the aim ray reaches nothing), then look at the
        ground and put the table down there. A player fiddles with the pitch
@@ -1123,8 +1147,8 @@ static void scenario_craft(Session *s, int *keep_playing) {
     if (!s->game.crafting_open) return;
     capture(s, "40-recipe-browser");
     /* Walk the list and craft whatever is affordable. With the starter kit
-       that is nothing: every tool needs sticks, and sticks come from the
-       quick craft, not from this browser. That chain is the game's real
+       plus the table just made, that is sticks (47) and anything else the
+       planks cover; tools wait for sticks first, which is the game's real
        first-hour tutorial, so the probe walks it below. */
     int crafted = 0;
     for (int i = 0; i < MINENANO_CRAFT_RECIPE_COUNT; ++i) {
@@ -1139,13 +1163,13 @@ static void scenario_craft(Session *s, int *keep_playing) {
     tap(s, RG_BTN_SOUTH);
     expect(s, !s->game.crafting_open, "B did not close the recipe browser");
 
-    /* The first pickaxe: quick craft sticks (2 planks -> 4), then the recipe
-       browser again. Select aimed AT the table opens the browser, so a player
-       quick-crafting sticks looks away first — the probe does the same, then
-       sweeps the pitch back down until the ray finds the table again. The
-       starter kit is one plank short of table+sticks+pickaxe (4+2+3 of 8),
-       so the pickaxe itself may be unaffordable: that is a recorded design
-       fact, not a defect. */
+    /* The first pickaxe: sticks through the browser (UP UP from 0 reaches
+       STICK at 47), then the recipe browser again. Select aimed AT the table
+       opens the browser, so a player crafting sticks looks away first — the
+       probe does the same, then sweeps the pitch back down until the ray
+       finds the table again. The starter kit is one plank short of
+       table+sticks+pickaxe (4+2+3 of 8), so the pickaxe itself may be
+       unaffordable: that is a recorded design fact, not a defect. */
     if (s->game.pickaxe_tier == PICKAXE_NONE) {
         hold(s, RG_BTN_NORTH);   /* look up, away from the table */
         frames(s, 30);
@@ -1157,20 +1181,22 @@ static void scenario_craft(Session *s, int *keep_playing) {
              (int)s->game.material_inventory[ITEM_STICK],
              (int)s->game.inventory[BLOCK_CRAFTING_TABLE],
              (int)s->game.inventory_open, (int)s->game.crafting_open);
-        tap(s, RG_BTN_SELECT);   /* quick craft, looking away from the table */
-        tap(s, RG_BTN_SELECT);
-        note(s, "quick craft x2 -> \"%s\" (sticks=%d, table=%d, planks=%d)",
+        tap(s, RG_BTN_SELECT);   /* browser, looking away from the table */
+        tap(s, RG_BTN_DPAD_UP);
+        tap(s, RG_BTN_DPAD_UP);  /* 0 -> 48 -> 47: STICK */
+        tap(s, RG_BTN_EAST);
+        tap(s, RG_BTN_SOUTH);    /* B closes the inventory */
+        note(s, "browser sticks -> \"%s\" (sticks=%d, table=%d, planks=%d)",
              game_status_text(s->game.status_message),
              (int)s->game.material_inventory[ITEM_STICK],
              (int)s->game.inventory[BLOCK_CRAFTING_TABLE],
              (int)s->game.inventory[BLOCK_PLANKS]);
         if (s->game.material_inventory[ITEM_STICK] < 2) {
-            /* Measured design fact, not a defect to auto-fix: the quick
-               craft prefers a second table over sticks, and the table
-               standing in the world leaves the inventory count at zero, so
-               the planks became a table and the pickaxe chain waits for a
-               felled tree. The workaround is the game's own tutorial. */
-            note(s, "the quick craft favored a table over sticks; the pickaxe "
+            /* Measured design fact, not a defect to auto-fix: without 2
+               planks to spare the sticks wait for a felled tree, and so
+               does everything past them. The workaround is the game's own
+               tutorial: punch wood first. */
+            note(s, "too few planks left for sticks; the pickaxe "
                     "chain needs a tree first (recorded limitation)");
         } else {
         /* Find the table with the ray again, the way a player sweeps the

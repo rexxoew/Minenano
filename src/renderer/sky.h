@@ -27,4 +27,34 @@ uint32_t voxel_sky_sample(const VoxelSkyFrame *frame, uint32_t world_seed,
                           float camera_x, float camera_y, float camera_z,
                           float ray_x, float ray_y, float ray_z);
 
+#ifdef MINENANO_TESTING
+#include <stdint.h>
+/* SKY PIXEL profile audit (FASE sky-pixel, measurement only). Per-sample
+   path counters for voxel_sky_sample: which sub-paths a sky pixel actually
+   exercises. `samples` counts calls; `up`/`down` split by ray_y sign (the
+   down path is one gradient lerp — no cloud, celestial or star work);
+   `cloud_eval` reached the cloud table lookup (past all early-outs),
+   `cloud_hit` blended a cloud texel; `sun_hit`/`moon_hit` drew a sprite
+   pixel; `star_eval` evaluated the star hash, `star_hit` drew a star.
+   Test builds only; the increments compile away in shipping builds, and
+   nothing here changes a colour. Appended-last rule does not apply: this
+   is a standalone struct, not LodStats. */
+typedef struct {
+    uint64_t samples;
+    uint64_t up;
+    uint64_t down;
+    uint64_t cloud_eval;
+    uint64_t cloud_hit;
+    uint64_t sun_hit;
+    uint64_t moon_hit;
+    uint64_t star_eval;
+    uint64_t star_hit;
+} SkyStats;
+void voxel_sky_reset_stats(void);
+void voxel_sky_get_stats(SkyStats *out);
+/* Gate the counters: PLAIN baseline draws run with zero counter cost, so
+   PLAIN equals the shipping path (modulo one predictable branch). */
+void voxel_sky_set_stats(int enabled);
+#endif
+
 #endif

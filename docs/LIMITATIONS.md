@@ -92,12 +92,16 @@
   does not flow.
 * Leaves, glass, plants and rails use binary cutout (clear texels continue the
   ray).
-* **Slabs, stairs, fences, doors, beds, snow layers, cake and torches render and
-  collide as full cubes.** `src/game/shapes.[ch]` already describes their real
-  cell-local collision boxes and `tests/test_shapes.c` passes, but nothing reads
-  it yet: wiring it in needs a ray-vs-box intersection inside the DDA loop plus
-  a matching collision sweep, which is a renderer phase of its own. Until then
-  the shape data is a validated, unused description.
+* **Slabs, stairs, fences, doors, beds, snow layers, cake and torches still draw
+  on the full-cube cell boundary (no displaced geometry).** Since `0df21c4`,
+  `src/game/shapes.[ch]` is read, not dormant: the DDA loop runs a ray-vs-box
+  test per cell (`src/renderer/voxel_renderer.c:3306`), targeting honors the
+  same contract, the collision sweep reads the boxes (`src/game/game.c:1066`),
+  and texturing normalizes the tile to the struck box (`face_uv_box`,
+  `src/renderer/voxel_renderer.c:4420`) - a bottom slab's side shows the whole
+  tile compressed into half a block. What is still missing is true partial
+  geometry: the struck face is drawn at the cell boundary, so a slab's top
+  sits at y+1 instead of y+0.5.
 * There is **no audio and no multiplayer**, and the only entities are the
   fixed-pool item drops. The absence of sound is felt most on break and place:
   on a 240x240 screen the only feedback for those two actions is the pixels, and
@@ -108,10 +112,18 @@
   loading screen with the real column count instead of freezing on the title
   screen, but the wait itself is unchanged: one 16^3 section of work per frame,
   no worker thread.
-* **Editing a block costs one long frame.** The dirty column commits with a
-  payload sync and an index sync, measured at 94–125 ms in a single frame on the
-  host. On a microSD that is a visible hitch on top of a 60–95 ms frame; the fix
-  changes the durability contract and has not been decided.
+* **Editing a block dirties the column; the commit lands in a later frame.**
+  An edit only marks `column->dirty` (`src/game/world.c:848`); the write
+  happens inside a later `game_load_progress` frame via `write_one_section`
+  into `region_store_commit_write_column`, which since the A1 fix performs a
+  single `sync_file` (`fflush` + `_commit`,
+  `src/game/region_store.c:114-119`). The "94-125 ms in a single frame"
+  figure is retired: it was measured pre-fix with `GetTickCount64` (15.6 ms
+  resolution) as the worst frame of a playtest scenario, not an edit frame.
+  No current host number exists for the edit-to-commit frame; the Hitch
+  task's step 2 (frame instrumentation) owns that measurement, and the
+  full-frame profile in `docs/FULL_FRAME_PROFILE.md` makes no edits, so it
+  does not cover it either.
 * Walking into the edge of the resident window stops the player until the
   nearest columns land (the window shift is deferred while anything is dirty),
   behind a `LOADING` banner: measured at 20 frames (0.33 s) on open ground on

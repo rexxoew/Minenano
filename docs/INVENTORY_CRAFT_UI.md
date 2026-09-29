@@ -49,7 +49,7 @@ title line costs a whole row of content, and the lit tab already names the pane.
 
 | pane | content |
 |---|---|
-| **BLOCKS** | the placement grid, 8x6 per page, cells now 28x22 instead of 25x18; below it the selected block in the large font plus the tool that mines it |
+| **BLOCKS** | the placement grid, 8x6 per page, cells now 28x22 instead of 25x18; below it the selected block in the large font plus the tool that mines it, plus the nine assignable hotbar slots with the focused slot in gold (underline = holds the selection) |
 | **ITEMS** | the eight materials, one entry each with the icon the recipe browser already uses, the full name and the count; dimmed at zero |
 | **CRAFT** | the recipe browser: pattern grid, output, per-ingredient have/need, and a READY / NEED ITEMS verdict |
 
@@ -58,9 +58,9 @@ title line costs a whole row of content, and the lit tab already names the pane.
 | button | effect |
 |---|---|
 | **Y** | open / close the inventory |
-| **D-pad** | move; on CRAFT, up/down walks recipes and left/right jumps a page |
+| **D-pad** | move; on BLOCKS, up/down browses the catalog (±8, plain left/right ±1) and held-L left/right (or `-`/`=`) walks the nine hotbar slots; on CRAFT, up/down walks recipes and left/right jumps a page |
 | **SELECT** | cycle BLOCKS -> ITEMS -> CRAFT while the inventory is open; when it is closed, open the inventory on CRAFT |
-| **A** | craft the selected recipe (CRAFT pane only) |
+| **A** | craft the selected recipe (CRAFT pane only); on BLOCKS, pin the cursor's block into the focused hotbar slot (survival needs stock) |
 | **B** | close |
 
 SELECT keeps its old muscle memory — standing at a table and pressing it still
@@ -94,6 +94,9 @@ pane really are one screen.
 - `tests/test_game.c`, `test_renderer.c`, `test_input_tap_hold.c`,
   `test_input_map.c` — pass. The renderer test's section-face skip still reports
   0 budget burns.
+- `tests/test_hotbar.c` — defaults, cycling (skip-empties in survival),
+  pinning incl. refusal without stock, save/load roundtrip of a custom
+  hotbar.
 - ARMv7 release build (`zig cc -target arm-linux-musleabihf -mcpu=cortex_a7
   -O2 -DNDEBUG ... -Wall -Wextra`) is clean.
 - The three panes captured and inspected; `items` and `inventory` differ, `craft`

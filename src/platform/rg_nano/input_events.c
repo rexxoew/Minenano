@@ -119,7 +119,14 @@ static int chord_partner_pressed(const RgNanoInputState *state) {
 static void resolve_modifier(RgNanoInputState *state, float dt,
                              uint32_t *tap_place) {
     (void)dt;   /* the decision is partner-driven, not time-based */
-    const int l_down = state->down[RG_BTN_TL] != 0;
+    /* RG_KEY_M is the desktop alias for the L shoulder (see
+       rg_nano_modifier_key_down): a PC session has no TL button, so M drives
+       the same machine — tap-M places on release, M+partner chords. N stays
+       out: it aliases the BREAK shoulder TR, which must never place. */
+    const int l_down = state->down[RG_BTN_TL] != 0 ||
+                       state->down[RG_KEY_M] != 0;
+    const int l_edge = state->pressed[RG_BTN_TL] != 0 ||
+                       state->pressed[RG_KEY_M] != 0;
     switch (state->l_state) {
         case RG_L_PENDING_TAP:
             if (chord_partner_pressed(state)) {
@@ -146,7 +153,7 @@ static void resolve_modifier(RgNanoInputState *state, float dt,
                 /* A partner pressed in the same frame L went down is the same
                    chord, just simultaneous. A partner already held is not. */
                 if (chord_partner_pressed(state)) state->l_state = RG_L_CHORD;
-            } else if (state->pressed[RG_BTN_TL]) {
+            } else if (l_edge) {
                 /* Down and up inside one frame. A chord is impossible in that
                    window (the partner edge would need the same frame), so the
                    intent is an unambiguous placement. */

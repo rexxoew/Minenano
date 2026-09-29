@@ -69,6 +69,22 @@ $catalogExe = Join-Path $testDir 'test_recipe_catalog.exe'
 if ($LASTEXITCODE -ne 0) { throw 'Recipe-catalog test build failed.' }
 & $catalogExe
 if ($LASTEXITCODE -ne 0) { throw "Recipe-catalog checks failed (exit $LASTEXITCODE)." }
+# Assignable hotbar: defaults, cycling, pinning, persistence.
+$hotbarExe = Join-Path $testDir 'test_hotbar.exe'
+& $zig.Source cc -target x86_64-windows-gnu -O2 -Wall -Wextra `
+    -I (Join-Path $root 'src\game') `
+    (Join-Path $root 'tests\test_hotbar.c') `
+    (Join-Path $root 'src\game\shapes.c') `
+    (Join-Path $root 'src\game\game.c') `
+    (Join-Path $root 'src\game\save.c') `
+    (Join-Path $root 'src\game\world.c') `
+    (Join-Path $root 'src\game\region_store.c') `
+    (Join-Path $root 'src\game\worldgen.c') `
+    (Join-Path $root 'src\game\lod.c') `
+    (Join-Path $root 'src\game\lod2.c') -lm -o $hotbarExe
+if ($LASTEXITCODE -ne 0) { throw 'Hotbar test build failed.' }
+& $hotbarExe
+if ($LASTEXITCODE -ne 0) { throw "Hotbar checks failed (exit $LASTEXITCODE)." }
 # Plant targeting: crosshair must stop on geometry-less plants (tall grass,
 # mushrooms) and the click must break them; slabs keep the geometry rule.
 # Regression guard for the shapes targeting change.

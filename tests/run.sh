@@ -42,6 +42,16 @@ zig cc -target x86_64-linux-gnu -O2 -Wall -Wextra \
   -lm -o "$root/build/tests/test_recipe_catalog"
 HOME="$root/build/tests" \
 "$root/build/tests/test_recipe_catalog"
+# Assignable hotbar: defaults, cycling, pinning, persistence.
+zig cc -target x86_64-linux-gnu -O2 -Wall -Wextra \
+  -I"$root/src/game" "$root/tests/test_hotbar.c" \
+  "$root/src/game/shapes.c" "$root/src/game/game.c" \
+  "$root/src/game/save.c" "$root/src/game/world.c" \
+  "$root/src/game/region_store.c" "$root/src/game/worldgen.c" \
+  "$root/src/game/lod.c" "$root/src/game/lod2.c" \
+  -lm -o "$root/build/tests/test_hotbar"
+HOME="$root/build/tests" \
+"$root/build/tests/test_hotbar"
 # Plant targeting: crosshair must stop on geometry-less plants and the click
 # must break them (regression guard for the shapes targeting change).
 zig cc -target x86_64-linux-gnu -O2 -Wall -Wextra \

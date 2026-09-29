@@ -531,7 +531,7 @@ int main(void) {
 
         game.inventory[BLOCK_WOOD] = 1;
         game.inventory[BLOCK_PLANKS] = 0;
-        CHECK(game_craft(&game));
+        CHECK(game_craft_recipe(&game, CRAFT_RECIPE_PLANKS));
         CHECK(game.inventory[BLOCK_PLANKS] == 4);
         game.inventory[BLOCK_PLANKS] = 3;
         game.material_inventory[ITEM_STICK] = 2;

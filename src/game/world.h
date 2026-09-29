@@ -64,6 +64,25 @@ typedef struct WorldChunkColumn {
        Never persisted: re-derived on every load, like section_empty. */
     uint8_t section_min[WORLD_SECTIONS_PER_COLUMN];
     uint8_t section_max[WORLD_SECTIONS_PER_COLUMN];
+    /* Column range certificate per (x,z) (FASE column-range prototype):
+       col_min[i]/col_max[i] with i = (z&15)*16+(x&15) is the [min_y,max_y]
+       (global Y 0..127) of occupied cells in that 16x1x16 column slice.
+       Occupied = any id != WORLD_BLOCK_AIR (water/leaves/plants/trees/
+       structures count), same rule as section_empty.
+       Semantics: OUTSIDE [min,max] is certified empty (air); INSIDE is
+       UNKNOWN and must be walked normally — never treated as heightfield.
+       Empty slice (no occupied cell): min=255, max=0 (min>max), so every
+       y is outside = certified empty. Fully-occupied init (pre-load):
+       min=0, max=127 = everything unknown (no skip, safe).
+       Derived by full 32 KiB scan when the column becomes READY; expanded
+       conservatively on non-air writes (min=min, max=max, empty->single),
+       never shrunk on removals — stale range is a superset, so "outside
+       is empty" stays true forever. Never persisted (re-derived on load
+       like section_empty/biome). Cost: 512 B/column, 12.8 KiB for the
+       25-column window. Decay of never-shrink is registered by the gate
+       (edit test + metadata audit), not fixed in v1. */
+    uint8_t col_min[256];
+    uint8_t col_max[256];
     /* Functional lighting volume: one byte per block, same [y][z][x] layout
        as `blocks`. High nibble = skylight, low nibble = block light (torches,
        lava, furnaces), both 0..15 like the original game. Allocated only when
@@ -142,6 +161,8 @@ typedef struct {
     const uint8_t *section_empty; /* [8] occupancy, see WorldChunkColumn. */
     const uint8_t *section_min;   /* [8] local min Y, see WorldChunkColumn. */
     const uint8_t *section_max;   /* [8] local max Y, see WorldChunkColumn. */
+    const uint8_t *col_min;       /* [256] per-(x,z) min Y, see WorldChunkColumn. */
+    const uint8_t *col_max;       /* [256] per-(x,z) max Y, see WorldChunkColumn. */
     /* Lighting volume, or NULL when lighting is disabled. Sampling is one
        array lookup, which is what keeps the per-pixel cost flat. */
     const uint8_t *light;

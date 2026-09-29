@@ -172,6 +172,11 @@ void world_set_seed(World *world, uint32_t seed) {
                sizeof(world->columns[i].section_min));
         memset(world->columns[i].section_max, 15,
                sizeof(world->columns[i].section_max));
+        /* Column-range init: fully occupied [0,127] = no skip, safe. */
+        memset(world->columns[i].col_min, 0,
+               sizeof(world->columns[i].col_min));
+        memset(world->columns[i].col_max, 127,
+               sizeof(world->columns[i].col_max));
     }
 }
 
@@ -258,6 +263,8 @@ void world_request_window(World *world, int center_chunk_x,
                        sizeof(column->section_min));
                 memset(column->section_max, 15,
                        sizeof(column->section_max));
+                memset(column->col_min, 0, sizeof(column->col_min));
+                memset(column->col_max, 127, sizeof(column->col_max));
             }
         }
     }
@@ -284,6 +291,8 @@ void world_request_window(World *world, int center_chunk_x,
                        sizeof(column->section_min));
                 memset(column->section_max, 15,
                        sizeof(column->section_max));
+                memset(column->col_min, 0, sizeof(column->col_min));
+                memset(column->col_max, 127, sizeof(column->col_max));
             }
         }
     }
@@ -365,8 +374,43 @@ static void update_section_empty(WorldChunkColumn *column, int section_y) {
     }
 }
 
+/* Derives the per-(x,z) column-range certificate by full scan (32 KiB).
+   Runs once when the column becomes READY (not per frame, not per section),
+   so the cost is negligible next to generation/load. Empty slices get
+   min=255/max=0 (min>max = everything certified empty); occupied slices get
+   the exact [min_y,max_y]. Any non-air id counts as occupied (water, leaves,
+   plants, trees, structures), same rule as update_section_empty. */
+static void derive_column_range(WorldChunkColumn *column) {
+    for (int i = 0; i < 256; ++i) {
+        column->col_min[i] = 255;
+        column->col_max[i] = 0;
+    }
+    for (int y = 0; y < WORLD_HEIGHT; ++y) {
+        const size_t base = (size_t)(y >> 4) * WORLD_SECTION_BLOCKS +
+                            (size_t)(y & 15) * 256u;
+        for (int lz = 0; lz < WORLD_CHUNK_SIZE; ++lz) {
+            for (int lx = 0; lx < WORLD_CHUNK_SIZE; ++lx) {
+                const uint8_t id =
+                    column->blocks[base + (size_t)lz * 16u + (size_t)lx];
+                if (id != WORLD_BLOCK_AIR) {
+                    const int idx = lz * WORLD_CHUNK_SIZE + lx;
+                    if (column->col_min[idx] > column->col_max[idx]) {
+                        column->col_min[idx] = (uint8_t)y;
+                        column->col_max[idx] = (uint8_t)y;
+                    } else {
+                        if ((uint8_t)y < column->col_min[idx])
+                            column->col_min[idx] = (uint8_t)y;
+                        if ((uint8_t)y > column->col_max[idx])
+                            column->col_max[idx] = (uint8_t)y;
+                    }
+                }
+            }
+        }
+    }
+}
+
 static int generate_one_section(World *world, WorldChunkColumn *column,
-                                int section_y) {
+                                 int section_y) {
     uint8_t *blocks = column->blocks + (size_t)section_y * WORLD_SECTION_BLOCKS;
     uint8_t *meta = column->meta + (size_t)section_y * WORLD_SECTION_BLOCKS;
     if (world->config.generate_section(world->config.generate_context,
@@ -700,6 +744,7 @@ WorldStepResult world_stream_step(World *world) {
             if (world->active_section >= WORLD_SECTIONS_PER_COLUMN) {
                 column->state = WORLD_CHUNK_READY;
                 derive_biome(world, column);
+                derive_column_range(column);
                 /* A fresh column needs its light volume before the player can
                    see it, and its neighbours need theirs refreshed so light
                    crosses the new border. */
@@ -863,6 +908,19 @@ WorldAccess world_set_block(World *world, int x, int y, int z, uint8_t id) {
             if (ly < column->section_min[sec]) column->section_min[sec] = ly;
             if (ly > column->section_max[sec]) column->section_max[sec] = ly;
         }
+        /* Column-range certificate: same conservative rule per (x,z).
+           Expand on placement, never shrink on removal (stale = superset,
+           so "outside is empty" stays true; decay registered by the gate). */
+        const int cidx = (z & 15) * WORLD_CHUNK_SIZE + (x & 15);
+        if (column->col_min[cidx] > column->col_max[cidx]) {
+            column->col_min[cidx] = (uint8_t)y;
+            column->col_max[cidx] = (uint8_t)y;
+        } else {
+            if ((uint8_t)y < column->col_min[cidx])
+                column->col_min[cidx] = (uint8_t)y;
+            if ((uint8_t)y > column->col_max[cidx])
+                column->col_max[cidx] = (uint8_t)y;
+        }
     }
     /* An edit can open a hole to the sky, seal one, or add/remove a light
        source: the column relights on the next stream step, and the cascade
@@ -924,6 +982,8 @@ WorldAccess world_resolve_column(const World *world, int chunk_x, int chunk_z,
     out->section_empty = column->section_empty;
     out->section_min = column->section_min;
     out->section_max = column->section_max;
+    out->col_min = column->col_min;
+    out->col_max = column->col_max;
     out->light = column->light;
     return WORLD_ACCESS_OK;
 }

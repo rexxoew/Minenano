@@ -259,6 +259,19 @@ static int lod0_vertical_skip_enabled = 0;
    constant); setter test-only. */
 static int lod0_section_entry_vertical_enabled = 1;
 
+/* Column-range air skip (FASE column-range, ADOPTED default ON).
+   Certificate per (x,z): [col_min,col_max] from world.c (any non-air counts
+   as occupied). OUTSIDE = certified air, INSIDE = UNKNOWN (normal DDA).
+   Execution is stepwise simulation BIT-EXACT to the single-cell path below
+   (same ops and tie-break tx<ty&&tx<tz / ty<tz / else, no loads/hit-tests),
+   stopping at the first cell needing inspection (y inside the (x,z) band,
+   chunk change, 16^3-section exit, world border). Never crosses an unknown
+   interval; never uses division/floor for the jump. Adoption invalidates
+   ent_valid and refreshes the occupancy cache (like vsim). Outside the
+   testing guard so the shipping loop reads a folded constant; setter is
+   test-only. */
+static int lod0_column_range_skip_enabled = 1;
+
 /* Partial-shape hit (FASE shapes). Outside the testing guard because the
    shipping loop reads it as a folded constant 1; the setter is test-only.
    Off is the pre-shape renderer, which is what the before/after image pair and
@@ -320,6 +333,17 @@ void voxel_renderer_set_vertical_skip(int enabled) {
 }
 void voxel_renderer_set_section_entry_vertical(int enabled) {
     lod0_section_entry_vertical_enabled = enabled != 0;
+}
+void voxel_renderer_set_column_range_skip(int enabled) {
+    lod0_column_range_skip_enabled = enabled != 0;
+}
+/* SHADE_REST profile: detail timers run for 1 pixel in 64 while this master
+   switch is on (diagnostic only: every increment and clock read compiles
+   away outside test builds, and the colours never change). */
+static int lod_shade_detail = 0;
+static int shade_detail_active = 0;
+void voxel_renderer_set_shade_detail(int enabled) {
+    lod_shade_detail = enabled != 0;
 }
 /* Air-cell census hook (FASE column skip). The renderer knows nothing about
    the classification: it hands each air cell and the ray direction to
@@ -442,7 +466,8 @@ static uint64_t prof_now_ns(void) {
 #endif
 /* Only touched while the counters are on, so a harness that leaves
    lod_stats_enabled off never pays for the clock reads. */
-static uint64_t prof_cast_start, prof_lod1_start, prof_shade_start;
+static uint64_t prof_cast_start, prof_lod1_start, prof_shade_start,
+    prof_sky_start;
 #define PROF_ENTER_CAST() \
     do { if (lod_stats_enabled) prof_cast_start = prof_now_ns(); } while (0)
 #define PROF_LEAVE_CAST() \
@@ -464,6 +489,30 @@ static uint64_t prof_cast_start, prof_lod1_start, prof_shade_start;
         if (lod_stats_enabled && prof_shade_start) \
             lod_stats.ns_shade += prof_now_ns() - prof_shade_start; \
     } while (0)
+/* SKY PIXEL profile: timed sub-region of the shade path around every
+   voxel_sky_sample() call in the draw path. Only touched while the counters
+   are on; a harness that leaves lod_stats_enabled off never pays for it. */
+#define PROF_ENTER_SKY() \
+    do { if (lod_stats_enabled) prof_sky_start = prof_now_ns(); } while (0)
+#define PROF_LEAVE_SKY() \
+    do { \
+        if (lod_stats_enabled && prof_sky_start) \
+            lod_stats.ns_sky += prof_now_ns() - prof_sky_start; \
+    } while (0)
+/* SHADE_REST detail timers: each region stamps the shared start and
+   accumulates into its own counter, but only for the sampled pixel
+   (shade_detail_active) with counters on. One QPC pair per region. */
+static uint64_t sh_detail_t0;
+#define SH_T0() \
+    do { \
+        if (shade_detail_active && lod_stats_enabled) \
+            sh_detail_t0 = prof_now_ns(); \
+    } while (0)
+#define SH_TACC(field) \
+    do { \
+        if (shade_detail_active && lod_stats_enabled && sh_detail_t0) \
+            lod_stats.field += prof_now_ns() - sh_detail_t0; \
+    } while (0)
 #else
 #define LOD_STAT(which, add) ((void)0)
 #define LOD_STAT_RAY(name) ((void)0)
@@ -476,7 +525,25 @@ static uint64_t prof_cast_start, prof_lod1_start, prof_shade_start;
 #define PROF_LEAVE_LOD1() ((void)0)
 #define PROF_ENTER_SHADE() ((void)0)
 #define PROF_LEAVE_SHADE() ((void)0)
+#define PROF_ENTER_SKY() ((void)0)
+#define PROF_LEAVE_SKY() ((void)0)
+#define SH_T0() ((void)0)
+#define SH_TACC(field) ((void)0)
 #endif
+
+/* SKY PIXEL profile: voxel_sky_sample() with a timed sub-region and a call
+   count. Colours are identical in every build: in shipping builds both
+   macros fold away and LOD_STAT_RAY is a no-op, so this is a plain call. */
+static uint32_t sky_sample_timed(const VoxelSkyFrame *frame, uint32_t seed,
+                                 float cx, float cy, float cz,
+                                 float rx, float ry, float rz) {
+    uint32_t color;
+    PROF_ENTER_SKY();
+    color = voxel_sky_sample(frame, seed, cx, cy, cz, rx, ry, rz);
+    PROF_LEAVE_SKY();
+    LOD_STAT_RAY(sky_samples);
+    return color;
+}
 
 static const struct {
     int steps;
@@ -792,6 +859,7 @@ static Color block_color(uint8_t id) {
         case BLOCK_SAND: return (Color){216, 204, 146};
         case BLOCK_WATER: return (Color){48, 104, 198};
         case BLOCK_BEDROCK: return (Color){52, 56, 62};
+        case BLOCK_CACTUS: return (Color){66, 144, 52};
         case BLOCK_COBBLESTONE: return (Color){116, 116, 118};
         case BLOCK_COAL_ORE: return (Color){96, 96, 100};
         default: {
@@ -841,6 +909,10 @@ static unsigned tile_for_block(uint8_t id, int axis, int step) {
             return axis == 1 ? 106u : (axis == 2 && step > 0 ? 108u : 107u);
         case BLOCK_DISPENSER:
             return axis == 2 && step > 0 ? 109u : 23u;
+        /* The cactus wears its ribbed column on the sides and the fleshy
+           crown (tile 127) on the top and bottom faces. */
+        case BLOCK_CACTUS:
+            return axis == 1 ? 127u : 81u;
         /* Bedrock reuses the cobblestone tile, darkened by its face light. */
         case BLOCK_BEDROCK: return 10u;
         /* Species timber and foliage. These live in the atlas' free tiles
@@ -1218,13 +1290,13 @@ static void draw_hotbar(Fbdev *fb, const Game *game) {
     const int top = fb->height - 22;
     int selected_in_bar = 0;
     for (int i = 0; i < slots; ++i)
-        if (MINENANO_HOTBAR[i] == game->selected_block) selected_in_bar = 1;
+        if (game->hotbar[i] == game->selected_block) selected_in_bar = 1;
     for (int i = 0; i < slots; ++i) {
         const int x = left + i * (slot_width + gap);
         /* A block picked from the full catalog remains visible in the quick
-           bar even when it is outside the nine default travel shortcuts. */
+           bar even when it is outside the nine assigned shortcuts. */
         const uint8_t id = (!selected_in_bar && i == slots - 1)
-                               ? game->selected_block : MINENANO_HOTBAR[i];
+                               ? game->selected_block : game->hotbar[i];
         rectangle(fb, x, top, slot_width, 20, 0x15202a);
         const uint32_t border = id == game->selected_block ? TEXT_GOLD : 0x6c7981;
         rectangle(fb, x, top, slot_width, 1, border);
@@ -1672,6 +1744,28 @@ static void draw_inventory_blocks(Fbdev *fb, const Game *game, int left,
     char tool[32];
     tool_label(game, tool, sizeof(tool));
     draw_text(fb, left + 2, detail_y + 16, tool, TEXT_WHITE, 1);
+    /* The nine assignable hotbar slots with the focused (assignment-target)
+       slot in gold. A underlined slot holds the selected block. */
+    {
+        const int strip_y = detail_y + 24;
+        const int strip_w = (width - 8 - 8 * 2) / 9;
+        const int strip_x = left + 4;
+        for (int i = 0; i < 9; ++i) {
+            const int x = strip_x + i * (strip_w + 2);
+            const uint8_t id = game->hotbar[i];
+            const int focused = i == game->hotbar_index;
+            const uint32_t border = focused ? TEXT_GOLD : 0x56636b;
+            rectangle(fb, x, strip_y, strip_w, 12, 0x1a2630);
+            rectangle(fb, x, strip_y, strip_w, 1, border);
+            rectangle(fb, x, strip_y + 11, strip_w, 1, border);
+            rectangle(fb, x, strip_y, 1, 12, border);
+            rectangle(fb, x + strip_w - 1, strip_y, 1, 12, border);
+            draw_item_icon(fb, x + 2, strip_y + 2, id);
+            draw_number(fb, x + 12, strip_y + 4, i + 1, 0x6b7680);
+            if (id == game->selected_block)
+                rectangle(fb, x + 2, strip_y + 10, strip_w - 4, 1, TEXT_WHITE);
+        }
+    }
 }
 
 static void draw_inventory_items(Fbdev *fb, const Game *game, int left, int top,
@@ -1750,6 +1844,11 @@ static void draw_inventory_craft(Fbdev *fb, const Game *game, int left, int top,
         draw_item_icon(fb, out_x, grid_y + 16, recipe->output_id);
         draw_number(fb, out_x + 12, grid_y + 20, recipe->output_count,
                     TEXT_WHITE);
+    } else if (recipe->output_kind == RECIPE_MATERIAL) {
+        draw_item_icon(fb, out_x, grid_y + 16,
+                       material_icon_block(recipe->output_id));
+        draw_number(fb, out_x + 12, grid_y + 20, recipe->output_count,
+                    TEXT_WHITE);
     } else {
         /* A tool output: name it, because the recipe list carries the whole
            tool set and "PICKAXE" would be wrong for sixteen of them. */
@@ -1808,7 +1907,9 @@ static void draw_inventory_screen(Fbdev *fb, const Game *game, int tab) {
     draw_text_centered(fb, top + height - 15,
                        tab == INVENTORY_TAB_CRAFT
                            ? "UP DN RECIPE  LEFT RIGHT PAGE  A MAKE  B CLOSE"
-                           : "D PAD MOVE  SELECT TAB  B CLOSE",
+                           : tab == INVENTORY_TAB_BLOCKS
+                                 ? "UPDN ITEMS L+R SLOT A PIN B CLOSE"
+                                 : "D PAD MOVE  SELECT TAB  B CLOSE",
                        0x9fb0ba, 1);
 }
 
@@ -2056,6 +2157,7 @@ static int hit_shape_box(const Game *game, uint8_t id, int bx, int by, int bz,
    value that never varied. See PERFORMANCE.md, "Iteration 18". */
 static int ao_probe(const Game *game, const WorldColumnView *view,
                     int have_view, int unloaded, int x, int y, int z) {
+    LOD_STAT_RAY(sh_probes);
     if (y < 0 || y >= WORLD_HEIGHT) return 0;
     if (x < 0 || x >= WORLD_WIDTH || z < 0 || z >= WORLD_DEPTH) return 0;
     if (unloaded) return 1;   /* UNLOADED counts as solid */
@@ -3151,6 +3253,30 @@ static int cast_impl(const Game *game, float rx, float ry, float rz,
                     cell_census_fn(cell_census_ctx, x, y, z, rx, ry, rz);
             } else if (block_is_water(id)) ++lod_stats.lod0_cells_water;
             else ++lod_stats.lod0_cells_solid;
+            /* DDA reprofile: near/far by distance travelled (24 blocks =
+               legacy FAR fog; a documented reporting threshold, and the
+               report carries a sensitivity note). Air is split into
+               inband (inside the current (x,z) certificate = unknown),
+               outband (outside yet walked singly = tails/leftovers) and
+               edge (certificate unreadable at this point). */
+            if (travelled <= 24.0f) ++lod_stats.lod0_cells_near;
+            else ++lod_stats.lod0_cells_far;
+            if (id == BLOCK_AIR) {
+                if ((x >> 4) == chunk_x && (z >> 4) == chunk_z && x >= 0 &&
+                    x < WORLD_WIDTH && y >= 0 && y < WORLD_HEIGHT && z >= 0 &&
+                    z < WORLD_DEPTH && view.col_min != NULL &&
+                    view.col_max != NULL) {
+                    const int bidx = ((z & 15) * 16) + (x & 15);
+                    const int bmin = (int)view.col_min[bidx];
+                    const int bmax = (int)view.col_max[bidx];
+                    if (bmin <= bmax && y >= bmin && y <= bmax)
+                        ++lod_stats.lod0_air_inband;
+                    else
+                        ++lod_stats.lod0_air_outband;
+                } else {
+                    ++lod_stats.lod0_air_edge;
+                }
+            }
         }
         if (water_recast_active) {
             LOD_STAT_RAY(water_recast_cells);
@@ -3756,6 +3882,142 @@ static int cast_impl(const Game *game, float rx, float ry, float rz,
                     }
                 }
             }
+        } else if (lod0_column_range_skip_enabled &&
+                   view.col_min != NULL && view.col_max != NULL) {
+            /* Column-range air skip, BIT-EXACT stepwise simulation.
+               Safety: col_min/max are per-(x,z) global extremes over ALL Y
+               of this chunk column (world.c, conservative: any non-air id
+               counts as occupied, expanded on placement, never shrunk on
+               removal). Hence y outside [cmin,cmax] of the CURRENT (x,z) is
+               air for that cell, and only for that cell — never a heightfield.
+               Execution: advance the DDA with the EXACT same operations and
+               tie-break as the single-cell path below (tx<ty&&tx<tz / ty<tz /
+               else, travelled=tx/ty/tz, cell+=step, t+=dd), but without block
+               loads/hit tests, stopping at the first cell needing inspection
+               (y inside the (nx,nz) band, chunk change, 16^3-section exit, or
+               world border). Intermediate cells are proven air, so skipping
+               their hit tests is safe; the DDA state after the loop is
+               bit-identical to N single steps (same floats, same order), so
+               travelled/tx/ty/tz/cell/face match the unskipped walk exactly
+               — no division, no floor, no plane jump, 0px by construction.
+               The outer bounds/chunk/index handling below runs unchanged.
+               Adoption invalidates ent_valid and refreshes the occupancy
+               cache (a simulated landing can sit in another section). */
+#ifdef MINENANO_TESTING
+            if (lod_stats_enabled) ++lod_stats.colrange_pool;
+#endif
+            /* Stale-view guard: an entry jump in this same iteration may
+               have landed in a new chunk while view/chunk_x still track the
+               old one (outer re-resolve runs at the bottom). Never read the
+               old column's band for the new chunk's (x,z). */
+            if ((x >> 4) == chunk_x && (z >> 4) == chunk_z && x >= 0 &&
+                x < WORLD_WIDTH && y >= 0 && y < WORLD_HEIGHT && z >= 0 &&
+                z < WORLD_DEPTH) {
+                const int cur_idx = ((z & 15) * 16) + (x & 15);
+                const int cur_min = (int)view.col_min[cur_idx];
+                const int cur_max = (int)view.col_max[cur_idx];
+                const int cur_empty = cur_min > cur_max;
+                const int cur_outside =
+                    cur_empty || y < cur_min || y > cur_max;
+                if (cur_outside) {
+#ifdef MINENANO_TESTING
+                    if (lod_stats_enabled) ++lod_stats.colrange_hits;
+#endif
+                    const int csx0 = x & ~15, csy0 = y & ~15,
+                              csz0 = z & ~15;
+                    int nx = x, ny = y, nz = z;
+                    float ntx = tx, nty = ty, ntz = tz, ntrav = travelled;
+                    int naxis = entered_axis, nstep = entered_step;
+                    int simmed = 0;
+                    for (int vi = 0; vi < 64; ++vi) {
+                        /* One DDA step, identical to the single-cell path. */
+                        if (ntx < nty && ntx < ntz) {
+                            ntrav = ntx;
+                            nx += sx;
+                            ntx += ddx;
+                            naxis = 0;
+                            nstep = sx;
+                        } else if (nty < ntz) {
+                            ntrav = nty;
+                            ny += sy;
+                            nty += ddy;
+                            naxis = 1;
+                            nstep = sy;
+                        } else {
+                            ntrav = ntz;
+                            nz += sz;
+                            ntz += ddz;
+                            naxis = 2;
+                            nstep = sz;
+                        }
+                        ++simmed;
+                        /* Stop at the first cell needing inspection. Order:
+                           bounds first (no tables outside), then chunk change
+                           (next column needs a re-resolve — never read its
+                           band from this view), then section exit, then the
+                           landing cell's own certificate. */
+                        if (nx < 0 || nx >= WORLD_WIDTH || ny < 0 ||
+                            ny >= WORLD_HEIGHT || nz < 0 ||
+                            nz >= WORLD_DEPTH)
+                            break;
+                        if ((nx >> 4) != chunk_x || (nz >> 4) != chunk_z)
+                            break;
+                        if (nx < csx0 || nx >= csx0 + 16 || ny < csy0 ||
+                            ny >= csy0 + 16 || nz < csz0 || nz >= csz0 + 16)
+                            break;
+                        {
+                            const int nidx = ((nz & 15) * 16) + (nx & 15);
+                            const int nmin = (int)view.col_min[nidx];
+                            const int nmax = (int)view.col_max[nidx];
+                            const int nempty = nmin > nmax;
+                            if (!nempty && ny >= nmin && ny <= nmax) break;
+                        }
+                    }
+                    if (simmed > 1) {
+                        x = nx;
+                        y = ny;
+                        z = nz;
+                        tx = ntx;
+                        ty = nty;
+                        tz = ntz;
+                        travelled = ntrav;
+                        entered_axis = naxis;
+                        entered_step = nstep;
+#ifdef MINENANO_TESTING
+                        if (lod_stats_enabled) {
+                            ++lod_stats.colrange_skips;
+                            lod_stats.colrange_cells_saved +=
+                                (uint64_t)(simmed - 1);
+                            lod_stats.colrange_len_total +=
+                                (uint64_t)simmed;
+                            if ((uint32_t)simmed >
+                                lod_stats.colrange_len_max)
+                                lod_stats.colrange_len_max =
+                                    (uint32_t)simmed;
+                            lod_stats.colrange_len_hist[simmed >= 64
+                                                            ? 64
+                                                            : simmed]++;
+                        }
+                        branch = "colrange";
+#endif
+                        jumped = 1;
+                        ent_valid = 0;
+                        OCC_REFRESH();
+                    }
+#ifdef MINENANO_TESTING
+                    /* DDA reprofile: runs of exactly 1 fall through to the
+                       single-cell path by design (no adoption, no state
+                       churn). Counting them sizes the tail the skip leaves. */
+                    else if (lod_stats_enabled) ++lod_stats.colrange_singles;
+#endif
+                    /* simmed==1: intentionally no adoption. The single step
+                       falls through to the single-cell path below (identical
+                       DDA, preserved ent_valid/OCC), so a 1-cell run costs
+                       nothing extra and cannot perturb the entry/occupancy
+                       state. Adopting it (like vsim does) would force an
+                       entry re-test + OCC refresh on every touching step. */
+                }
+            }
         } else if (0 && lod0_vertical_skip_enabled &&
                    view.section_min != NULL && view.section_max != NULL) {
             /* DIVISION PROTOTYPE DISABLED (1px texel-boundary flip in water:
@@ -4235,6 +4497,7 @@ static uint32_t biome_tint(const Game *game, uint8_t id, int bx, int bz,
         return is_leaf ? worldgen_leaf_tint(biome)
                        : worldgen_grass_tint(biome);
     }
+    LOD_STAT_RAY(sh_blend);
     /* Average the packed tints (centre counts twice: the pixel's own column
        wins ties and single-column enclaves keep their colour). */
     unsigned r = 0, g = 0, b = 0;
@@ -4286,22 +4549,25 @@ static int face_light_level(const Game *game, const WorldColumnView *view,
 }
 
 /* How much of a face's own brightness survives the light level in front of
-   it. A torch is absolute (it lights a cave at noon and at midnight alike);
-   daylight only counts where the sky reaches, and never drops to zero, so a
-   night surface stays walkable on a 240x240 panel. */
+   it. Sky light and block light are separate sources combined with a max,
+   not a multiply: a torch is absolute (it lights a cave at noon and at
+   midnight alike), while daylight only counts where the sky reaches and
+   never drops to zero, so a night surface stays walkable on a 240x240
+   panel. The old single-scale form multiplied everything by the night
+   ambient, which flattened a torch-lit wall to 40% grey at midnight. */
 #define LIGHT_AMBIENT_MIN 0.10f
 #define LIGHT_NIGHT_FLOOR 0.26f
 
-static float light_scale(int level, float daylight) {
-    if (level < 0) return 1.0f;
-    const float sky = (float)((level & (int)WORLD_LIGHT_SKY_MASK) >>
-                              WORLD_LIGHT_SKY_SHIFT) * (1.0f / 15.0f);
-    const float block = (float)(level & (int)WORLD_LIGHT_BLOCK_MASK) *
-                        (1.0f / 15.0f);
+static float sky_light_scale(int sky, float daylight) {
     if (daylight < LIGHT_NIGHT_FLOOR) daylight = LIGHT_NIGHT_FLOOR;
-    const float sky_lit = sky * daylight;
-    const float combined = block > sky_lit ? block : sky_lit;
-    return LIGHT_AMBIENT_MIN + (1.0f - LIGHT_AMBIENT_MIN) * combined;
+    const float sky_lit =
+        (float)sky * (1.0f / 15.0f) * daylight;
+    return LIGHT_AMBIENT_MIN + (1.0f - LIGHT_AMBIENT_MIN) * sky_lit;
+}
+
+static float block_light_scale(int block) {
+    const float glow = (float)block * (1.0f / 15.0f);
+    return LIGHT_AMBIENT_MIN + (1.0f - LIGHT_AMBIENT_MIN) * glow;
 }
 
 /* Shifts a sampled colour toward the biome tint without losing texture
@@ -4341,9 +4607,20 @@ static uint32_t shade_hit(const Game *game, const VoxelSkyFrame *sky,
                           int use_texture, uint8_t id, int face_axis,
                           int face_step, float distance, int hit_bx, int hit_by,
                           int hit_bz, float rx, float ry, float rz) {
+    /* SHADE_REST profile classes (counts only; colours untouched). */
+    if (id == BLOCK_UNLOADED) LOD_STAT_RAY(sh_haze);
+    else if (block_is_water(id)) LOD_STAT_RAY(sh_water);
+    else if (use_texture && distance < ray_lod_distance) LOD_STAT_RAY(sh_tex);
+    else LOD_STAT_RAY(sh_flat);
+    if (distance <= 24.0f) LOD_STAT_RAY(sh_near);
+    else LOD_STAT_RAY(sh_far);
+#ifdef MINENANO_TESTING
+    if (lod_stats_enabled && shade_detail_active) ++lod_stats.sh_detail_n;
+#endif
     float light = sky->face_light[face_axis][face_step + 1];
     if (id == BLOCK_BEDROCK) light *= 0.55f;
     if (id == BLOCK_UNLOADED) light = 1.0f;
+    SH_T0();
     /* Resolve the hit's own column once. A hit the detailed walk produced is
        always inside the resident window, so it always resolves; a hit the LOD1
        level produced never does. That one fact decides whether contact shading
@@ -4359,18 +4636,47 @@ static uint32_t shade_hit(const Game *game, const VoxelSkyFrame *sky,
        in front of them before this and within a couple of units after. */
     WorldColumnView hit_view;
     if (game->world) LOD_STAT_WORLD_LOOKUP();
+    LOD_STAT_RAY(sh_resolves);
     const int resident =
         game->world != NULL &&
         world_resolve_column(game->world, hit_bx >> 4, hit_bz >> 4, &hit_view) ==
             WORLD_ACCESS_OK;
-    if (resident)
+    if (resident) {
+        LOD_STAT_RAY(sh_resident);
+        LOD_STAT_RAY(sh_ao);
         light *= face_ao(game, face_axis, face_step, hit_bx, hit_by, hit_bz);
+    } else {
+        LOD_STAT_RAY(sh_distant);
+    }
     /* Functional lighting: darken by the space the face looks into. One table
-       lookup per pixel, and exactly zero per pixel when the setting is off. */
+       lookup per pixel, and exactly zero per pixel when the setting is off.
+       The sky term carries the directional face light (sun by day, moon by
+       night); the block term is the torch's own glow, independent of the
+       time of day. Whichever source is stronger wins, so a torch-lit wall
+       at midnight reads lit instead of drowning in the night ambient. */
     const int face_level = face_light_level(game, &hit_view, resident,
                                             face_axis, face_step, hit_bx,
                                             hit_by, hit_bz);
-    if (face_level >= 0) light *= light_scale(face_level, sky->daylight);
+    float block_warm = 0.0f;
+    if (face_level >= 0) {
+        const int sky_lv = (face_level & (int)WORLD_LIGHT_SKY_MASK) >>
+            WORLD_LIGHT_SKY_SHIFT;
+        const int block_lv = face_level & (int)WORLD_LIGHT_BLOCK_MASK;
+        const float sky_term = light * sky_light_scale(sky_lv, sky->daylight);
+        const float block_term = block_light_scale(block_lv);
+        if (block_term > sky_term) {
+            light = block_term;
+            /* How torch-like the winning light is: the margin of the win,
+               scaled by the emitter strength, so a redstone torch tints less
+               than a coal torch and a sun-lit wall not at all. */
+            float margin = (block_term - sky_term) * 1.5f;
+            if (margin > 1.0f) margin = 1.0f;
+            block_warm = margin * (float)block_lv * (1.0f / 15.0f);
+        } else {
+            light = sky_term;
+        }
+    }
+    SH_TACC(ns_sh_ao);
     float fog = distance * ray_inv_fog;
     if (fog > MAX_FOG) fog = MAX_FOG;
     Color base;
@@ -4400,7 +4706,7 @@ static uint32_t shade_hit(const Game *game, const VoxelSkyFrame *sky,
            the distance the ray actually reached, so a stop before the fog has
            saturated still shows how far the ray got instead of pretending to
            be at the fog limit. */
-        const uint32_t would_be = voxel_sky_sample(
+        const uint32_t would_be = sky_sample_timed(
             sky, game->seed, game->x, game->y, game->z, rx, ry, rz);
         if (ry > 0.0f) return would_be;
         base.r = (uint8_t)((would_be >> 16) & 0xffu);
@@ -4408,10 +4714,22 @@ static uint32_t shade_hit(const Game *game, const VoxelSkyFrame *sky,
         base.b = (uint8_t)(would_be & 0xffu);
         float haze = distance * ray_inv_fog;
         if (haze > MAX_FOG) haze = MAX_FOG;
-        return shade(base, 1.0f, haze, sky->fog_color);
+        SH_T0();
+        uint32_t haze_color = shade(base, 1.0f, haze, sky->fog_color);
+        SH_TACC(ns_sh_haze);
+#ifdef MINENANO_TESTING
+        if (lod_stats_enabled && shade_detail_active)
+            ++lod_stats.sh_detail_haze;
+#endif
+        return haze_color;
     }
     const int textured = use_texture && distance < ray_lod_distance;
     if (textured) {
+        SH_T0();
+#ifdef MINENANO_TESTING
+        if (lod_stats_enabled && shade_detail_active)
+            ++lod_stats.sh_detail_tex;
+#endif
         /* A partial shape's struck face belongs to one box, and the tile has
            to be normalized to that box's own extent: a bottom slab's side
            shows the whole tile compressed into half a block. A full cube is
@@ -4442,12 +4760,17 @@ static uint32_t shade_hit(const Game *game, const VoxelSkyFrame *sky,
                 base.g = (uint8_t)(((int)base.g * avg) / 255);
                 base.b = (uint8_t)(((int)base.b * avg) / 255);
             }
+            LOD_STAT_RAY(sh_crack);
         }
+        SH_TACC(ns_sh_tex);
     } else {
         base = block_color(id);
     }
+    LOD_STAT_RAY(sh_tint_eval);
+    SH_T0();
     const uint32_t tint = biome_tint(game, id, hit_bx, hit_bz, resident);
     if (tint != 0u && tint_covers(id, face_axis, face_step, tx, ty, textured)) {
+        LOD_STAT_RAY(sh_tint_applied);
         /* Textured grass and foliage carry a neutral detail layer and get the
            colormap multiply; an untextured face is a flat material colour with
            nothing to preserve, and blending it is what keeps the distant hills
@@ -4455,12 +4778,28 @@ static uint32_t shade_hit(const Game *game, const VoxelSkyFrame *sky,
         base = textured && material_is_neutral(id) ? tint_neutral(base, tint)
                                                    : apply_tint(base, tint);
     }
+    SH_TACC(ns_sh_tint);
+#ifdef MINENANO_TESTING
+    if (lod_stats_enabled && shade_detail_active)
+        ++lod_stats.sh_detail_tint;
+#endif
+    /* Torch warmth: where block light wins, the illumination is a flame and
+       reads warmer than daylight. A gentle blue-channel pull (plus a touch
+       of green) sells the torch without repainting the texture. */
+    if (block_warm > 0.0f) {
+        base.g = (uint8_t)((float)base.g * (1.0f - 0.06f * block_warm));
+        base.b = (uint8_t)((float)base.b * (1.0f - 0.18f * block_warm));
+    }
+    SH_T0();
     uint32_t color = shade(base, light, fog, sky->fog_color);
     /* Target block outline: darken the sampled border pixels. */
     if (game->target_x >= 0 && hit_bx == game->target_x &&
         hit_by == game->target_y && hit_bz == game->target_z && textured &&
-        (tx <= 0 || tx >= TILE_SIZE - 1 || ty <= 0 || ty >= TILE_SIZE - 1))
+        (tx <= 0 || tx >= TILE_SIZE - 1 || ty <= 0 || ty >= TILE_SIZE - 1)) {
+        LOD_STAT_RAY(sh_outline);
         color = lerp_rgb(color, OUTLINE, 141);
+    }
+    SH_TACC(ns_sh_core);
     return color;
 }
 
@@ -4812,6 +5151,12 @@ void voxel_renderer_draw(Fbdev *fb, const Game *game) {
             }
 #endif
             PROF_ENTER_SHADE();
+#ifdef MINENANO_TESTING
+            /* SHADE_REST detail: arm timed shade regions for 1 pixel in 64
+               while the master switch is on. Colours untouched. */
+            shade_detail_active =
+                lod_shade_detail && (((x + y * w) & 63) == 0);
+#endif
             if (hit) {
                 color = shade_hit(game, &sky, use_texture, id, face_axis,
                                   face_step, distance, hit_bx, hit_by, hit_bz,
@@ -4866,7 +5211,7 @@ void voxel_renderer_draw(Fbdev *fb, const Game *game) {
 #ifdef MINENANO_TESTING
                         LOD_STAT_RAY(water_back_sky);
 #endif
-                        back = voxel_sky_sample(&sky, game->seed, game->x,
+                        back = sky_sample_timed(&sky, game->seed, game->x,
                                                 game->y, game->z, rx, ry, rz);
                     }
 #ifdef MINENANO_TESTING
@@ -4893,7 +5238,7 @@ void voxel_renderer_draw(Fbdev *fb, const Game *game) {
                     color = lerp_rgb(color, back, WATER_BLEND);
                 }
             } else {
-                color = voxel_sky_sample(&sky, game->seed, game->x, game->y,
+                color = sky_sample_timed(&sky, game->seed, game->x, game->y,
                                          game->z, rx, ry, rz);
             }
             PROF_LEAVE_SHADE();

@@ -130,13 +130,14 @@ NEW_BLOCK_COLORS = {
     96: (159, 117, 73),   # trapdoor
     # Generator version 2 species. Tiles 110, 111 and 122..125 are the four
     # slots the old layout left unused next to the face variants and the
-    # mining crack stages.
+    # mining crack stages; tile 127 is the cactus crown (top face).
     110: (226, 219, 202),  # birch bark (side)
     111: (240, 234, 218),  # birch top
     122: (86, 68, 44),     # spruce bark (side)
     123: (132, 104, 64),   # spruce top
     124: (108, 176, 66),   # birch leaves
     125: (58, 96, 66),     # spruce leaves
+    127: (66, 144, 52),    # cactus crown (top face; drawn by special_color)
 }
 
 ORE_BLOCKS = {17, 18, 21, 56, 73, 74}
@@ -908,16 +909,29 @@ def special_color(tile: int, x: int, y: int, base: tuple[int, int, int],
             return shade((150, 192, 236), n + 22)
         return shade((150, 192, 236), n // 2)
     if tile == 81:
-        t = tone
+        # Ribbed column: soft vertical valleys, lit ridge crowns and pale
+        # spines down the valleys — and no dark rim. The old 1-px black
+        # frame on every edge doubled into a 2-px grid wherever two cacti
+        # touched, which is the ugly outline this replaces.
+        if x % 4 == 0 and y % 3 == 1:
+            return (222, 232, 190)               # spine
+        if x % 4 == 0:
+            t = tone - 18                        # valley
+        elif x % 4 == 2:
+            t = tone + 12                        # ridge crown
+        else:
+            t = tone
+        return shade((66, 144, 52), t)
+    if tile == 127:
+        # Cactus crown: the column seen from above. A soft darker rind for
+        # the silhouette, fleshy lighter flesh and four pale spines.
+        if (x, y) in ((5, 5), (10, 5), (5, 10), (10, 10)):
+            return (222, 232, 190)
         if x in (0, 15) or y in (0, 15):
-            t -= 60
-        elif x in (1, 14):
-            t -= 28
-        elif x in (4, 11):
-            t += 16
-        if x % 5 == 2 and y % 4 == 1:
-            return (196, 214, 96)
-        return shade((60, 140, 48), t)
+            return shade((56, 124, 44), tone - 6)
+        if x in (6, 7, 8, 9) or y in (6, 7, 8, 9):
+            return shade((76, 158, 60), tone)
+        return shade((66, 144, 52), tone)
     if tile == 82:
         # Clay: nearly flat — wide smudges, not per-pixel fuzz.
         v = variation(x // 2, y // 2, 82, 5)

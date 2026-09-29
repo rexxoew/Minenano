@@ -114,6 +114,12 @@ enum {
     CRAFT_RECIPE_REDSTONE_TORCH,
     CRAFT_RECIPE_RAIL,
     CRAFT_RECIPE_POWERED_RAIL,
+    /* 2x2 essentials, rescued from the retired Select quick-craft so the
+       first-hour chain (wood -> planks -> sticks/table -> tools) stays
+       reachable through the recipe browser. Appended last, never inserted. */
+    CRAFT_RECIPE_PLANKS,
+    CRAFT_RECIPE_STICK,
+    CRAFT_RECIPE_CRAFTING_TABLE,
     CRAFT_RECIPE_COUNT
 };
 typedef struct {
@@ -597,6 +603,13 @@ typedef struct Game {
     uint8_t crafting_open;
     uint8_t crafting_selection;
     uint8_t selected_block;
+    /* Assignable hotbar: 9 mutable slots plus the focused slot, persisted in
+       the world.dat tail (missing tail = pre-hotbar manifest = defaults).
+       MINENANO_HOTBAR (game.c) is only the default list, not state. The
+       literal 9 matches MINENANO_HOTBAR_SLOTS; hotbar_reset_default repairs
+       any mismatch at runtime. */
+    uint8_t hotbar[9];
+    uint8_t hotbar_index;
     /* Which pane of the inventory screen is showing. The screen is one panel
        with three panes rather than three screens: at 240x240 a separate
        crafting screen spent a whole panel on a title bar and a recipe count,
@@ -739,9 +752,14 @@ void game_set_game_mode(Game *game, uint8_t mode);
 /* 1 while the startup menu owns input; the renderer draws the title screen. */
 int game_main_menu_active(const Game *game);
 
-int game_craft(Game *game);
 int game_can_craft_recipe(const Game *game, uint8_t recipe_id);
 int game_craft_recipe(Game *game, uint8_t recipe_id);
+/* Assignable hotbar: reset to the default list (focus on dirt), cycle the
+   focus skipping unstocked slots in survival, pin a block into a slot
+   (survival requires stock; returns 0 and changes nothing otherwise). */
+void game_hotbar_reset_default(Game *game);
+void game_hotbar_cycle(Game *game, int direction);
+int game_hotbar_assign(Game *game, int slot, uint8_t block);
 const FurnaceEntity *game_furnace_at(const Game *game, int x, int y, int z);
 
 /* Progressive mining helpers shared with the HUD. */

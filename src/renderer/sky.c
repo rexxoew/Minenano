@@ -16,6 +16,37 @@
 #define CLOUD_TILE_BLOCKS (CLOUD_TILE_CELLS * CLOUD_CELL_SIZE)
 #define CLOUD_MAX_DISTANCE 220.0f
 
+#ifdef MINENANO_TESTING
+/* SKY PIXEL profile counters (see sky.h). Plain integer increments, test
+   builds only — fully compiled out of shipping builds. Gated by the
+   harness: PLAIN baseline draws run with zero counter cost. */
+static SkyStats sky_stats;
+static int sky_stats_enabled = 0;
+void voxel_sky_set_stats(int enabled) {
+    sky_stats_enabled = enabled != 0;
+}
+void voxel_sky_reset_stats(void) {
+    sky_stats.samples = 0;
+    sky_stats.up = 0;
+    sky_stats.down = 0;
+    sky_stats.cloud_eval = 0;
+    sky_stats.cloud_hit = 0;
+    sky_stats.sun_hit = 0;
+    sky_stats.moon_hit = 0;
+    sky_stats.star_eval = 0;
+    sky_stats.star_hit = 0;
+}
+void voxel_sky_get_stats(SkyStats *out) {
+    if (out) *out = sky_stats;
+}
+#define SKY_COUNT(name) \
+    do { \
+        if (sky_stats_enabled) ++sky_stats.name; \
+    } while (0)
+#else
+#define SKY_COUNT(name) ((void)0)
+#endif
+
 static uint8_t cloud_field[CLOUD_TILE_CELLS * CLOUD_TILE_CELLS];
 static uint32_t cloud_field_seed;
 static int cloud_field_ready;
@@ -120,15 +151,23 @@ void voxel_sky_prepare(float day_phase, VoxelSkyFrame *frame) {
     frame->ground_horizon = lerp_rgb(night_ground, day_ground, frame->daylight);
     frame->fog_color = frame->sky_horizon;
 
-    /* Prepare directional lighting for all six face normals once per frame. */
+    /* Prepare directional lighting for all six face normals once per frame.
+       Daylight models the faces from the sun; at night the moon takes over
+       as a weaker source, so an upward face stays visibly brighter than a
+       side face instead of every face flattening to the same ambient. */
     const float ambient = 0.42f + 0.40f * frame->daylight;
+    const float moon_weight =
+        frame->night * fmaxf(0.0f, frame->moon_direction[1]);
     for (int axis = 0; axis < 3; ++axis) {
         for (int step = -1; step <= 1; ++step) {
             const float normal_component = (float)-step;
             const float direct = fmaxf(0.0f,
                 frame->sun_direction[axis] * normal_component);
+            const float direct_moon = fmaxf(0.0f,
+                frame->moon_direction[axis] * normal_component);
             frame->face_light[axis][step + 1] =
-                ambient + direct * 0.34f * frame->daylight;
+                ambient + direct * 0.34f * frame->daylight +
+                direct_moon * 0.30f * moon_weight;
         }
     }
 }
@@ -202,10 +241,20 @@ static uint32_t sample_cloud(const VoxelSkyFrame *frame, uint32_t seed,
     ensure_cloud_field(seed);
     const int wrapped_x = wrap_cell(cell_x);
     const int wrapped_z = wrap_cell(cell_z);
+    SKY_COUNT(cloud_eval);
     const uint8_t pixel = cloud_field[wrapped_z * CLOUD_TILE_CELLS + wrapped_x];
     if (pixel == 0u) return background;
+    SKY_COUNT(cloud_hit);
 
-    const uint32_t cloud = pixel == 2u ? 0xdce4e9u : 0xf3f5f3u;
+    /* Clouds wear the daylight: white puffs by day, dark blue-grey masses by
+       night. A fixed day-white cloud at 32% opacity over a near-black sky
+       reads as scattered white shards — the "shattered moon" look — so the
+       tint follows the same daylight curve as the sky itself. */
+    const uint32_t cloud_light =
+        lerp_rgb(0x3a445eu, 0xf3f5f3u, frame->daylight);
+    const uint32_t cloud_shade =
+        lerp_rgb(0x2b3348u, 0xdce4e9u, frame->daylight);
+    const uint32_t cloud = pixel == 2u ? cloud_shade : cloud_light;
     return lerp_rgb(background, cloud, frame->cloud_opacity);
 }
 
@@ -233,8 +282,16 @@ static int sprite_pixel(float u, float v, int moon, int *highlight) {
     if (x < 0 || x >= 16 || y < 0 || y >= 16) return 0;
     if (x < 2 || x > 13 || y < 2 || y > 13) return 0;
     if (moon) {
-        /* A blocky crescent cut from an original square moon sprite. */
-        if (x < 6 && y >= 4 && y <= 11) return 0;
+        /* A blocky crescent cut from an original square moon sprite. The
+           shadow is deepest at the equator and retreats toward the poles in
+           steps, so the lit limb rounds off instead of ending in a straight
+           vertical wall with fully-lit tips. */
+        int cut;
+        if (y <= 3 || y >= 12) cut = 4;
+        else if (y == 4 || y == 11) cut = 5;
+        else if (y <= 9) cut = 7;
+        else cut = 6;
+        if (x < cut) return 0;
         *highlight = (x >= 9 && y >= 5 && y <= 7) ||
                      (x == 11 && y >= 9 && y <= 10);
     } else {
@@ -249,8 +306,9 @@ static uint32_t sample_celestial(const VoxelSkyFrame *frame,
     float u, v;
     int highlight = 0;
     if (celestial_coordinates(frame->sun_direction, frame->sun_right,
-                              frame->sun_up, ray_x, ray_y, ray_z, &u, &v) &&
+                               frame->sun_up, ray_x, ray_y, ray_z, &u, &v) &&
         sprite_pixel(u, v, 0, &highlight)) {
+        SKY_COUNT(sun_hit);
         const uint32_t sun = highlight ? 0xfff39au : 0xffb95du;
         return lerp_rgb(background, sun, 0.92f);
     }
@@ -258,6 +316,7 @@ static uint32_t sample_celestial(const VoxelSkyFrame *frame,
         celestial_coordinates(frame->moon_direction, frame->moon_right,
                               frame->moon_up, ray_x, ray_y, ray_z, &u, &v) &&
         sprite_pixel(u, v, 1, &highlight)) {
+        SKY_COUNT(moon_hit);
         const uint32_t moon = highlight ? 0xe5edffu : 0xb9c9e5u;
         return lerp_rgb(background, moon, frame->night * 0.94f);
     }
@@ -278,7 +337,9 @@ static uint32_t sample_star(const VoxelSkyFrame *frame, uint32_t seed,
     const uint32_t hash = hash32(seed ^ ((uint32_t)cell_x * 0x9e3779b9u) ^
                                  ((uint32_t)cell_y * 0x85ebca6bu) ^
                                  ((uint32_t)cell_z * 0xc2b2ae35u));
+    SKY_COUNT(star_eval);
     if ((hash & 0x7fu) != 0u) return background;
+    SKY_COUNT(star_hit);
     const uint32_t star = (hash & 0x100u) ? 0xe2eaffu : 0xb8c8e8u;
     return lerp_rgb(background, star, visibility * 0.96f);
 }
@@ -287,21 +348,26 @@ uint32_t voxel_sky_sample(const VoxelSkyFrame *frame, uint32_t world_seed,
                           float camera_x, float camera_y, float camera_z,
                           float ray_x, float ray_y, float ray_z) {
     if (!frame) return 0;
+    SKY_COUNT(samples);
     const float norm = fabsf(ray_x) + fabsf(ray_y) + fabsf(ray_z);
     if (norm <= 0.0001f) return frame->ground_horizon;
 
     uint32_t color;
     if (ray_y >= 0.0f) {
+        SKY_COUNT(up);
         float height = ray_y / norm * 3.0f;
         if (height > 1.0f) height = 1.0f;
         color = lerp_rgb(frame->sky_horizon, frame->sky_zenith, height);
         color = sample_cloud(frame, world_seed, camera_x, camera_y, camera_z,
                              ray_x, ray_y, ray_z, color);
-        color = sample_celestial(frame, ray_x, ray_y, ray_z, color);
-        return sample_star(frame, world_seed, ray_x, ray_y, ray_z, color);
+        /* Stars first, bodies on top: a star is arc-minutes wide and must
+           never punch a hole through the moon's disc. */
+        color = sample_star(frame, world_seed, ray_x, ray_y, ray_z, color);
+        return sample_celestial(frame, ray_x, ray_y, ray_z, color);
     }
 
     float depth = -ray_y / norm * 1.8f;
     if (depth > 1.0f) depth = 1.0f;
+    SKY_COUNT(down);
     return lerp_rgb(frame->sky_horizon, frame->ground_horizon, depth);
 }
