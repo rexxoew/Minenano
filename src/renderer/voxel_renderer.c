@@ -686,12 +686,12 @@ static const struct {
        step, which is what keeps the fog hiding the budget stop. */
     {30, 24.0f, 24.0f, 0},  /* normal */
     /* With the empty-section skip on, the ray budget is no longer the cost
-       driver: measured, 90/48 and 500/256 land within noise of each other at
-       240x240 because a ray crosses an empty section in one step and stops at
-       the fog. 96 blocks is the useful ceiling — beyond it the streaming cache
-       (5x5 chunks = 80 blocks) is what ends the view, not the renderer, so
-       more fog only buys clarity the cache cannot supply. */
-    {240, 96.0f, 96.0f, 1}  /* far: 6x the fog of NORMAL at the same frame cost */
+       driver: 160 steps covers the 5x5 resident window plus empty sections
+       comfortably. ray_lod_distance is set to 38.0f (the resident window border)
+       so LOD0 retains full crisp 16x16 textures while distant 2x2x2 LOD1 cells
+       render with smooth, clean material colors and biome tints under fog,
+       eliminating high-frequency texture sparkling and heavy memory bandwidth. */
+    {160, 96.0f, 38.0f, 1}  /* far: 96-block fog horizon with smooth, performant distant LOD1 */
 };
 
 /* Profiling hook: when set, the presets stop overwriting the ray budget so a
@@ -999,11 +999,56 @@ static Color block_color(uint8_t id) {
         case BLOCK_LEAVES: return (Color){79, 114, 31};
         case BLOCK_PLANKS: return (Color){178, 138, 84};
         case BLOCK_SAND: return (Color){223, 211, 159};
-        case BLOCK_WATER: return (Color){38, 84, 196};
+        case BLOCK_WATER:
+        case BLOCK_FLOWING_WATER: return (Color){38, 84, 196};
+        case BLOCK_STATIONARY_LAVA:
+        case BLOCK_FLOWING_LAVA: return (Color){235, 100, 30};
         case BLOCK_BEDROCK: return (Color){52, 56, 62};
         case BLOCK_CACTUS: return (Color){66, 144, 52};
         case BLOCK_COBBLESTONE: return (Color){118, 118, 120};
         case BLOCK_COAL_ORE: return (Color){116, 116, 118};
+        case BLOCK_IRON_ORE: return (Color){145, 138, 132};
+        case BLOCK_GOLD_ORE: return (Color){155, 145, 110};
+        case BLOCK_DIAMOND_ORE: return (Color){128, 148, 152};
+        case BLOCK_REDSTONE_ORE:
+        case BLOCK_LIT_REDSTONE_ORE: return (Color){160, 110, 110};
+        case BLOCK_LAPIS_ORE: return (Color){115, 120, 150};
+        case BLOCK_SNOW_LAYER:
+        case BLOCK_SNOW_BLOCK: return (Color){240, 244, 248};
+        case BLOCK_ICE: return (Color){148, 196, 222};
+        case BLOCK_SANDSTONE: return (Color){216, 204, 156};
+        case BLOCK_GRAVEL: return (Color){136, 128, 126};
+        case BLOCK_CLAY: return (Color){160, 166, 178};
+        case BLOCK_SPRUCE_WOOD: return (Color){75, 54, 33};
+        case BLOCK_BIRCH_WOOD: return (Color){215, 212, 198};
+        case BLOCK_GLASS: return (Color){196, 226, 234};
+        case BLOCK_BRICKS: return (Color){156, 92, 74};
+        case BLOCK_MOSSY_COBBLESTONE: return (Color){105, 122, 105};
+        case BLOCK_OBSIDIAN: return (Color){32, 24, 48};
+        case BLOCK_BOOKSHELF: return (Color){152, 118, 76};
+        case BLOCK_WOOL: return (Color){220, 220, 220};
+        case BLOCK_TNT: return (Color){180, 60, 50};
+        case BLOCK_TORCH: return (Color){255, 210, 80};
+        case BLOCK_FIRE: return (Color){245, 120, 30};
+        case BLOCK_PUMPKIN:
+        case BLOCK_JACK_O_LANTERN: return (Color){216, 128, 40};
+        case BLOCK_NETHERRACK: return (Color){120, 50, 50};
+        case BLOCK_SOUL_SAND: return (Color){100, 75, 60};
+        case BLOCK_GLOWSTONE: return (Color){210, 180, 110};
+        case BLOCK_NETHER_PORTAL: return (Color){140, 60, 200};
+        case BLOCK_FARMLAND: return (Color){90, 60, 40};
+        case BLOCK_CROPS: return (Color){130, 180, 60};
+        case BLOCK_SUGAR_CANE: return (Color){110, 180, 75};
+        case BLOCK_DANDELION: return (Color){255, 230, 50};
+        case BLOCK_ROSE: return (Color){230, 45, 45};
+        case BLOCK_BROWN_MUSHROOM: return (Color){160, 120, 80};
+        case BLOCK_RED_MUSHROOM: return (Color){220, 50, 50};
+        case BLOCK_TALL_GRASS: return (Color){100, 145, 60};
+        case BLOCK_DEAD_BUSH: return (Color){145, 110, 65};
+        case BLOCK_GOLD_BLOCK: return (Color){245, 215, 60};
+        case BLOCK_IRON_BLOCK: return (Color){215, 215, 215};
+        case BLOCK_DIAMOND_BLOCK: return (Color){120, 235, 235};
+        case BLOCK_LAPIS_BLOCK: return (Color){45, 75, 180};
         default: {
             /* Readable palette fallback for launches where the external PPM
                is missing; the atlas path supplies the per-block texture. */

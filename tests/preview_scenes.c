@@ -377,9 +377,20 @@ int preview_setup_scene(Game *game, const char *name) {
            platform between camera and step) lands in the middle rows, clear of
            the HUD. The platform reaches the highest column under it and is
            cleared above, so generated terrain cannot occlude anything, and it
-           is built at the spawn, where the resident window already covers
-           every block that is about to be written. */
-        const int cx = (int)game->x, cz = (int)game->z;
+            is built at the spawn, where the resident window already covers
+            every block that is about to be written.
+            Fixed spawn-centre site (not the current camera): the gate runs
+            water right before grass in one process, and building at the sea
+            camera would leave a dirt+grass platform around the water pose's
+            eye for its re-draw (eye cell solid, every ray hits at
+            distance 0). */
+        const int cx = WORLD_WIDTH / 2, cz = WORLD_DEPTH / 2;
+        world_request_window(game->world, cx >> 4, cz >> 4);
+        for (int i = 0; i < 300000; ++i) {
+            const WorldStepResult r = game_load_progress(game);
+            if (r == WORLD_STEP_ERROR) return -2;
+            if (r == WORLD_STEP_READY) break;
+        }
         int top = 1;
         for (int z = cz - 16; z <= cz + 16; ++z)
             for (int x = cx - 16; x <= cx + 16; ++x) {

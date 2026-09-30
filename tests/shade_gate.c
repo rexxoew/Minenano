@@ -86,7 +86,7 @@ typedef struct {
 } Pose;
 
 static const Pose poses[] = {
-    {"terrain",   0.00f, -0.18f, 0.35f, RENDER_DIST_NORMAL, 1, NULL},
+    {"terrain",   0.00f, -0.18f, 0.35f, RENDER_DIST_NORMAL,  1, NULL},
     {"terrain-far", 0.00f, -0.10f, 0.35f, RENDER_DIST_FAR,   1, NULL},
     {"horizon",   0.70f, -0.02f, 0.35f, RENDER_DIST_FAR,     1, NULL},
     {"horizon-nolod", 0.70f, -0.02f, 0.35f, RENDER_DIST_FAR, 0, NULL},
@@ -99,7 +99,9 @@ static const Pose poses[] = {
     {"wide",      3.10f, -0.30f, 0.35f, RENDER_DIST_FAR,     1, NULL},
     {"short",     3.10f, -0.30f, 0.35f, RENDER_DIST_SHORT,   1, NULL},
     /* The three paths that must not regress are the sky (MISS), the haze and
-       the water. Water needs a real sea, so it comes from the staged scene. */
+       the water. Water needs a real sea, so it comes from the staged scene.
+       The grass material reference runs last: it writes a platform of
+       resident edits, and every pose after it would render those edits. */
     {"water",     0.00f, -0.15f, 0.35f, RENDER_DIST_FAR,     1, "water"},
     {"grass",     0.00f, -0.18f, 0.35f, RENDER_DIST_NORMAL,  1, "grass"},
 };

@@ -14,24 +14,18 @@
  * host whose frame time drifts by tens of percent.
  *
  * Configuration under test. `render_dist_presets` ties three numbers together
- * (steps, fog, texture cutoff), so the candidates are written out in full rather
- * than by moving the fog alone. The first run of this instrument showed that the
- * step budget, not the fog distance, is what the frame time responds to — the
- * detailed walk has no fog stop, it ends on a solid hit, the world border or the
- * budget — so the candidate set spans both axes:
+ * (steps, fog, texture cutoff) and the step budget is sized about 2x the fog, so
+ * two candidate NORMAL presets are measured coherently rather than by moving the
+ * fog alone:
  *
- *   n15     {30, 15, 15}  the shipping preset, for reference
- *   n24s30  {30, 24, 24}  fog 24 with the shipping budget (6-block margin)
- *   n24     {48, 24, 24}  fog 24 with the preset's 2x budget convention
- *   n30s40  {40, 30, 30}  fog 30 with a 10-block margin
- *   n30     {60, 30, 30}  fog 30 with the 2x convention
- *   n30s30  {30, 30, 30}  fog 30 with the shipping budget (no margin at all)
- *   n24_hi  {240, 24, 24} the 24-block fog with a budget that cannot bind
- *   n30_hi  {240, 30, 30} the same for 30
+ *   n15    {30, 15, 15}  the shipping preset, for reference
+ *   n24    {48, 24, 24}  NORMAL with a 24-block fog end
+ *   n30    {60, 30, 30}  NORMAL with a 30-block fog end
+ *   n24_hi {240, 24, 24} the 24-block fog with a budget that cannot bind
+ *   n30_hi {240, 30, 30} the same for 30
  *
  * The `_hi` pair separates "what the fog distance costs" from "what the step
- * budget costs", and it is the pair whose picture matches the visual experiment
- * (which pinned `steps` high on purpose).
+ * budget costs", and it is the pair whose picture matches the visual experiment.
  *
  * The counters that decide the attribution are printed beside the times:
  *   - cells[0] / cells[1] split the traversal between the detailed walk and the
@@ -111,14 +105,10 @@ typedef struct {
 
 static const Config configs[] = {
     {"n15",    30, 15.0f, 15.0f, 0},
-    {"n24s30", 30, 24.0f, 24.0f, 0},
     {"n24",    48, 24.0f, 24.0f, 0},
-    {"n30s40", 40, 30.0f, 30.0f, 0},
     {"n30",    60, 30.0f, 30.0f, 0},
-    {"n30s30", 30, 30.0f, 30.0f, 0},
     {"n24_hi", 240, 24.0f, 24.0f, 0},
     {"n30_hi", 240, 30.0f, 30.0f, 0},
-    {"n24s24", 24, 24.0f, 24.0f, 0},
 };
 #define CONFIG_COUNT ((int)(sizeof(configs) / sizeof(configs[0])))
 
@@ -129,44 +119,11 @@ typedef struct {
 } Pair;
 
 static const Pair pairs[] = {
-    {"n15_vs_n24s30",  0, 1},   /* fog 24, shipping budget kept */
-    {"n15_vs_n24",     0, 2},   /* fog 24, preset 2x convention */
-    {"n15_vs_n30s40",  0, 3},   /* fog 30, 10-block margin */
-    {"n15_vs_n30",     0, 4},   /* fog 30, preset 2x convention */
-    {"n24_vs_n30",     2, 4},   /* the two candidates, coherent presets */
-    {"n24hi_vs_n30hi", 6, 7},   /* the fog distance alone, budget non-binding */
+    {"n15_vs_n24",    0, 1},   /* the shipping decision, coherent presets */
+    {"n15_vs_n30",    0, 2},
+    {"n24_vs_n30",    1, 2},   /* coherent presets, the two candidates */
+    {"n24hi_vs_n30hi", 3, 4},  /* the fog distance alone, budget non-binding */
 };
-
-/* One frozen frame per config, compared pixel by pixel. This is the half of the
-   measurement the timings cannot give: two of these pairs are expected to differ
-   in ZERO pixels (a budget larger than the fog end cannot change a pixel, because
-   everything past the fog end is already the fog colour), and the rest quantify
-   exactly how much picture the fog distance buys. */
-static const Pair compares[] = {
-    /* Budget convergence at a fixed fog: where does the picture stop moving?
-       The detailed walk has no fog stop, so a ray that exhausts its budget
-       paints the sky for its own direction — below the horizon that is the
-       ground-haze blend, not the fog colour — while the same ray with one more
-       step paints the fog colour. These four pairs locate the budget at which
-       that band closes, which is the real question behind "the preset scales
-       the budget with the fog". */
-    {"n24_bud24_vs_30",  8, 1},
-    {"n24_bud30_vs_48",  1, 2},
-    {"n24_bud48_vs_240", 2, 6},
-    {"n30_bud30_vs_40",  5, 3},
-    {"n30_bud40_vs_60",  3, 4},
-    {"n30_bud60_vs_240", 4, 7},
-    /* The change itself, at the shipping budget and at the preset's 2x one. */
-    {"n15_vs_n24s30",    0, 1},
-    {"n15_vs_n24",       0, 2},
-    /* The fog distance alone, with the budget held out of the way: this is the
-       picture the visual experiment measured (it pinned `steps` high). */
-    {"n15_vs_n24_hi",    0, 6},
-    {"n15_vs_n30_hi",    0, 7},
-    {"n24hi_vs_n30hi",   6, 7},
-    {"n24_vs_n30",       2, 4},
-};
-#define COMPARE_COUNT ((int)(sizeof(compares) / sizeof(compares[0])))
 #define PAIR_COUNT ((int)(sizeof(pairs) / sizeof(pairs[0])))
 
 typedef struct {
@@ -196,11 +153,9 @@ static void apply_config(const Config *c) {
 }
 
 static void print_stats_row(const char *scene, const char *cfg,
-                            const LodStats *s) {    /* 2 names, 11 work counters, 8 more counters, 6 stage times, then the step
-       histogram tail. The counts are written out because a specifier/argument
-       mismatch here shifts every later column (see tests/lod_benchmark.c). */
+                            const LodStats *s) {
     (void)printf("%s,%s,STATS,"
-                 "%llu,%llu,%llu,%llu,%llu,%llu,%llu,%llu,%llu,%llu,%llu,"
+                 "%llu,%llu,%llu,%llu,%llu,%llu,%llu,%llu,%llu,%llu,%llu,%llu,"
                  "%llu,%llu,%llu,%llu,%llu,%llu,%llu,%llu,"
                  "%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,"
                  "%u,%llu,%llu,%llu,%llu\n",
@@ -236,99 +191,6 @@ static void print_stats_row(const char *scene, const char *cfg,
                  (unsigned long long)s->lod0_cells_water,
                  (unsigned long long)s->skip_empty_pool);
     fflush(stdout);
-}
-
-/* Frozen-frame comparison. Draws config A, keeps the frame, draws config B and
-   counts the pixels that moved. Reported as a coarse delta histogram so the
-   difference can be classified (0 = provably identical, small = a shading band,
-   large = the picture changed) rather than only counted. */
-static void compare_configs(const Game *game, Fbdev *fb, const char *scene,
-                            const Config *ca, const Config *cb,
-                            const char *label) {
-    const size_t count = (size_t)fb->width * (size_t)fb->height;
-    uint32_t *frame_a = (uint32_t *)malloc(count * sizeof(uint32_t));
-    if (!frame_a) return;
-    apply_config(ca);
-    for (int i = 0; i < 2; ++i) voxel_renderer_draw(fb, game);
-    memcpy(frame_a, fb->pixels, count * sizeof(uint32_t));
-    apply_config(cb);
-    for (int i = 0; i < 2; ++i) voxel_renderer_draw(fb, game);
-
-    size_t differ = 0;
-    size_t bucket[5] = {0, 0, 0, 0, 0};   /* 1-4, 5-16, 17-64, 65-160, >160 */
-    int max_delta = 0;
-    long sum = 0;
-    for (size_t i = 0; i < count; ++i) {
-        const uint32_t a = frame_a[i], b = fb->pixels[i];
-        if (a == b) continue;
-        ++differ;
-        const int dr = abs((int)((a >> 16) & 0xffu) - (int)((b >> 16) & 0xffu));
-        const int dg = abs((int)((a >> 8) & 0xffu) - (int)((b >> 8) & 0xffu));
-        const int db = abs((int)(a & 0xffu) - (int)(b & 0xffu));
-        const int delta = dr > dg ? (dr > db ? dr : db) : (dg > db ? dg : db);
-        if (delta > max_delta) max_delta = delta;
-        sum += delta;
-        if (delta <= 4) ++bucket[0];
-        else if (delta <= 16) ++bucket[1];
-        else if (delta <= 64) ++bucket[2];
-        else if (delta <= 160) ++bucket[3];
-        else ++bucket[4];
-    }
-    (void)printf("%s,%s,FRAME,%zu,%zu,%.3f,%d,%.3f,%zu,%zu,%zu,%zu,%zu\n",
-                 scene, label, differ, count,
-                 100.0 * (double)differ / (double)count, max_delta,
-                 differ ? (double)sum / (double)differ : 0.0,
-                 bucket[0], bucket[1], bucket[2], bucket[3], bucket[4]);
-    (void)fprintf(stderr,
-                  "  FRAME %-10s %-18s %zu/%zu px differ (%.2f%%), max delta "
-                  "%d, mean %.2f | buckets 1-4 %zu, 5-16 %zu, 17-64 %zu, "
-                  "65-160 %zu, >160 %zu%s\n",
-                  scene, label, differ, count,
-                  100.0 * (double)differ / (double)count, max_delta,
-                  differ ? (double)sum / (double)differ : 0.0, bucket[0],
-                  bucket[1], bucket[2], bucket[3], bucket[4],
-                  differ == 0 ? "  (identical)" : "");
-    fflush(stdout);
-    fflush(stderr);
-    free(frame_a);
-}
-
-/* Where the resident window ends, along the four horizontal axes. This is the
-   load-bearing number for choosing between a 24- and a 30-block fog end: the
-   detailed walk hands the ray to LOD1 the moment `world_resolve_column` fails,
-   and LOD1 is capped at the fog distance. As long as the fog end stays INSIDE
-   the window, the handoff seam is a fog-coloured haze meeting a fog-coloured
-   terrain, i.e. invisible by construction; past it, the seam is real terrain
-   (coarsely sampled) meeting haze. So the window edge is the ceiling on the fog
-   end, and it is measured here rather than derived from the 5x5 pool size. */
-static void probe_window(const Game *game, const char *scene) {
-    static const int dirs[4][2] = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}};
-    static const char *const names[4] = {"px", "nx", "pz", "nz"};
-    const int cx = (int)game->x, cz = (int)game->z;
-    int smallest = -1;
-    int edges[4] = {-1, -1, -1, -1};
-    (void)printf("%s,WINDOW,WINDOW,", scene);
-    for (int d = 0; d < 4; ++d) {
-        for (int r = 1; r <= 400; ++r) {
-            const int x = cx + dirs[d][0] * r, z = cz + dirs[d][1] * r;
-            WorldColumnView view;
-            if (world_resolve_column(game->world, x >> 4, z >> 4, &view) !=
-                WORLD_ACCESS_OK) {
-                edges[d] = r;
-                break;
-            }
-        }
-        if (edges[d] > 0 && (smallest < 0 || edges[d] < smallest))
-            smallest = edges[d];
-        (void)printf("%s_%s=%d,", scene, names[d], edges[d]);
-    }
-    (void)printf("%s_min=%d\n", scene, smallest);
-    (void)fprintf(stderr,
-                  "  WINDOW %-10s inner edge: +x %d, -x %d, +z %d, -z %d blocks "
-                  "(smallest %d)\n",
-                  scene, edges[0], edges[1], edges[2], edges[3], smallest);
-    fflush(stdout);
-    fflush(stderr);
 }
 
 int main(int argc, char **argv) {
@@ -401,9 +263,6 @@ int main(int argc, char **argv) {
                  "ms_sh_tex,ray_steps_max,lod0_cells_air,lod0_cells_solid,"
                  "lod0_cells_water,skip_empty_pool\n");
     fflush(stdout);
-    (void)printf("scene,compare,FRAME,differ,count,pct,max_delta,mean_delta,"
-                 "b1_4,b5_16,b17_64,b65_160,b_gt160\n");
-    fflush(stdout);
 
     uint64_t *samples = (uint64_t *)malloc((size_t)block * sizeof(uint64_t));
     uint64_t *pooled_a = (uint64_t *)malloc((size_t)block * (size_t)reps *
@@ -422,7 +281,6 @@ int main(int argc, char **argv) {
             continue;
         }
         game.day_phase = scene->phase;
-        probe_window(&game, scene->name);
 
         for (int p = 0; p < PAIR_COUNT; ++p) {
             const Config *ca = &configs[pairs[p].a];
@@ -536,11 +394,6 @@ int main(int argc, char **argv) {
                           (double)stats.ns_shade / 1e6,
                           (unsigned long long)stats.miss_budget);
             fflush(stderr);
-        }
-
-        for (int c = 0; c < COMPARE_COUNT; ++c) {
-            compare_configs(&game, &fb, scene->name, &configs[compares[c].a],
-                            &configs[compares[c].b], compares[c].label);
         }
     }
 

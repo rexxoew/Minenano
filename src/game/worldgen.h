@@ -7,15 +7,14 @@
 /* Stored in MNR2 world.dat. Bumping it invalidates generated terrain: the
    loader refuses worlds whose generator version it cannot reproduce.
 
-   Version 4 is the "transitions and water" generator over version 3's living
-   world: feathered biome fringes (patchy upper beaches, shore sand/gravel
-   dabs, feathered mountain snowline), tapered bedrock 0-4 and breathing
-   topsoil 3-5, pumpkins, fairy-ring mushrooms, clay blobs on shores, water
-   and lava lakes with rims, buried mossy-cobble dungeons, and nine small
-   structures (well, dock, cairn, camp, swamp hut, arch, market stall,
-   lighthouse, oasis). Older worlds are refused, as agreed, because their
-   region records hold terrain this build cannot reproduce. */
-#define MINENANO_WORLDGEN_VERSION 4u
+   Version 5 is the "smooth coast" generator over version 4's transitions:
+   gentle beach ramp (no 5-block cliff, sand feathering +2/+3, ridge damped
+   near the shore with quadratic blend over a wider 0.14 band), wider beach
+   biome band (SEA+3), denser forests (oak/birch) and taiga spruce, full snow
+   cover in taiga/tundra with 100% spruce pines, open plains with rare
+   solitaries. Older worlds are refused, as agreed, because their region
+   records hold terrain this build cannot reproduce. */
+#define MINENANO_WORLDGEN_VERSION 5u
 
 #define WORLDGEN_OK 0
 #define WORLDGEN_UNSUPPORTED_VERSION (-1)
@@ -37,6 +36,7 @@ enum {
     BIOME_MOUNTAINS,
     BIOME_OCEAN,
     BIOME_BEACH,
+    BIOME_TUNDRA,
     BIOME_COUNT
 };
 

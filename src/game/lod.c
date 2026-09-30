@@ -38,29 +38,73 @@ struct Lod {
 /* Derivation: seed + coordinates only                                       */
 /* ------------------------------------------------------------------------- */
 
+/* Visible-surface priority for tie-breaks. Counting alone picks the smallest
+   block id on ties (grass 1 beats everything), which paints distant snowy
+   biomes green (snow 80 loses to grass 1), beaches green (sand 7 loses),
+   trees as bare trunks (wood 4 beats leaves 5) and shorelines as sand
+   (sand 7 beats water 8). Beta 1.7.3's horizon reads by cover: snow, grass,
+   sand, canopy, timber, water, then rock/soil. Count still decides (3 dirt
+   beats 1 grass), priority only breaks ties. */
+static int lod_visible_priority(uint8_t id) {
+    switch (id) {
+    case BLOCK_SNOW_BLOCK:
+    case BLOCK_SNOW_LAYER:
+    case BLOCK_ICE: return 100;
+    case BLOCK_GRASS: return 90;
+    case BLOCK_SAND: return 85;
+    case BLOCK_LEAVES:
+    case BLOCK_BIRCH_LEAVES:
+    case BLOCK_SPRUCE_LEAVES: return 80;
+    case BLOCK_WOOD:
+    case BLOCK_BIRCH_WOOD:
+    case BLOCK_SPRUCE_WOOD: return 75;
+    case BLOCK_WATER:
+    case BLOCK_FLOWING_WATER: return 70;
+    case BLOCK_SANDSTONE:
+    case BLOCK_GRAVEL:
+    case BLOCK_CLAY: return 60;
+    case BLOCK_STONE:
+    case BLOCK_COBBLESTONE:
+    case BLOCK_MOSSY_COBBLESTONE: return 50;
+    case BLOCK_DIRT:
+    case BLOCK_FARMLAND: return 40;
+    case BLOCK_TALL_GRASS:
+    case BLOCK_DANDELION:
+    case BLOCK_ROSE:
+    case BLOCK_SUGAR_CANE:
+    case BLOCK_CACTUS:
+    case BLOCK_PUMPKIN: return 30;
+    default: return 10;   /* ores, technical, underground: never win ties */
+    }
+}
+
 /* The cell's visible top layer, which is what a distant viewer actually sees.
    Counting every block equally would let four dirt blocks under two grass
    blocks paint the surface as dirt, so the upper layer is consulted first and
    the lower layer is only a fallback when the upper one is entirely air. */
 static uint8_t dominant_of_layer(uint32_t seed, uint32_t version, int bx,
-                                 int by, int bz) {
+                                  int by, int bz) {
     uint8_t counts[BLOCK_COUNT];
     memset(counts, 0, sizeof(counts));
     for (int dz = 0; dz < LOD1_CELL; ++dz) {
         for (int dx = 0; dx < LOD1_CELL; ++dx) {
             uint8_t block = BLOCK_AIR;
             if (worldgen_block_at(seed, version, bx + dx, by, bz + dz,
-                                  &block) == WORLDGEN_OK &&
-                block < BLOCK_COUNT)
-                ++counts[block];
+                                   &block) == WORLDGEN_OK &&
+                 block < BLOCK_COUNT)
+                 ++counts[block];
         }
     }
     uint8_t best = BLOCK_AIR;
     uint8_t best_count = 0;
+    int best_prio = -1;
     for (int id = 1; id < BLOCK_COUNT; ++id) {
-        if (counts[id] > best_count) {
+        if (counts[id] > best_count ||
+            (counts[id] == best_count && counts[id] > 0 &&
+             lod_visible_priority((uint8_t)id) > best_prio)) {
             best_count = counts[id];
             best = (uint8_t)id;
+            best_prio = lod_visible_priority((uint8_t)id);
         }
     }
     return best;
@@ -96,13 +140,17 @@ static uint8_t derive_cell_from_heights(uint32_t seed, uint32_t version,
        the world. */
     if (block_y + LOD1_CELL - 1 < hmin) return BLOCK_STONE;
 
-    /* Entirely above the surface: air, or water up to the sea level. */
-    if (block_y > hmax)
-        return block_y + LOD1_CELL - 1 <= WORLD_SEA_LEVEL ? BLOCK_WATER
-                                                          : BLOCK_AIR;
+    /* Entirely above the surface: check for canopy or water.
+       Trees can reach up to hmax + 8. Above that, it is always air. */
+    if (block_y > hmax + 8) return BLOCK_AIR;
 
-    /* Straddles the surface: ask the real generator, so trees, structures,
-       beaches and biome surfaces all survive into the distant silhouette. */
+    /* Fully submerged water above the sea bed. */
+    if (block_y > hmax && block_y + LOD1_CELL - 1 <= WORLD_SEA_LEVEL)
+        return BLOCK_WATER;
+
+    /* Straddles the surface or falls within the tree canopy range: ask the
+       real generator, so trees, structures, beaches and biome surfaces all
+       survive into the distant silhouette. */
     const uint8_t upper =
         dominant_of_layer(seed, version, block_x, block_y + 1, block_z);
     if (upper != BLOCK_AIR) return upper;
@@ -403,7 +451,7 @@ const uint8_t *lod1_chunk_view(const Lod *lod, int chunk_x, int chunk_z,
    the two differ are below the surface and hidden behind it; the visible cells
    straddle the surface and take this same rule on both paths. */
 static uint8_t dominant_layer_from(Lod1BlockFn read, void *context, int bx,
-                                   int by, int bz) {
+                                    int by, int bz) {
     uint8_t counts[BLOCK_COUNT];
     memset(counts, 0, sizeof(counts));
     for (int dz = 0; dz < LOD1_CELL; ++dz) {
@@ -414,10 +462,14 @@ static uint8_t dominant_layer_from(Lod1BlockFn read, void *context, int bx,
     }
     uint8_t best = BLOCK_AIR;
     uint8_t best_count = 0;
+    int best_prio = -1;
     for (int id = 1; id < BLOCK_COUNT; ++id) {
-        if (counts[id] > best_count) {
+        if (counts[id] > best_count ||
+            (counts[id] == best_count && counts[id] > 0 &&
+             lod_visible_priority((uint8_t)id) > best_prio)) {
             best_count = counts[id];
             best = (uint8_t)id;
+            best_prio = lod_visible_priority((uint8_t)id);
         }
     }
     return best;

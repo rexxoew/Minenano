@@ -2,6 +2,7 @@
 #include "game.h"
 
 #include <string.h>
+#include <stdlib.h>
 
 /* =========================================================================
    TEMPORARY ORACLE COST PROBE — diagnostic only.
@@ -467,15 +468,32 @@ int worldgen_surface_height(uint32_t seed, uint32_t version, int global_x,
     const float detail = fbm2(fx * 0.031f, fz * 0.031f, seed ^ 0x51ed2701u);
     const float ridge = fbm2(fx * 0.0115f + 37.0f, fz * 0.0115f + 91.0f,
                              seed ^ 0x2545f491u);
-    /* One continuous ramp keeps shorelines walkable: the continental mask
-       maps straight onto the height axis around the named sea level. */
-    float height = (float)WORLD_SEA_LEVEL + (continent - SHORE_LEVEL) * SHORE_SLOPE;
-    if (continent >= SHORE_LEVEL) {
-        height += detail * 6.0f + ridge * ridge * 22.0f;
+    float height;
+    if (continent < SHORE_LEVEL) {
+        /* Ocean floor slopes down gently without abrupt ledges */
+        const float depth = (SHORE_LEVEL - continent) * 28.0f;
+        height = (float)WORLD_SEA_LEVEL - depth + detail * 2.0f;
     } else {
-        height += detail * 2.0f;
-        /* Ocean floors slope down but never to the void. */
-        height -= (SHORE_LEVEL - continent) * 26.0f;
+        /* Coast and inland (v5 smooth coast): Beta 1.7.3 beaches rise 1-3
+           blocks over a wide sand band, then grass takes over on gentle
+           hills. v4's 0.07 band + linear ridge blend cut the full hill
+           relief in over ~10 blocks, drawing the 5-block cliff at the sand
+           line. v5 doubles the band to 0.14 (~20 blocks), caps the sand
+           ramp at 2.0 with a gentler 16x slope, and delays the ridge with
+           a quadratic blend*blend so the first blocks past the waterline
+           stay almost flat. Detail breathes 2.0 -> 5.0 instead of 2.0 ->
+           6.0 to keep the dune line from bumping into a wall. */
+        const float dist = continent - SHORE_LEVEL;
+        float inland = dist / 0.14f;
+        if (inland > 1.0f) inland = 1.0f;
+        const float blend = inland * inland * (3.0f - 2.0f * inland); /* smoothstep */
+        const float ridge_gate = blend * blend; /* hills wait for dry sand */
+        float beach_ramp = dist * 16.0f;
+        if (beach_ramp > 2.0f) beach_ramp = 2.0f;
+
+        height = (float)WORLD_SEA_LEVEL + beach_ramp + detail * (2.0f + 3.0f * blend) +
+                 ridge_gate * (ridge * ridge * 18.0f) +
+                 blend * dist * (SHORE_SLOPE - 16.0f);
     }
     int result = (int)(height + 0.5f);
     if (result < HEIGHT_MIN) result = HEIGHT_MIN;
@@ -488,11 +506,17 @@ int worldgen_surface_height(uint32_t seed, uint32_t version, int global_x,
    not a warm beach. */
 static uint8_t biome_classify(float temperature, float moisture, int height) {
     if (height <= WORLD_SEA_LEVEL - 2) return (uint8_t)BIOME_OCEAN;
-    if (height <= WORLD_SEA_LEVEL + 1)
+    /* v5: beach band widened SEA+2 -> SEA+3 so the sand has room to feather
+       into grass instead of ending in a one-block stripe at a cliff foot.
+       Cold shores stay frozen taiga, as before. */
+    if (height <= WORLD_SEA_LEVEL + 3)
         return temperature < TAIGA_LEVEL ? (uint8_t)BIOME_TAIGA
                                          : (uint8_t)BIOME_BEACH;
     if (height >= MOUNTAIN_LEVEL) return (uint8_t)BIOME_MOUNTAINS;
-    if (temperature < TAIGA_LEVEL) return (uint8_t)BIOME_TAIGA;
+    if (temperature < TAIGA_LEVEL) {
+        /* Cold climates: snowy taiga with spruce forests vs vast frozen tundra */
+        return moisture > 0.45f ? (uint8_t)BIOME_TAIGA : (uint8_t)BIOME_TUNDRA;
+    }
     if (temperature > WARM_LEVEL) {
         if (moisture < DRY_LEVEL) return (uint8_t)BIOME_DESERT;
         if (moisture < SAVANNA_LEVEL) return (uint8_t)BIOME_SAVANNA;
@@ -528,6 +552,7 @@ const char *worldgen_biome_name(uint8_t biome) {
     case BIOME_FOREST: return "FOREST";
     case BIOME_DESERT: return "DESERT";
     case BIOME_TAIGA: return "TAIGA";
+    case BIOME_TUNDRA: return "TUNDRA";
     case BIOME_SWAMP: return "SWAMP";
     case BIOME_JUNGLE: return "JUNGLE";
     case BIOME_SAVANNA: return "SAVANNA";
@@ -552,6 +577,7 @@ uint32_t worldgen_grass_tint(uint8_t biome) {
     case BIOME_FOREST: return 0x79c05au;
     case BIOME_DESERT: return 0xbfb755u;
     case BIOME_TAIGA:  return 0x86b783u;
+    case BIOME_TUNDRA: return 0x80b497u;
     case BIOME_SWAMP:  return 0x6a7039u;
     case BIOME_JUNGLE: return 0x59c93cu;
     case BIOME_SAVANNA: return 0xbfb755u;
@@ -567,6 +593,7 @@ uint32_t worldgen_leaf_tint(uint8_t biome) {
     case BIOME_FOREST: return 0x59ae30u;
     case BIOME_DESERT: return 0xaea42au;
     case BIOME_TAIGA:  return 0x68a464u;
+    case BIOME_TUNDRA: return 0x609e70u;
     case BIOME_SWAMP:  return 0x6a7039u;
     case BIOME_JUNGLE: return 0x30bb0bu;
     case BIOME_SAVANNA: return 0xaea42au;
@@ -603,6 +630,11 @@ static uint8_t ore_at(int x, int y, int z, uint32_t salt) {
    so no blade of grass grows out of the snow. The mountain line is feathered
    (102-105 by hash) so the white cap dissolves into rock instead of drawing
    a contour. */
+/* Snow cover turns the surface block white across all cold biomes (taiga,
+   tundra) and above the snow line on mountains. Ground cover consults the same rule,
+   so no blade of grass grows out of the snow. The mountain line is feathered
+   (102-105 by hash) so the white cap dissolves into rock instead of drawing
+   a contour. */
 static int snow_covered(int gx, int gz, int height, uint8_t biome,
                         uint32_t seed) {
     if (biome == BIOME_MOUNTAINS) {
@@ -612,9 +644,8 @@ static int snow_covered(int gx, int gz, int height, uint8_t biome,
                    (height - (SNOW_LEVEL - 3)) * 25;
         return 0;
     }
-    if (biome == BIOME_TAIGA)
-        return height > WORLD_SEA_LEVEL + 1 &&
-               (hash3(gx, 0, gz, seed ^ 0x2d1f7a55u) % 100u) < 34u;
+    if (biome == BIOME_TAIGA || biome == BIOME_TUNDRA)
+        return height > WORLD_SEA_LEVEL;
     return 0;
 }
 
@@ -627,13 +658,22 @@ static int snow_covered(int gx, int gz, int height, uint8_t biome,
 static uint8_t column_surface_block(int gx, int gz, int height, uint8_t biome,
                                     uint32_t seed) {
     if (height <= WORLD_SEA_LEVEL)
-        return biome == BIOME_TAIGA ? BLOCK_GRAVEL : BLOCK_SAND;   /* sea floor */
+        return (biome == BIOME_TAIGA || biome == BIOME_TUNDRA) ? BLOCK_GRAVEL : BLOCK_SAND;   /* sea floor */
     if (biome == BIOME_DESERT) return BLOCK_SAND;
     if (biome == BIOME_BEACH) {
-        /* Patchy upper beach: the waterline holds sand, higher cells feather
-           into the inland surface instead of drawing a hard stripe. */
+        /* Patchy upper beach (v5): the waterline holds sand, +2 is mostly
+           sand with grass bleeding in, +3 is mostly grass with sand
+           lingering — a Beta-style feather, never a painted stripe. */
         if (height == WORLD_SEA_LEVEL + 1)
-            return (hash3(gx, 0, gz, seed ^ 0xbeac4u) % 100u) < 78u
+            return (hash3(gx, 0, gz, seed ^ 0xbeac4u) % 100u) < 82u
+                       ? BLOCK_SAND
+                       : BLOCK_GRASS;
+        if (height == WORLD_SEA_LEVEL + 2)
+            return (hash3(gx, 0, gz, seed ^ 0xbeac4u) % 100u) < 55u
+                       ? BLOCK_SAND
+                       : BLOCK_GRASS;
+        if (height == WORLD_SEA_LEVEL + 3)
+            return (hash3(gx, 0, gz, seed ^ 0xbeac4u) % 100u) < 25u
                        ? BLOCK_SAND
                        : BLOCK_GRASS;
         return BLOCK_SAND;
@@ -651,7 +691,7 @@ static uint8_t column_surface_block(int gx, int gz, int height, uint8_t biome,
 /* Frozen shallows: a cold column whose floor is under water grows an ice
    sheet on the sea-level cell. */
 static int column_frozen(int height, uint8_t biome) {
-    return biome == BIOME_TAIGA && height < WORLD_SEA_LEVEL;
+    return (biome == BIOME_TAIGA || biome == BIOME_TUNDRA) && height <= WORLD_SEA_LEVEL;
 }
 
 /* Terrain-only classification for one cell. Trees, ground cover and
@@ -956,11 +996,25 @@ static int tree_leaf_cell(const TreeAnchor *tree, int gx, int gy, int gz) {
         if (gy < top - 2 || gy > top + 1) return 0;
         return dx >= -1 && dx <= 1 && dz >= -1 && dz <= 1;
     case TREE_SPRUCE: {
-        /* Conical silhouette: one block of trunk between tiers. */
-        if (gy < top - 4 || gy > top + 1) return 0;
-        const int layer = top + 1 - gy;
-        radius = layer <= 1 ? 0 : (layer <= 2 ? 1 : 2);
-        break;
+        /* Authentic Beta 1.7.3 spruce silhouette (SwedenMC WorldGenTaiga1/Taiga2):
+           Conical tiered profile with alternating radius and needle-pointed top */
+        if (gy < top - 6 || gy > top + 1) return 0;
+        if (gy == top + 1) {
+            /* Single leaf block cap above the trunk */
+            return dx == 0 && dz == 0;
+        }
+        const int layer = top - gy; /* 0..6 */
+        if (layer == 0) {
+            /* Cross 3x3 at top of trunk */
+            return abs(dx) + abs(dz) <= 1;
+        }
+        if (layer == 1 || layer == 3 || layer == 5) {
+            /* Narrow tier (radius 1) */
+            return abs(dx) <= 1 && abs(dz) <= 1 && (abs(dx) != 1 || abs(dz) != 1 || ((dx + dz) & 1) == 0);
+        }
+        /* Wide tier (radius 2 with corners trimmed) */
+        if (abs(dx) > 2 || abs(dz) > 2) return 0;
+        return !(abs(dx) == 2 && abs(dz) == 2);
     }
     case TREE_JUNGLE: {
         if (gy < top - 3 || gy > top + 1) return 0;
@@ -1114,70 +1168,96 @@ static int feature_for_cell_ctx(uint32_t seed, uint32_t version, int ax,
 }
 
 
-static int tree_for_chunk(uint32_t seed, uint32_t version, int cx, int cz,
-                          TreeAnchor *out, WgFeatureCtx *ctx) {
-    const uint32_t h = hash4(cx, 0, cz, version, seed ^ 0x7f4a7c15u);
-    const int gx = cx * 16 + (int)((h >> 8) % 16u);
-    const int gz = cz * 16 + (int)((h >> 16) % 16u);
-    const uint8_t biome = worldgen_biome_at(seed, version, gx, gz);
-    unsigned presence;
-    switch (biome) {
-    case BIOME_JUNGLE: presence = 66; break;
-    case BIOME_FOREST: presence = 58; break;
-    case BIOME_TAIGA:  presence = 46; break;
-    case BIOME_SWAMP:  presence = 30; break;
-    case BIOME_SAVANNA: presence = 16; break;
-    case BIOME_PLAINS: presence = 12; break;
-    case BIOME_MOUNTAINS: presence = 10; break;
-    default: return 0;   /* desert, beach and ocean stay bare */
+static int trees_for_chunk(uint32_t seed, uint32_t version, int cx, int cz,
+                           TreeAnchor *out, int max_out, WgFeatureCtx *ctx) {
+    if (!out || max_out <= 0) return 0;
+    int produced = 0;
+    for (int s_idx = 0; s_idx < 4 && produced < max_out; ++s_idx) {
+        const int qx = s_idx & 1;
+        const int qz = (s_idx >> 1) & 1;
+        const uint32_t h = hash4(cx * 4 + s_idx, 0, cz * 4 + s_idx, version, seed ^ 0x7f4a7c15u);
+        const int gx = cx * 16 + qx * 8 + 2 + (int)((h >> 8) % 5u);
+        const int gz = cz * 16 + qz * 8 + 2 + (int)((h >> 16) % 5u);
+        if (gx < 0 || gx >= WORLD_WIDTH || gz < 0 || gz >= WORLD_DEPTH) continue;
+        const uint8_t biome = worldgen_biome_at(seed, version, gx, gz);
+        unsigned presence = 0;
+        switch (biome) {
+        /* v5 Beta 1.7.3 tuning: forests read as forest (oak + birch mix),
+           taiga as unbroken spruce, plains as open meadow with a lone oak
+           here and there, tundra as white expanse with an occasional pine
+           for scale. Desert/beach/ocean stay bare. */
+        case BIOME_FOREST: presence = 88; break;
+        case BIOME_TAIGA:  presence = 78; break;
+        case BIOME_JUNGLE: presence = 70; break;
+        case BIOME_SWAMP:  presence = 35; break;
+        case BIOME_SAVANNA: presence = s_idx == 0 ? 32 : 12; break;
+        case BIOME_PLAINS: presence = s_idx == 0 ? 10 : 0; break;
+        case BIOME_TUNDRA: presence = s_idx == 0 ? 3 : 0; break;
+        case BIOME_MOUNTAINS: presence = s_idx == 0 ? 20 : 0; break;
+        default: presence = 0; break;
+        }
+        if ((h % 100u) >= presence) continue;
+        const int ground = worldgen_surface_height(seed, version, gx, gz);
+        if (ground <= WORLD_SEA_LEVEL + 1 || ground > TREE_LINE) continue;
+        int wg_blk_;
+        WG_BEGIN(WG_TREE_BLOCKED);
+        wg_blk_ = tree_blocked_by_feature(seed, version, gx, gz, ctx);
+        WG_END(WG_TREE_BLOCKED);
+        if (wg_blk_) { WG_EARLY(WG_TREE_BLOCKED); continue; }
+
+        const uint32_t s = hash4(cx * 4 + s_idx, 7, cz * 4 + s_idx, version, seed ^ 0x2c9277b5u);
+        const unsigned pick = s % 100u;
+        uint8_t kind;
+        switch (biome) {
+        case BIOME_FOREST:
+            kind = pick < 60 ? TREE_OAK : (pick < 90 ? TREE_BIRCH : TREE_BUSH);
+            break;
+        case BIOME_TAIGA:
+        case BIOME_TUNDRA:
+            kind = TREE_SPRUCE; /* Authentic 100% spruce in cold biomes */
+            break;
+        case BIOME_JUNGLE:
+            kind = pick < 62 ? TREE_JUNGLE : (pick < 88 ? TREE_OAK : TREE_BUSH);
+            break;
+        case BIOME_SWAMP:
+            kind = pick < 65 ? TREE_BUSH : TREE_OAK;
+            break;
+        case BIOME_SAVANNA:
+            kind = pick < 72 ? TREE_ACACIA : TREE_BUSH;
+            break;
+        case BIOME_MOUNTAINS:
+            kind = pick < 80 ? TREE_SPRUCE : TREE_OAK;
+            break;
+        default:
+            kind = pick < 76 ? TREE_OAK : TREE_BIRCH;
+            break;
+        }
+
+        int trunk;
+        switch (kind) {
+        case TREE_BIRCH:  trunk = 5 + (int)((s >> 8) % 3u); break;    /* 5..7 */
+        case TREE_SPRUCE: trunk = 7 + (int)((s >> 10) % 4u); break;   /* 7..10 */
+        case TREE_JUNGLE: trunk = 7 + (int)((s >> 12) % 5u); break;   /* 7..11 */
+        case TREE_ACACIA: trunk = 4 + (int)((s >> 14) % 3u); break;   /* 4..6 */
+        case TREE_BUSH:   trunk = 1; break;
+        default:          trunk = TREE_TRUNK_MIN + (int)((s >> 16) % (uint32_t)TREE_TRUNK_SPAN); break;
+        }
+        if (ground + trunk + 3 >= WORLD_HEIGHT) continue;
+
+        TreeAnchor *t = &out[produced++];
+        t->x = gx;
+        t->z = gz;
+        t->ground = ground;
+        t->trunk = trunk;
+        t->kind = kind;
+        t->lean_x = 0;
+        t->lean_z = 0;
+        if (kind == TREE_ACACIA) {
+            t->lean_x = (int8_t)(((s >> 20) & 1u) ? 1 : -1);
+            t->lean_z = (int8_t)(((s >> 21) & 1u) ? 1 : -1);
+        }
     }
-    if ((h % 100u) >= presence) return 0;
-    const int ground = worldgen_surface_height(seed, version, gx, gz);
-    if (ground <= WORLD_SEA_LEVEL + 1) return 0;   /* no trees on water/beach */
-    if (ground > TREE_LINE) return 0;
-    int wg_blk_;
-    WG_BEGIN(WG_TREE_BLOCKED);
-    wg_blk_ = tree_blocked_by_feature(seed, version, gx, gz, ctx);
-    WG_END(WG_TREE_BLOCKED);
-    if (wg_blk_) { WG_EARLY(WG_TREE_BLOCKED); return 0; }
-    const uint32_t s = hash4(cx, 7, cz, version, seed ^ 0x2c9277b5u);
-    const unsigned pick = s % 100u;
-    uint8_t kind;
-    switch (biome) {
-    case BIOME_FOREST: kind = pick < 55 ? TREE_OAK : (pick < 82 ? TREE_BIRCH
-                                                               : TREE_BUSH); break;
-    case BIOME_TAIGA:  kind = pick < 80 ? TREE_SPRUCE : TREE_BIRCH; break;
-    case BIOME_JUNGLE: kind = pick < 62 ? TREE_JUNGLE
-                                        : (pick < 88 ? TREE_OAK : TREE_BUSH); break;
-    case BIOME_SWAMP:  kind = pick < 62 ? TREE_BUSH : TREE_OAK; break;
-    case BIOME_SAVANNA: kind = pick < 72 ? TREE_ACACIA : TREE_BUSH; break;
-    case BIOME_MOUNTAINS: kind = pick < 74 ? TREE_SPRUCE : TREE_OAK; break;
-    default: kind = pick < 76 ? TREE_OAK : TREE_BIRCH; break;   /* plains */
-    }
-    int trunk;
-    switch (kind) {
-    case TREE_BIRCH:  trunk = 5 + (int)((s >> 8) % 3u); break;    /* 5..7  */
-    case TREE_SPRUCE: trunk = 6 + (int)((s >> 10) % 4u); break;   /* 6..9  */
-    case TREE_JUNGLE: trunk = 7 + (int)((s >> 12) % 5u); break;   /* 7..11 */
-    case TREE_ACACIA: trunk = 4 + (int)((s >> 14) % 3u); break;   /* 4..6  */
-    case TREE_BUSH:   trunk = 1; break;
-    default:          trunk = TREE_TRUNK_MIN +
-                              (int)((s >> 16) % (uint32_t)TREE_TRUNK_SPAN);
-                      break;
-    }
-    if (ground + trunk + 3 >= WORLD_HEIGHT) return 0;
-    out->x = gx;
-    out->z = gz;
-    out->ground = ground;
-    out->trunk = trunk;
-    out->kind = kind;
-    out->lean_x = 0;
-    out->lean_z = 0;
-    if (kind == TREE_ACACIA) {
-        out->lean_x = (int8_t)(((s >> 20) & 1u) ? 1 : -1);
-        out->lean_z = (int8_t)(((s >> 21) & 1u) ? 1 : -1);
-    }
-    return 1;
+    return produced;
 }
 
 /* Full oracle for one cell, including trees. Anchors are collected once in
@@ -1186,7 +1266,7 @@ static int tree_for_chunk(uint32_t seed, uint32_t version, int cx, int cz,
 static int tree_cell(uint32_t seed, uint32_t version, int gx, int gy, int gz,
                      uint8_t *out, WgFeatureCtx *ctx) {
     const int cx = gx >> 4, cz = gz >> 4;
-    TreeAnchor trees[9];
+    TreeAnchor trees[36];
     int count = 0;
     for (int dz = -1; dz <= 1; ++dz) {
         for (int dx = -1; dx <= 1; ++dx) {
@@ -1196,10 +1276,10 @@ static int tree_cell(uint32_t seed, uint32_t version, int gx, int gy, int gz,
                 continue;
             int wg_tok_;
             WG_BEGIN(WG_TREE_FOR_CHUNK);
-            wg_tok_ = tree_for_chunk(seed, version, ncx, ncz, &trees[count], ctx);
+            wg_tok_ = trees_for_chunk(seed, version, ncx, ncz, &trees[count],
+                                      36 - count, ctx);
             WG_END(WG_TREE_FOR_CHUNK);
-            if (wg_tok_) ++count;
-            else WG_EARLY(WG_TREE_FOR_CHUNK);
+            count += wg_tok_;
         }
     }
     for (int i = 0; i < count; ++i) {
@@ -1257,7 +1337,7 @@ static int plant_weights(uint8_t biome, unsigned *grass, unsigned *dandelion,
         *grass = 240; *dandelion = 22; *rose = 14; *brown = 14; *red = 10;
         *dead = 0; return 1;
     case BIOME_PLAINS:
-        *grass = 260; *dandelion = 26; *rose = 16; *brown = 2; *red = 2;
+        *grass = 280; *dandelion = 48; *rose = 36; *brown = 2; *red = 2;
         *dead = 0; return 1;
     case BIOME_SAVANNA:
         *grass = 300; *dandelion = 10; *rose = 6; *brown = 0; *red = 0;
@@ -1268,6 +1348,9 @@ static int plant_weights(uint8_t biome, unsigned *grass, unsigned *dandelion,
     case BIOME_TAIGA:
         *grass = 130; *dandelion = 4; *rose = 2; *brown = 8; *red = 4;
         *dead = 0; return 1;
+    case BIOME_TUNDRA:
+        *grass = 0; *dandelion = 0; *rose = 0; *brown = 0; *red = 0;
+        *dead = 0; return 0;   /* pure snow cover */
     case BIOME_MOUNTAINS:
         *grass = 90; *dandelion = 6; *rose = 4; *brown = 2; *red = 2;
         *dead = 0; return 1;
@@ -1454,6 +1537,9 @@ static const FeaturePick FEATURES_FOREST[] = {
 static const FeaturePick FEATURES_TAIGA[] = {
     {FEATURE_CABIN, 18}, {FEATURE_TOWER, 7}, {FEATURE_CAMP, 5},
     {FEATURE_CAIRN, 8}};
+static const FeaturePick FEATURES_TUNDRA[] = {
+    {FEATURE_CABIN, 16}, {FEATURE_CAIRN, 14}, {FEATURE_CAMP, 10},
+    {FEATURE_TOWER, 6}};
 static const FeaturePick FEATURES_MOUNTAINS[] = {
     {FEATURE_CABIN, 12}, {FEATURE_TOWER, 8}, {FEATURE_CAIRN, 12},
     {FEATURE_ARCH, 4}};
@@ -1481,6 +1567,9 @@ static const FeaturePick *feature_table(uint8_t biome, int *count) {
     case BIOME_TAIGA:
         *count = (int)(sizeof FEATURES_TAIGA / sizeof FEATURES_TAIGA[0]);
         return FEATURES_TAIGA;
+    case BIOME_TUNDRA:
+        *count = (int)(sizeof FEATURES_TUNDRA / sizeof FEATURES_TUNDRA[0]);
+        return FEATURES_TUNDRA;
     case BIOME_MOUNTAINS:
         *count = (int)(sizeof FEATURES_MOUNTAINS / sizeof FEATURES_MOUNTAINS[0]);
         return FEATURES_MOUNTAINS;
@@ -2612,7 +2701,7 @@ int worldgen_generate_section(uint32_t seed, uint32_t version, int chunk_x,
     }
     /* Stamp trees from the 3x3 chunk neighbourhood: canopies first, then
        trunks, so overlapping crowns agree with the single-cell oracle. */
-    TreeAnchor trees[9];
+    TreeAnchor trees[36];
     int tree_count = 0;
     for (int dz = -1; dz <= 1; ++dz) {
         for (int dx = -1; dx <= 1; ++dx) {
@@ -2620,9 +2709,9 @@ int worldgen_generate_section(uint32_t seed, uint32_t version, int chunk_x,
             if (ncx < 0 || ncx >= WORLD_CHUNKS_X || ncz < 0 ||
                 ncz >= WORLD_CHUNKS_Z)
                 continue;
-            if (tree_for_chunk(seed, version, ncx, ncz, &trees[tree_count],
-                               NULL))
-                ++tree_count;
+            tree_count += trees_for_chunk(seed, version, ncx, ncz,
+                                          &trees[tree_count],
+                                          36 - tree_count, NULL);
         }
     }
     for (int pass = 0; pass < 2; ++pass)

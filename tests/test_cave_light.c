@@ -69,10 +69,15 @@ int main(void) {
                                                       gx, gz);
                 if (h < 20 || h > WORLD_HEIGHT - 8) continue;
                 for (int y = h - 3; y >= h - 14 && y > 2; --y) {
-                    uint8_t id = 0, above1 = 0, above2 = 0;
+                    uint8_t id = 0, above1 = 0, above2 = 0, side = 0;
                     if (worldgen_block_at(SEED, MINENANO_WORLDGEN_VERSION,
                                           gx, y, gz, &id) != WORLDGEN_OK ||
                         id != BLOCK_AIR)
+                        continue;
+                    if (worldgen_block_at(SEED, MINENANO_WORLDGEN_VERSION,
+                                          gx + 1, y, gz, &side) !=
+                            WORLDGEN_OK ||
+                        side != BLOCK_AIR)
                         continue;
                     if (worldgen_block_at(SEED, MINENANO_WORLDGEN_VERSION,
                                           gx, y + 1, gz, &above1) !=

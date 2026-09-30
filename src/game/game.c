@@ -1138,10 +1138,20 @@ WorldAccess game_set_meta(Game *game, int x, int y, int z, uint8_t value) {
 
 /* Advances the distant LOD queue by one bounded unit. Deliberately separate
    from the world result: a slow horizon fill must never gate gameplay, it just
-   fills in over the following frames. */
+   fills in over the following frames.
+   FAR perf fix: one chunk per call, not three. game_load_progress runs once
+   per simulation substep (up to 5x per frame), so 3x per call was up to 15
+   LOD1 chunks per frame — each 38 ms host worst 133 ms, 4-13x worse on the
+   Nano's Cortex-A7. That is the periodic ~130 ms+ freeze felt when walking.
+   One chunk per call still fills the 49-chunk window in ~49 frames (~0.8 s at
+   60 FPS) but spreads the cost instead of bursting it. */
 static void game_step_lod(Game *game) {
-    if (game && game->lod) (void)lod_stream_step(game->lod);
-    if (game && game->lod2) (void)lod2_stream_step(game->lod2);
+    if (game && game->lod) {
+        (void)lod_stream_step(game->lod);
+    }
+    if (game && game->lod2) {
+        (void)lod2_stream_step(game->lod2);
+    }
 }
 
 /* Resident set size in KiB, or 0 where the platform cannot say. On Linux the
