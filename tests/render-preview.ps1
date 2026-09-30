@@ -3,7 +3,7 @@ param(
     [double]$Pitch = -0.18,
     [double]$DayPhase = 0.35,
     [string]$OutputName = 'renderer-preview',
-    [ValidateSet('none', 'mining', 'crafting', 'furnace', 'inventory', 'worldgen', 'seam', 'region', 'flat', 'low', 'high', 'far', 'sky', 'climbing', 'descending', 'water', 'border', 'grass', 'beach', 'overlook', 'forest', 'mainmenu', 'settings', 'status', 'modifier', 'perf', 'health', 'health-hurt', 'health-low', 'furnace-refused', 'inventory-refused', 'craft-refused', 'pause', 'furnace-sand')]
+    [ValidateSet('none', 'mining', 'crafting', 'furnace', 'inventory', 'worldgen', 'seam', 'region', 'flat', 'low', 'high', 'far', 'sky', 'climbing', 'descending', 'water', 'border', 'grass', 'beach', 'overlook', 'forest', 'cave', 'cave-torch', 'village', 'mainmenu', 'settings', 'status', 'modifier', 'perf', 'health', 'health-hurt', 'health-low', 'furnace-refused', 'inventory-refused', 'craft-refused', 'pause', 'furnace-sand')]
     [string]$Overlay = 'none',
     [ValidateRange(0, 2)]
     [int]$RenderDist = 0,
@@ -45,7 +45,12 @@ param(
     # material capture is world pixels only. The staged `grass` scene asks for
     # 0: the hotbar sits exactly where its near ground is.
     [ValidateRange(-1, 1)]
-    [int]$Hud = -1
+    [int]$Hud = -1,
+    # Per-orientation lighting factors (BETA173 lighting pass 1): -1 leaves the
+    # shipping set, 0 forces the pre-pass set so a BETA173 A/B capture pair
+    # comes from this one binary with only this flag differing.
+    [ValidateRange(-1, 1)]
+    [int]$FaceShade = -1
 )
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
@@ -108,6 +113,16 @@ if ($Hud -ge 0) {
     if ($WaterResume -lt 0) { $exeArgs += '1' }
     $exeArgs += '1'
     $exeArgs += $Hud.ToString()
+}
+if ($FaceShade -ge 0) {
+    # face_shade is argv[20]: every optional slot ahead of it must be filled so
+    # the flag lands in its own position.
+    if ($PostFogCap -lt 0) { $exeArgs += '1' }
+    if ($FrameCache -lt 0) { $exeArgs += '1' }
+    if ($WaterResume -lt 0) { $exeArgs += '1' }
+    $exeArgs += '1'
+    if ($Hud -ge 0) { $exeArgs += $Hud.ToString() } else { $exeArgs += '1' }
+    $exeArgs += $FaceShade.ToString()
 }
 & $exe @exeArgs
 if ($LASTEXITCODE -ne 0) { throw 'Renderer preview failed.' }

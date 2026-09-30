@@ -431,6 +431,59 @@ $shadeGateExe = Join-Path $testDir 'shade_gate.exe'
 if ($LASTEXITCODE -ne 0) { throw 'Shade-gate build failed.' }
 & $shadeGateExe (Join-Path $root 'assets\minenano-atlas.ppm')
 if ($LASTEXITCODE -ne 0) { throw 'Shade-gate checks failed.' }
+# BETA173 lighting report: the mean luminance received per face orientation,
+# with the fog pinned off so the blend cannot mask the shading being measured.
+# `diff` mode draws each pose twice in one process, once with each factor set,
+# and requires the top-face pixels to be byte-identical (the top factor is 1.00
+# in both sets) and the sky/haze pixels to be untouched. Report-generating, so
+# it lives behind -Deep like the other audit instruments.
+if ($Deep) {
+    $lightingExe = Join-Path $testDir 'lighting_report.exe'
+    & $zig.Source cc -target x86_64-windows-gnu -O2 -Wall -Wextra `
+        -DMINENANO_TESTING `
+        -I (Join-Path $root 'include') -I (Join-Path $root 'src\game') `
+        -I (Join-Path $root 'src\renderer') -I (Join-Path $root 'tests') `
+        (Join-Path $root 'tests\lighting_report.c') `
+        (Join-Path $root 'tests\preview_scenes.c') `
+        -L $testDir -lminenano_testing -lm -o $lightingExe
+    if ($LASTEXITCODE -ne 0) { throw 'Lighting-report build failed.' }
+    & $lightingExe (Join-Path $root 'assets\minenano-atlas.ppm') 240 1 diff
+    if ($LASTEXITCODE -ne 0) { throw 'Lighting-report checks failed.' }
+    # BETA173 fog report: how much of each scene the haze actually claims, in
+    # colour distance from the horizon colour rather than in fog-law units, so
+    # the same instrument reports both sides of a law change. Run for the
+    # shipping law and for the pre-pass one.
+    $fogExe = Join-Path $testDir 'fog_report.exe'
+    & $zig.Source cc -target x86_64-windows-gnu -O2 -Wall -Wextra `
+        -DMINENANO_TESTING `
+        -I (Join-Path $root 'include') -I (Join-Path $root 'src\game') `
+        -I (Join-Path $root 'src\renderer') -I (Join-Path $root 'tests') `
+        (Join-Path $root 'tests\fog_report.c') `
+        (Join-Path $root 'tests\preview_scenes.c') `
+        -L $testDir -lminenano_testing -lm -o $fogExe
+    if ($LASTEXITCODE -ne 0) { throw 'Fog-report build failed.' }
+    & $fogExe (Join-Path $root 'assets\minenano-atlas.ppm') 240 1
+    if ($LASTEXITCODE -ne 0) { throw 'Fog-report (pre-pass law) checks failed.' }
+    & $fogExe (Join-Path $root 'assets\minenano-atlas.ppm') 240 0
+    if ($LASTEXITCODE -ne 0) { throw 'Fog-report (shipping law) checks failed.' }
+    # BETA173 fog-distance cost instrument: the interleaved A/B that decided the
+    # NORMAL fog end, plus the frame-identity checks that say what each ray
+    # budget buys. One binary, arms alternated block by block; the headline is
+    # the median of the per-repetition differences. Report-generating, so it
+    # lives behind -Deep like the other audit instruments. Small repetitions on
+    # purpose: the full run (7 x 6) is what the report quotes.
+    $fogDistExe = Join-Path $testDir 'fog_distance_ab.exe'
+    & $zig.Source cc -target x86_64-windows-gnu -O2 -Wall -Wextra `
+        -DMINENANO_TESTING `
+        -I (Join-Path $root 'include') -I (Join-Path $root 'src\game') `
+        -I (Join-Path $root 'src\renderer') -I (Join-Path $root 'tests') `
+        (Join-Path $root 'tests\fog_distance_ab.c') `
+        (Join-Path $root 'tests\preview_scenes.c') `
+        -L $testDir -lminenano_testing -lm -o $fogDistExe
+    if ($LASTEXITCODE -ne 0) { throw 'Fog-distance A/B build failed.' }
+    & $fogDistExe (Join-Path $root 'assets\minenano-atlas.ppm') 240 3 5
+    if ($LASTEXITCODE -ne 0) { throw 'Fog-distance A/B checks failed.' }
+}
 $postFogCapExe = Join-Path $testDir 'test_lod_post_fog_cap.exe'
 & $zig.Source cc -target x86_64-windows-gnu -O2 -Wall -Wextra `
     -DMINENANO_TESTING `

@@ -40,10 +40,21 @@ int main(int argc, char **argv) {
              leaves it on, as the device shows it; 0 takes it off so a
              material capture is only the world, which is what the staged
              scenes (grass) measure.
+       face_shade 0/1 (argv[20]): the per-orientation lighting factors
+             (BETA173 lighting pass 1). Absent or 1 is the shipping set; 0 is
+             the pre-pass set. Both captures of a BETA173 A/B come from THIS
+             binary with only this flag differing, so no scene can drift
+             between the two builds and be mistaken for a lighting change.
+             Test build only.
+       fog_legacy 0/1 (argv[21]): the fog curve (BETA173 fog pass). Absent or 0
+             is the shipping smoothstep-from-a-start-offset law; 1 is the
+             pre-pass linear law. Both captures of a fog A/B come from THIS
+             binary with only this flag differing. Test build only.
        Camera scenes (overlay slot): seam, region, worldgen, flat, low, high,
-            far, sky, climbing, descending, water, border, grass - see
-            tests/preview_scenes.c. UI overlays stay in this file. */
-    if (argc < 3 || argc > 20) return 2;
+            far, sky, climbing, descending, water, border, grass, beach,
+            overlook, forest, cave, village - see tests/preview_scenes.c.
+            UI overlays stay in this file. */
+    if (argc < 3 || argc > 22) return 2;
     if (!voxel_renderer_load_atlas(argv[2])) return 3;
     if (argc > 13) {
         const int pixels = atoi(argv[13]);
@@ -64,6 +75,8 @@ int main(int argc, char **argv) {
        FAR pin below (steps/fog) both captures run the same budget. */
     if (argc > 18) voxel_renderer_set_section_entry_vertical(atoi(argv[18]) != 0);
     if (argc > 19) voxel_renderer_set_hud_enabled(atoi(argv[19]) != 0);
+    if (argc > 20) voxel_renderer_set_face_shade_pass1(atoi(argv[20]) != 0);
+    if (argc > 21) voxel_renderer_set_fog_legacy(atoi(argv[21]) != 0);
     Fbdev fb = {0};
     fb.width = 240;
     fb.height = 240;
@@ -73,6 +86,21 @@ int main(int argc, char **argv) {
     Game game;
     memset(&game, 0, sizeof(game));
     if (!game_init(&game, 0x51ed2701u)) { free(fb.pixels); return 7; }
+    /* The device path is `game_load_settings`, and it ships functional lighting
+       ON. A harness that only calls `game_init` gets `settings.lighting = 0`
+       from the struct zeroing, i.e. flat ambient shading with sky occlusion and
+       torch light switched off — which is how every gate capture before this
+       line was taken, and why a cave photographed as a lit corridor. The
+       shipping defaults are set explicitly here rather than by reading a config
+       file, so a capture cannot depend on whatever `minenano.cfg` happens to be
+       lying around. */
+    game.settings.lighting = 1;
+    game.settings.render_dist = RENDER_DIST_NORMAL;
+    /* Diagnostic: force the setting off, so a capture pair that differs only in
+       this can show whether the functional-lighting path reaches the frame at
+       all. Absent in normal use. */
+    if (getenv("MINENANO_NO_LIGHTING")) game.settings.lighting = 0;
+    game_apply_lighting(&game);
     for (int i = 0; i < 300000; ++i) {
         const WorldStepResult r = game_load_progress(&game);
         if (r == WORLD_STEP_READY || r == WORLD_STEP_ERROR) break;
@@ -332,6 +360,23 @@ int main(int argc, char **argv) {
     }
     if (argc > 12 && strtof(argv[12], NULL) > 0.0f)
         game.y = strtof(argv[12], NULL) + PLAYER_EYE_HEIGHT;
+    /* Diagnostic: with MINENANO_PROBE set, say where the camera ended up and
+       what the light volume holds there. This is what turned "the torch is in
+       the scene but nothing changed" into a number. Off by default so a normal
+       capture writes nothing to stderr. */
+    if (getenv("MINENANO_PROBE")) {
+        uint8_t lv = 0;
+        const int ok = game.world &&
+                       world_get_light(game.world, (int)game.x, (int)game.y,
+                                       (int)game.z, &lv) == WORLD_ACCESS_OK;
+        (void)fprintf(stderr,
+                      "probe: lighting=%d world=%d eye=(%.1f,%.1f,%.1f) "
+                      "light=%s sky=%d block=%d\n",
+                      (int)game.settings.lighting, game.world != NULL,
+                      (double)game.x, (double)game.y, (double)game.z,
+                      ok ? "ok" : "n/a", ok ? (lv >> 4) & 0x0f : -1,
+                      ok ? lv & 0x0f : -1);
+    }
     voxel_renderer_draw(&fb, &game);
     FILE *output = fopen(argv[1], "wb");
     if (!output) { free(fb.pixels); return 5; }

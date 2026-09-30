@@ -46,8 +46,8 @@ in the hand all get the same fringe and the same untouched soil under it. */
    detail is itself a straight horizontal line on level ground. Both were
    measured, see PERFORMANCE.md "Iteration 18". */
 static int ray_max_steps = 30;
-static float ray_fog_distance = 15.0f;
-static float ray_lod_distance = 15.0f;
+static float ray_fog_distance = 24.0f;
+static float ray_lod_distance = 24.0f;
 /* The fog law's own reciprocal, kept beside the distance it belongs to. Both
    consumers are per pixel or per cell (shade_hit's two expressions and the
    distant walk's cap), so `1.0f / ray_fog_distance` written at the use site is
@@ -56,11 +56,77 @@ static float ray_lod_distance = 15.0f;
    value is the same division, taken when the distance is set, so every
    expression that reads it is bit-identical to the one it replaces. Two
    writers only - keep them together, or the two can disagree. */
-static float ray_inv_fog = 1.0f / 15.0f;
+static float ray_inv_fog = 1.0f / 24.0f;
+
+/* BETA173 fog pass: where the haze begins, as a fraction of where it ends.
+   The law used to be `fog = distance / ray_fog_distance`, which is 0 at the
+   camera: a surface three blocks away was already 20% horizon colour and one
+   nine blocks away 60%. Measured on the gate at NORMAL, that left 96% of the
+   terrain pixels more than half fogged, and the far field (mean luminance 149)
+   brighter than the near field (60) — the "washed out" reading, as a number.
+
+   The end is deliberately NOT moved. `MAX_FOG` saturating at exactly
+   `ray_fog_distance` is what makes the cache edge invisible by construction:
+   the walk-stop tests (`d_blocks * inv_fog >= MAX_FOG`), the LOD1 post-fog
+   cap, the texture cutoff and the haze path all classify against that one
+   distance, so moving it would be a change to reach, not to appearance. Only
+   the shape of the approach changes here: nothing before `FOG_START_FRACTION`
+   of the way out, then a smoothstep to full at the same distance as before.
+   Every one of those other sites keeps working untouched. */
+#define FOG_START_FRACTION 0.35f
+static float ray_fog_start = 0.35f * 24.0f;
+/* Reciprocal of the span the ramp actually covers, so the per-pixel work stays
+   one multiply and a smoothstep. Kept beside `ray_inv_fog` and written by the
+   same two setters: they must not be able to disagree. */
+static float ray_inv_fog_span = 1.0f / (24.0f - 0.35f * 24.0f);
+
+#ifdef MINENANO_TESTING
+/* BETA173 fog pass A/B: on is the pre-pass linear law. Test-only, so shipping
+   has no variable and no branch here. */
+static int fog_legacy_enabled = 0;
+void voxel_renderer_set_fog_legacy(int enabled) {
+    fog_legacy_enabled = enabled != 0;
+}
+#endif
+
 /* Fully fogged at the far limit. Anything less leaves the last band of terrain
    as one flat colour, which on level ground reads as a wall rather than as
    distance. */
 #define MAX_FOG 1.00f
+
+/* How much of the horizon colour a surface at `distance` wears.
+   A quadratic rather than a straight line, and deliberately *below* the line
+   everywhere it is not 0 or 1. Two candidate curves were measured with
+   `tests/fog_report.c` before this one was kept:
+     - a straight ramp from the start offset has a harder knee than the law it
+       replaces (the slope is 1/(1-start) instead of 1), so it clears the
+       foreground and then snaps;
+     - a smoothstep is flat at both ends, which sounds ideal, but a symmetric
+       S-curve sits *above* the line for the upper half, so it fogged the far
+       field harder than before: at FAR the distance at which a mountain is
+       still distinguishable from the horizon fell from 92 blocks to 42, which
+       is exactly the "mountain silhouette is lost" the pass is supposed to
+       avoid.
+   `t*t` is flat at the start (no knee, and the near field is untouched) and
+   stays below the line all the way, so terrain at 90% of the fog distance is
+   ~69% fogged instead of 90% — it keeps its own colour further out. It does
+   reach MAX_FOG exactly at `ray_fog_distance`, which is what keeps the cache
+   edge invisible; the last stretch is steeper than the old line, and that is
+   the trade this curve makes. One multiply more than the old law cost. */
+static inline float fog_amount(float distance) {
+#ifdef MINENANO_TESTING
+    /* The pre-pass law, so the fog report and the A/B captures can put both
+       laws in one process. Test builds only; shipping compiles this out. */
+    if (fog_legacy_enabled) {
+        const float f = distance * ray_inv_fog;
+        return f > MAX_FOG ? MAX_FOG : f;
+    }
+#endif
+    if (distance <= ray_fog_start) return 0.0f;
+    const float t = (distance - ray_fog_start) * ray_inv_fog_span;
+    if (t >= 1.0f) return MAX_FOG;
+    return t * t;
+}
 
 /* Empty-section skipping. Correctness rule: the world layer only ever sets an
    occupancy flag when the whole 16^3 section is air, and any non-air write
@@ -376,6 +442,13 @@ void voxel_renderer_set_column_range_skip(int enabled) {
 void voxel_renderer_set_column_reuse(int enabled) {
     column_reuse_enabled = enabled != 0;
 }
+/* BETA173 lighting pass 1: on is the shipping factor set, off is the
+   pre-pass one. Test-only, so the shipping build has no variable and no
+   branch here at all. */
+static int face_shade_pass1_enabled = 1;
+void voxel_renderer_set_face_shade_pass1(int enabled) {
+    face_shade_pass1_enabled = enabled != 0;
+}
 #endif
 /* SHADE_REST profile: detail timers run for 1 pixel in 64 while this master
    switch is on (diagnostic only: every increment and clock read compiles
@@ -596,7 +669,22 @@ static const struct {
        only wins from about 45 steps up, so it is enabled where it pays.
        See PERFORMANCE.md, "Iteration 15". */
     {18, 9.0f, 9.0f, 0},    /* short */
-    {30, 15.0f, 15.0f, 0},  /* normal (legacy defaults) */
+    /* Normal. The fog end moved 15 -> 24 and the ray budget deliberately did
+       NOT move with it. Measured (docs/BETA173_FOG_DISTANCE_COST_REPORT.md):
+       the detailed walk has no fog stop — it ends on a solid hit, the world
+       border or the budget — so with the budget held the fog distance is a pure
+       shading parameter. Raising it 15 -> 24 leaves `cells_lod0`, `cells_lod1`,
+       `lod1_rays`, `section_skips`, `world_lookups` and `miss_budget` identical
+       on all nine gate scenes, and costs -0.15..+0.32 ms (inside the harness's
+       own noise band). 30 was rejected: it is equally free at this budget but
+       puts the fog end 3 blocks from the resident window's inner edge (measured
+       33 blocks) instead of 9, and the extra six blocks buy almost nothing that
+       24 does not already buy — what the open scenes lack is *walk*, not fog,
+       and a longer walk is what costs (+1.6..+8.9 ms for 48 steps).
+       The 2x convention this entry used to follow came from a 15-block fog and
+       is not a requirement: 30 steps still covers 24 blocks at >= 1 block per
+       step, which is what keeps the fog hiding the budget stop. */
+    {30, 24.0f, 24.0f, 0},  /* normal */
     /* With the empty-section skip on, the ray budget is no longer the cost
        driver: measured, 90/48 and 500/256 land within noise of each other at
        240x240 because a ray crosses an empty section in one step and stops at
@@ -619,6 +707,8 @@ void voxel_renderer_set_ray_budget(int steps, float fog, float lod) {
     ray_max_steps = steps;
     ray_fog_distance = fog;
     ray_inv_fog = 1.0f / fog;
+    ray_fog_start = FOG_START_FRACTION * fog;
+    ray_inv_fog_span = 1.0f / (fog - ray_fog_start);
     ray_lod_distance = lod;
     ray_budget_override = 1;
 }
@@ -684,6 +774,8 @@ static void apply_render_dist(uint8_t mode) {
     ray_max_steps = render_dist_presets[mode].steps;
     ray_fog_distance = render_dist_presets[mode].fog;
     ray_inv_fog = 1.0f / render_dist_presets[mode].fog;
+    ray_fog_start = FOG_START_FRACTION * render_dist_presets[mode].fog;
+    ray_inv_fog_span = 1.0f / (render_dist_presets[mode].fog - ray_fog_start);
     ray_lod_distance = render_dist_presets[mode].lod;
     section_skip_enabled = render_dist_presets[mode].skip_empty;
     /* Entry-vertical follows the same preset: FAR only (skip_empty=1). SHORT /
@@ -887,21 +979,31 @@ static uint32_t item_tint(uint8_t id) {
    tinted families are stored as the base apply_tint's blend has to start from
    to end on the colour their texture lands on after the colormap multiply, so
    the flat fill and the textured field it meets at the texture cutoff agree
-   instead of stepping. */
+   instead of stepping.
+
+   Every value here is now the measured mean albedo of its tile over the opaque
+   texels (`scripts/generate_texture_atlas.py` output), with the biome tint
+   applied for the two neutral families. The table used to be hand-tuned and had
+   drifted: the flat grass was 0.68 of the plains tint where the textured grass
+   averaged 0.80, so the two disagreed by 18% at the cutoff. Note that the
+   visible effect of this table is nil in the shipping presets — the texture
+   cutoff equals the fog end, so the face that would wear a flat colour is
+   already the fog colour — which is exactly why it was worth keeping honest
+   rather than hand-tuned. */
 static Color block_color(uint8_t id) {
     switch (id) {
-        case BLOCK_GRASS: return (Color){99, 128, 60};
-        case BLOCK_DIRT: return (Color){134, 96, 62};
-        case BLOCK_STONE: return (Color){124, 124, 128};
-        case BLOCK_WOOD: return (Color){118, 82, 48};
-        case BLOCK_LEAVES: return (Color){53, 78, 21};
-        case BLOCK_PLANKS: return (Color){186, 148, 96};
-        case BLOCK_SAND: return (Color){216, 204, 146};
-        case BLOCK_WATER: return (Color){48, 104, 198};
+        case BLOCK_GRASS: return (Color){94, 122, 58};
+        case BLOCK_DIRT: return (Color){123, 89, 59};
+        case BLOCK_STONE: return (Color){125, 125, 125};
+        case BLOCK_WOOD: return (Color){144, 104, 64};
+        case BLOCK_LEAVES: return (Color){79, 114, 31};
+        case BLOCK_PLANKS: return (Color){178, 138, 84};
+        case BLOCK_SAND: return (Color){223, 211, 159};
+        case BLOCK_WATER: return (Color){38, 84, 196};
         case BLOCK_BEDROCK: return (Color){52, 56, 62};
         case BLOCK_CACTUS: return (Color){66, 144, 52};
-        case BLOCK_COBBLESTONE: return (Color){116, 116, 118};
-        case BLOCK_COAL_ORE: return (Color){96, 96, 100};
+        case BLOCK_COBBLESTONE: return (Color){118, 118, 120};
+        case BLOCK_COAL_ORE: return (Color){116, 116, 118};
         default: {
             /* Readable palette fallback for launches where the external PPM
                is missing; the atlas path supplies the per-block texture. */
@@ -4777,14 +4879,53 @@ static uint32_t shade_hit(const Game *game, const VoxelSkyFrame *sky,
 
        Cost: one table lookup and one multiply per shaded pixel, from a 3x3
        constant table indexed by the face the DDA already produced. No
-       geometry, hit, UV, DDA or sky change. */
+       geometry, hit, UV, DDA or sky change.
+
+       BETA173 lighting pass 1. The first set (top 1.00, N-S 0.84, E-W 0.68,
+       bottom 0.52) was measured on the gate captures and read flat: at noon
+       `face_light` is 1.16 on a top face and 0.82 on every other face, so the
+       spread the eye actually receives is top 1.16, N-S 0.689, E-W 0.558,
+       bottom 0.426 — only 2.7x from the brightest face to the darkest, and
+       that is before the fog blend flattens it further. The era's look needs
+       a wider spread than that, and the honest lever is the table, not the
+       ambient: the ambient lives in `sky.c` and moving it would move the sky.
+
+       So the top is left exactly where it was — nothing about the sun's
+       response, the zenith or the clamp on a bright top face changes — and
+       the two side groups and the underside are pulled down around it:
+       top 1.00, N-S 0.74, E-W 0.58, bottom 0.42. The factor product becomes
+       top 1.16, N-S 0.607, E-W 0.476, bottom 0.344, i.e. 3.4x top to bottom
+       instead of 2.7x, with the side-to-side gap widened from 1.24x to 1.28x.
+       Caves and interiors darken with the sides, because `sky_light_scale`
+       multiplies this factor rather than replacing it, and night contrast
+       widens for the same reason. The bottom stops short of the era's
+       0.5-of-top on purpose: at this ambient a 0.5 factor would put a midnight
+       underside under 4% and lose it entirely.
+
+       What that does to a real frame is measured, not asserted: see
+       `tests/lighting_report.c` and docs/BETA173_LIGHTING_PASS.md, where the
+       mean luminance received per orientation is reported per pose (sides
+       -10..-15%, underside -19%, top bit-identical). */
     static const float face_shade[3][3] = {
-        {0.68f, 0.68f, 0.68f},   /* axis 0 (X): both faces are sides */
-        {1.00f, 0.84f, 0.52f},   /* axis 1 (Y): -1 top, 0 neutral, +1 bottom */
-        {0.84f, 0.84f, 0.84f}    /* axis 2 (Z): both faces are sides */
+        {0.58f, 0.58f, 0.58f},   /* axis 0 (X): both faces are sides */
+        {1.00f, 0.74f, 0.42f},   /* axis 1 (Y): -1 top, 0 neutral, +1 bottom */
+        {0.74f, 0.74f, 0.74f}    /* axis 2 (Z): both faces are sides */
     };
-    float light = sky->face_light[face_axis][face_step + 1] *
-                  face_shade[face_axis][face_step + 1];
+#ifdef MINENANO_TESTING
+    /* The pre-pass-1 set, for the lighting report and the interleaved cost
+       A/B only. Shipping never reads this table and never branches here. */
+    static const float face_shade_legacy[3][3] = {
+        {0.68f, 0.68f, 0.68f},
+        {1.00f, 0.84f, 0.52f},
+        {0.84f, 0.84f, 0.84f}
+    };
+    const float factor = (face_shade_pass1_enabled ? face_shade
+                                                   : face_shade_legacy)
+                             [face_axis][face_step + 1];
+#else
+    const float factor = face_shade[face_axis][face_step + 1];
+#endif
+    float light = sky->face_light[face_axis][face_step + 1] * factor;
     if (id == BLOCK_BEDROCK) light *= 0.55f;
     if (id == BLOCK_UNLOADED) light = 1.0f;
     SH_T0();
@@ -4845,8 +4986,7 @@ static uint32_t shade_hit(const Game *game, const VoxelSkyFrame *sky,
         }
     }
     SH_TACC(ns_sh_ao);
-    float fog = distance * ray_inv_fog;
-    if (fog > MAX_FOG) fog = MAX_FOG;
+    float fog = fog_amount(distance);
     Color base;
     int tx = 0, ty = 0;
     if (id == BLOCK_UNLOADED) {
@@ -4880,8 +5020,7 @@ static uint32_t shade_hit(const Game *game, const VoxelSkyFrame *sky,
         base.r = (uint8_t)((would_be >> 16) & 0xffu);
         base.g = (uint8_t)((would_be >> 8) & 0xffu);
         base.b = (uint8_t)(would_be & 0xffu);
-        float haze = distance * ray_inv_fog;
-        if (haze > MAX_FOG) haze = MAX_FOG;
+        float haze = fog_amount(distance);
         SH_T0();
         uint32_t haze_color = shade(base, 1.0f, haze, sky->fog_color);
         SH_TACC(ns_sh_haze);
@@ -5098,17 +5237,40 @@ static void draw_held_cube(uint32_t *target, int w, int h, int x, int y,
 /* First-person view model: the selected block drawn large in the lower right,
    offset by a walk bob and a mining/placing swing. This is what makes the
    camera feel attached to a body instead of floating through the world. */
-static void draw_held_item(uint32_t *target, int w, int h, const Game *game) {
+/* The held block in the player's hand — a fixed-size view model authored in
+   DISPLAY pixels.
+
+   It used to be authored in render pixels (`size = 44`, offsets `-2` and
+   `-24` against the render buffer), and the render buffer is the internal
+   resolution, which the player can drop below 240. Two things followed from
+   that, both wrong: the cube was 44/240 of the frame at 240 but 44/144 of it at
+   144, so it grew to ~73 panel pixels as the resolution went down; and its
+   corner offset was measured from a smaller origin, so at 144 it landed at
+   (98, 76) — the middle of the screen rather than the corner. The hand is part
+   of the presentation, not of the world, so it is now specified in the panel's
+   own pixels and converted once: `w / dw` is how many render pixels one panel
+   pixel is worth at this internal resolution. */
+#define HELD_ITEM_PIXELS 32     /* panel pixels; 2x the 16x16 tile it samples */
+#define HELD_ITEM_MARGIN_X 4    /* panel pixels from the right edge */
+#define HELD_ITEM_MARGIN_Y 26   /* panel pixels: clears the hotbar strip, whose
+                                   top border sits at height - 22 */
+
+static void draw_held_item(uint32_t *target, int w, int h, int dw, int dh,
+                           const Game *game) {
     const uint8_t id = game->selected_block;
     if (!atlas_loaded || id == BLOCK_AIR) return;
-    const int size = 44;
-    const int bob_x = (int)(sinf(game->walk_phase) * 3.0f);
-    const int bob_y = (int)(fabsf(cosf(game->walk_phase)) * 3.0f);
+    if (dw <= 0 || dh <= 0) return;
+    const int size = HELD_ITEM_PIXELS * w / dw;
+    if (size < 8) return;
+    /* The idle bob and the swing pulse are in panel pixels too, so the
+       animation keeps its amplitude instead of growing with the cube. */
+    const int bob_x = (int)(sinf(game->walk_phase) * 3.0f) * w / dw;
+    const int bob_y = (int)(fabsf(cosf(game->walk_phase)) * 3.0f) * h / dh;
     /* One swing pulse pushes the hand down and forward, then eases back. */
-    const int swing_x = (int)(game->held_swing * 12.0f);
-    const int swing_y = (int)(game->held_swing * 9.0f);
-    const int x = w - size - 2 + bob_x - swing_x;
-    const int y = h - size - 24 + bob_y + swing_y;
+    const int swing_x = (int)(game->held_swing * 12.0f) * w / dw;
+    const int swing_y = (int)(game->held_swing * 9.0f) * h / dh;
+    const int x = w - size - HELD_ITEM_MARGIN_X * w / dw + bob_x - swing_x;
+    const int y = h - size - HELD_ITEM_MARGIN_Y * h / dh + bob_y + swing_y;
     draw_held_cube(target, w, h, x, y, size, id);
 }
 
@@ -5421,7 +5583,7 @@ void voxel_renderer_draw(Fbdev *fb, const Game *game) {
        below the panels, so an open menu never shows a hand behind it. */
     if (hud_enabled && !game->paused && !game->inventory_open &&
         !game->furnace_open && !game->crafting_open)
-        draw_held_item(target, w, h, game);
+        draw_held_item(target, w, h, fb->width, fb->height, game);
 
     if (!native) {
         ensure_scale_lut(fb->width, fb->height);

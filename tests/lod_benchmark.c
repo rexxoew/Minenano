@@ -648,6 +648,14 @@ static void post_fog_cap_report(const Game *game, Fbdev *fb, const char *scene,
  *   1 = LOD1 occupancy skip off vs on, with the level on (what the fix saved)
  *   2 = experimental LOD1 post-fog cap off vs on, with the level on (the
  *       saving the cap would buy, on the same picture it must not change)
+ *   3 = BETA173 lighting pass 1 off vs on: the pre-pass per-orientation
+ *       factors against the shipping ones. The change is a value swap inside
+ *       a table the shading already reads, so the expected cost is zero and
+ *       this arm exists to show that rather than assert it.
+ *   4 = BETA173 fog pass off vs on: the pre-pass linear law against the
+ *       shipping quadratic. Unlike arm 3 this one *is* new code in the hot
+ *       path — one extra multiply and a compare per shaded pixel — so the
+ *       timing is the measurement, and a section-hash proof would not apply.
  */
 static void interleaved_ab(Game *game, Fbdev *fb, const char *scene,
                            int repetitions, int block, int what) {
@@ -669,6 +677,8 @@ static void interleaved_ab(Game *game, Fbdev *fb, const char *scene,
         for (int m = 0; m < 2; ++m) {
             if (what == 0) voxel_renderer_set_lod_enabled(m);
             else if (what == 1) voxel_renderer_set_lod1_section_skip(m);
+            else if (what == 3) voxel_renderer_set_face_shade_pass1(m);
+            else if (what == 4) voxel_renderer_set_fog_legacy(m);
             else voxel_renderer_set_lod1_post_fog_cap(m);
             for (int i = 0; i < 3; ++i) voxel_renderer_draw(fb, game);
             for (int i = 0; i < block; ++i) {
@@ -701,11 +711,16 @@ static void interleaved_ab(Game *game, Fbdev *fb, const char *scene,
     /* Hand the renderer back to the shipping default (cap ON) whatever pair
        was just timed, so the next scene measures what users get. */
     if (what == 2) voxel_renderer_set_lod1_post_fog_cap(1);
+    /* The lighting arm leaves the shipping set on, which is its default. */
+    if (what == 3) voxel_renderer_set_face_shade_pass1(1);
+    if (what == 4) voxel_renderer_set_fog_legacy(0);
     fprintf(stderr,
             "%s interleaved %s: %d reps x %d frames, median %+.3f ms (%+.1f%% "
             "of %.2f ms); deltas",
             scene, what == 0 ? "LOD cost"
                              : what == 1 ? "occupancy-skip saving"
+                             : what == 3 ? "lighting pass1 cost"
+                             : what == 4 ? "fog pass cost"
                                          : "post-fog cap saving",
             repetitions, block, median_delta,
             base > 0.0 ? 100.0 * median_delta / base : 0.0, base);
@@ -921,6 +936,8 @@ int main(int argc, char **argv) {
     interleaved_ab(&game, &fb, scene, 9, 12, 0);
     interleaved_ab(&game, &fb, scene, 9, 12, 1);
     interleaved_ab(&game, &fb, scene, 9, 12, 2);
+    interleaved_ab(&game, &fb, scene, 9, 12, 3);
+    interleaved_ab(&game, &fb, scene, 9, 12, 4);
     if (ab_prefix) lod_equivalence_report(&game, &fb, scene, ab_prefix);
     post_fog_cap_report(&game, &fb, scene, ab_prefix);
     game_free(&game);

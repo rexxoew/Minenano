@@ -319,12 +319,15 @@ def shade(base: tuple[int, int, int], tone: int) -> tuple[int, int, int]:
 
 
 def water_pixel(x: int, y: int, n: int) -> tuple[int, int, int]:
-    # The era's water is pale and barely banded: one light crest every few
-    # rows, a shallow trough, and little contrast beyond that. The slant is
-    # gentler and the period odd, so the bands do not read as a screen.
-    band = (y + x // 6) % 7
-    tone = n + (8 if band == 0 else (-7 if band == 4 else 0))
-    return shade((52, 110, 220), tone)
+    # The era's water is a strong, flat blue with one light crest every few
+    # rows: no gradient, no highlight, nothing that reads as a surface normal.
+    # The base used to be (52, 110, 220) with a crest and a trough; measured on
+    # the gate, the tile survived the 37.5% see-through blend as a pale sky
+    # colour. It is deeper here, and the band is one tone instead of two, so
+    # what little variation survives the blend is a single wave line.
+    band = (y + x // 6) % 8
+    tone = n // 2 + (6 if band == 0 else 0)
+    return shade((38, 84, 196), tone)
 
 
 def lava_pixel(x: int, y: int) -> tuple[int, int, int]:
@@ -415,7 +418,7 @@ def _stone_cells(salt: int) -> list[list[int]]:
 
 
 def cobble_pixel(x: int, y: int, n: int, salt: int = 10,
-                 base: tuple[int, int, int] = (117, 117, 119)
+                 base: tuple[int, int, int] = (146, 146, 148)
                  ) -> tuple[int, int, int]:
     cells = _stone_cells(salt)
     cell_x, cell_y = x // 2, y // 2
@@ -441,7 +444,7 @@ def cobble_pixel(x: int, y: int, n: int, salt: int = 10,
 
 
 def plank_pixel(x: int, y: int, n: int,
-                base: tuple[int, int, int] = (164, 126, 76),
+                base: tuple[int, int, int] = (186, 146, 92),
                 salt: int = 0) -> tuple[int, int, int]:
     """Oak boards the way the era drew them: four horizontal rails per face,
     the grain running along each rail, a dark seam where one board meets the
@@ -477,19 +480,31 @@ def plank_pixel(x: int, y: int, n: int,
 # multiply comes out twice as saturated as the colormap ever was, which is the
 # mint the flat captures show.
 #
-# The base sits at 0.80 of white where the era's own grass_top averaged about
-# 0.57. The hue is what tells one material from another; the luminance is what a
-# 240x240 transflective panel at arm's length can least afford to lose, and the
-# multiply is faithful at either level.
-GRASS_DETAIL = 204
+# The base sits at 0.65 of white. It used to sit at 0.80, on the argument that
+# a 240x240 transflective panel can least afford to lose luminance; measured on
+# the gate, 0.80 was the reason the grass read light and yellow-green rather than
+# green (the multiply is faithful at either level, so the extra 20% of white
+# simply washed the hue). The era's own grass_top averaged about 0.57, and 0.65
+# is the compromise: a plainly green surface that still reads on the panel.
+GRASS_DETAIL = 166
 # Foliage, per species. The three leaf tiles share one colormap colour, so the
 # species have to read apart by sprite rather than by hue — the era's birch and
 # spruce leaves did exactly that, darker or lighter tiles under the same
 # multiply. Birch is the light one, spruce the deep one.
+#
+# REVERTED BY ART-DIRECTION DECISION. The palette pass raised these to
+# 186/200/158 and narrowed the mottle, on the argument that the darkest texels
+# were landing near zero and taking the canopy toward black. Measured on the
+# gate and judged on the captures, that was the wrong trade: the darker,
+# higher-contrast canopy is what gives a tree its silhouette and its identity
+# against the sky, and lightening it cost both. The old values are kept
+# deliberately — this is a decided look, not an oversight, and it must not be
+# "corrected" again without a new art-direction call. Every other material in
+# this file keeps the palette pass's values.
 LEAF_DETAIL = {6: 168, 124: 190, 125: 140}
 
 # Soil is not tinted, so it keeps its own colour and this base is absolute.
-DIRT_BASE = (134, 96, 62)
+DIRT_BASE = (126, 92, 62)
 
 
 def neutral(base: int, tone: int) -> tuple[int, int, int]:
@@ -514,17 +529,22 @@ def grass_fringe_depth(x: int) -> int:
 
 
 def grass_mottle(x: int, y: int, n: int) -> int:
-    """The mottle of a grass surface, in units of the detail layer: fine
-    speckle, then clumps two texels across, then the occasional single blade or
-    shaded gap. Clumped rather than per-pixel because that is what the era's
-    grass_top looks like once the multiply takes the colour out of it: patches
-    of light and shade, not static."""
-    tone = (n - 9) * 2                              # -18..+18 speckle
-    tone += (variation(x // 2, y // 2, 2, 5) - 2) * 11   # -22..+22 clumps
+    """The mottle of a grass surface, in units of the detail layer.
+
+    Fine speckle, then clumps two texels across, then the occasional single
+    blade or shaded gap — clumped rather than per-pixel, because that is what
+    the era's grass_top looks like once the multiply takes the colour out of it.
+    The span is deliberately small: measured on the gate, the previous +-30/+-34
+    on a 0.80 base read as static rather than as a surface, and static is what a
+    modern texture looks like. Here the whole range is 0.53..0.75 of white, which
+    is a visible mottle at arm's length and no longer a noise field.
+    """
+    tone = (n - 9)                                  # -9..+9 speckle
+    tone += (variation(x // 2, y // 2, 2, 5) - 2) * 6    # -12..+12 clumps
     if variation(x, y, 4, 11) == 0:
-        tone += 30                                  # a bright blade
+        tone += 12                                  # a bright blade
     elif variation(x, y, 6, 13) == 0:
-        tone -= 34                                  # a shaded gap
+        tone -= 14                                  # a shaded gap
     return tone
 
 
@@ -546,18 +566,22 @@ def dirt_pixel(x: int, y: int) -> tuple[int, int, int]:
     Its own noise salt, deliberately not the caller's: the two tiles have to
     come out byte-identical pixel for pixel, the way the era's grass side simply
     *was* ordinary dirt underneath its overhang.
+
+    The old version added a fifth of the tone to the red channel, which pushed
+    every lit texel toward orange; the tone is now applied to all three channels
+    alike, so the soil stays earth-brown instead of reading as terracotta.
     """
     n = variation(x, y, 1, 19)
-    tone = (n - 9) + (variation(x // 3, y // 3, 8, 5) - 2) * 3
+    tone = (n - 9) + (variation(x // 3, y // 3, 8, 5) - 2) * 4
     if variation(x, y, 12, 19) == 0:
-        tone += 11
+        tone += 8
     if variation(x, y, 13, 7) == 0:
-        tone -= 14
+        tone -= 9
     if (x, y) in ((4, 9), (11, 3), (7, 13)):
-        return (96, 66, 42)                         # a dark pebble of soil
-    return (max(0, min(255, DIRT_BASE[0] + tone + tone // 5)),
+        return (92, 63, 40)                         # a dark pebble of soil
+    return (max(0, min(255, DIRT_BASE[0] + tone)),
             max(0, min(255, DIRT_BASE[1] + tone)),
-            max(0, min(255, DIRT_BASE[2] + tone // 2)))
+            max(0, min(255, DIRT_BASE[2] + tone)))
 
 
 def grass_side_pixel(x: int, y: int, n: int) -> tuple[int, int, int]:
@@ -578,12 +602,25 @@ def leaf_hole(tile: int, x: int, y: int) -> bool:
     when the two disagreed, a texel could be drawn black and still opaque,
     which is the black speck every leaf tile used to sprinkle over the canopy.
     Grouped by hash on 2-px blocks — the same coverage the old `(x + y) % 3`
-    screen had, without its diagonal periodicity."""
+    screen had, without its diagonal periodicity.
+
+    The 1-in-11 coverage is the original and was RESTORED by art-direction
+    decision together with the rest of the leaf art (see LEAF_DETAIL). It is
+    also the one part of the leaves that is *geometry* rather than colour: the
+    DDA tests this alpha, so the density of the canopy is a traversal fact.
+    A palette change here is a change to `cells_lod0` and has to be measured as
+    one — see docs/BETA173_PALETTE_PASS.md §5.1.
+    """
     return variation(x // 2, y // 2, tile * 7 + 3, 11) == 0
 
 
 def leaf_detail_pixel(tile: int, x: int, y: int, n: int) -> tuple[int, int, int]:
-    """A texel of a leaf tile's neutral detail layer."""
+    """A texel of a leaf tile's neutral detail layer.
+
+    The wide span (+-27 from the speckle, +-30 from the clump) is the original
+    and was RESTORED by art-direction decision: it is what puts the dark clumps
+    in the canopy, and the dark clumps are the silhouette.
+    """
     cluster = variation(x // 2, y // 2, tile, 13)
     if leaf_hole(tile, x, y):
         return (0, 0, 0)                            # cutout hole, alpha 0
@@ -1159,27 +1196,35 @@ def color_for(tile: int, x: int, y: int) -> tuple[int, int, int]:
     if tile == 126:  # Grass fringe mask: black, its alpha is the whole point
         return (0, 0, 0)
 
-    if tile == 3:  # Stone: crisp retro stone with defined cracks, dark fissures and varied minerals
-        patch = variation(x // 2, y // 2, 3, 5) - 2
-        tone = (n - 9) * 2 + patch * 6
-        is_crack = ((x + y * 2) % 15 == 0) or ((x * 2 + (15 - y)) % 19 == 0)
-        if is_crack:
-            tone -= 36
+    if tile == 3:  # Stone: neutral grey with one fissure family and a few flecks
+        # Three changes from the previous version, all of them measured on the
+        # gate: the blue channel used to sit two counts above red and green, so
+        # a "grey" face was faintly cold next to dirt and wood; two fissure
+        # families crossed the tile at 15 and 19, which read as a woven screen
+        # rather than as rock; and the patch amplitude of +-12 on top of the
+        # speckle took the range to +-30, which is a photograph, not a tile.
+        patch = variation(x // 2, y // 2, 3, 5) - 2      # -2..+2
+        tone = (n - 9) + patch * 5                       # -19..+19
+        if (x + y * 2) % 15 == 0:
+            tone -= 30                                   # one fissure family
         elif (x * 3 + y * 7) % 23 == 0:
-            tone += 20
-        return (max(0, min(255, 126 + tone)),
-                max(0, min(255, 126 + tone)),
-                max(0, min(255, 128 + tone)))
+            tone += 14                                   # a lit fleck
+        value = max(0, min(255, 126 + tone))
+        return (value, value, value)
 
-    if tile == 4:  # Wood side (vertical bark): organic bark ridges with deep seams
+    if tile == 4:  # Wood side (vertical bark): ridges with deep seams
+        # Lifted from (118, 78, 44). Measured against dirt, the old bark came
+        # out darker than the soil it stands in, which is backwards: the era's
+        # oak log is the lighter of the two. The blue channel still trails by
+        # half so the ridges stay warm rather than grey.
         groove = -30 if (x == 0 or x == 5 or x == 11) else (
             16 if (x == 2 or x == 7 or x == 13) else 0)
         tone = (n - 9) * 2 + groove
         if (y + x * 2) % 9 == 0:
             tone -= 12
-        return (max(0, min(255, 118 + tone)),
-                max(0, min(255, 78 + tone)),
-                max(0, min(255, 44 + tone // 2)))
+        return (max(0, min(255, 140 + tone)),
+                max(0, min(255, 100 + tone)),
+                max(0, min(255, 58 + tone // 2)))
 
     if tile == 5:  # Wood top: outer bark border and concentric tree growth rings
         dx = x - 7.5
@@ -1187,14 +1232,14 @@ def color_for(tile: int, x: int, y: int) -> tuple[int, int, int]:
         radius = math.sqrt(dx * dx + dy * dy)
         if radius >= 6.8:  # outer bark ring
             tone = (n - 9) * 2 - 24
-            return (max(0, min(255, 110 + tone)),
-                    max(0, min(255, 72 + tone)),
-                    max(0, min(255, 40 + tone // 2)))
+            return (max(0, min(255, 128 + tone)),
+                    max(0, min(255, 90 + tone)),
+                    max(0, min(255, 54 + tone // 2)))
         ring = -20 if (int(radius * 1.5) % 2 == 0) else 10
         tone = (n - 9) * 2 + ring
-        return (max(0, min(255, 176 + tone)),
-                max(0, min(255, 134 + tone)),
-                max(0, min(255, 84 + tone // 2)))
+        return (max(0, min(255, 190 + tone)),
+                max(0, min(255, 148 + tone)),
+                max(0, min(255, 96 + tone // 2)))
 
     if tile in CRACK_TILES:
         # One shared branching skeleton: later stages reveal more paths and
@@ -1211,14 +1256,18 @@ def color_for(tile: int, x: int, y: int) -> tuple[int, int, int]:
         return plank_pixel(x, y, n - 9)
 
     if tile == 8:  # Sand: pale, flat, almost speckless — the era's beaches
+        # A shade off white and a shade more olive than before: at (231, 219,
+        # 167) the beach was the brightest surface in the game by a wide margin,
+        # so the grass and the water next to it read as dirty rather than as
+        # darker. This is the era's own sand, within a few counts.
         tone = n - 9
         if (x * 7 + y * 11) % 17 == 0:
             tone += 7
         if (x * 13 + y * 5) % 23 == 0:
             tone -= 7
-        return (max(0, min(255, 231 + tone)),
-                max(0, min(255, 219 + tone)),
-                max(0, min(255, 167 + tone)))
+        return (max(0, min(255, 224 + tone)),
+                max(0, min(255, 212 + tone)),
+                max(0, min(255, 160 + tone)))
 
     if tile == 9:  # Water: stepped wave bands, crisp retro blue
         return water_pixel(x, y, n - 9)

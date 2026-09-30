@@ -69,6 +69,138 @@ static void relief_extremes(const Game *game, int step, int *hi_x, int *hi_z,
         }
 }
 
+/* One oracle block. Every scene query goes through here or through
+   `worldgen_block_at` directly, never through `game_block`: the resident window
+   is whatever happens to be loaded, so a scene that read it would pick a
+   different camera depending on which scene ran first. */
+static uint8_t oracle(const Game *game, int x, int y, int z) {
+    uint8_t id = BLOCK_AIR;
+    if (worldgen_block_at(game->seed, MINENANO_WORLDGEN_VERSION, x, y, z,
+                          &id) != WORLDGEN_OK)
+        return BLOCK_AIR;
+    return id;
+}
+
+static int is_air(const Game *game, int x, int y, int z) {
+    return oracle(game, x, y, z) == BLOCK_AIR;
+}
+
+/* Air in a `dx` by `dy` by `dz` box whose low corner is (x,y,z). A scene that
+   stands the camera on a surface without checking the space above it ends up
+   inside a sugar cane or a canopy: `scene_probe` reported the beach scene's
+   first solid block 0.5 blocks from the eye, which is exactly this mistake. */
+static int box_is_air(const Game *game, int x, int y, int z, int dx, int dy,
+                      int dz) {
+    for (int j = 0; j < dy; ++j)
+        for (int k = 0; k < dz; ++k)
+            for (int i = 0; i < dx; ++i)
+                if (!is_air(game, x + i, y + j, z + k)) return 0;
+    return 1;
+}
+
+/* Consecutive open cells from (x,y,z) along (dx,dz), at eye height and one
+   block below it. Used to aim a camera down the longest axis of a cavity, so
+   an underground frame shows depth instead of a wall one block away. */
+static int open_run(const Game *game, int x, int y, int z, int dx, int dz,
+                    int limit) {
+    int n = 0;
+    for (int i = 1; i <= limit; ++i) {
+        const int px = x + dx * i, pz = z + dz * i;
+        if (!is_air(game, px, y, pz) || !is_air(game, px, y + 1, pz)) break;
+        ++n;
+    }
+    return n;
+}
+
+/* Pumps the stream queue without asking for a new window.
+ *
+ * `recenter_caches` is the wrong tool after a scene writes a block: it calls
+ * `world_request_window` first, which marks the column for a full reload from
+ * the generator, and the reload discards the edit. `world_set_block` marks the
+ * column `light_dirty` so the next stream step relights it — which is exactly
+ * what is needed here, and the only thing needed. */
+static int pump_stream(Game *game, int iterations) {
+    for (int i = 0; i < iterations; ++i) {
+        const WorldStepResult r = game_load_progress(game);
+        if (r == WORLD_STEP_ERROR) return 0;
+        if (r == WORLD_STEP_READY) break;
+    }
+    return 1;
+}
+
+/* True when the block emits light. Mirrors the emitter list in
+   `game_light_emission`, which is static to game.c; kept in step with it. */
+static int block_emits(uint8_t id) {
+    switch (id) {
+    case BLOCK_TORCH:
+    case BLOCK_LIT_FURNACE:
+    case BLOCK_STATIONARY_LAVA:
+    case BLOCK_FLOWING_LAVA:
+    case BLOCK_FIRE:
+    case BLOCK_GLOWSTONE:
+    case BLOCK_JACK_O_LANTERN:
+    case BLOCK_NETHER_PORTAL:
+    case BLOCK_LIT_REDSTONE_ORE:
+    case BLOCK_REDSTONE_TORCH_ON:
+        return 1;
+    default:
+        return 0;
+    }
+}
+
+/* Is there a light source within `r` blocks, from the oracle? The cave scene
+   needs a pocket with none: the first version did not check, and the pocket it
+   picked already sat at block light 13 from a generator emitter, so the torch
+   it placed added nothing and `cave` and `cave-torch` came out byte-identical.
+   A torch only demonstrates "little light, and a lamp you brought" in a hole
+   that is otherwise dark. */
+static int near_emitter(const Game *game, int x, int y, int z, int r) {
+    for (int dy = -r; dy <= r; ++dy) {
+        const int yy = y + dy;
+        if (yy < 1 || yy >= WORLD_HEIGHT) continue;
+        for (int dz = -r; dz <= r; ++dz)
+            for (int dx = -r; dx <= r; ++dx)
+                if (block_emits(oracle(game, x + dx, yy, z + dz))) return 1;
+    }
+    return 0;
+}
+
+/* The pocket a cave scene stands in: the low corner of a 3x3x3 air pocket with
+   solid rock on its roof, plus the horizontal direction with the longest open
+   run. Shared by `cave` and `cave-torch` so both describe the same hole in the
+   ground and differ only in whether the torch is there. */
+static int find_cave_pocket(const Game *game, int *out_x, int *out_y,
+                            int *out_z, int *out_dir) {
+    for (int z = 64; z < WORLD_DEPTH - 64; z += 4) {
+        for (int x = 64; x < WORLD_WIDTH - 64; x += 4) {
+            const int h = surface_h(game, x, z);
+            for (int y = 14; y <= h - 8; ++y) {
+                /* A 3x3x3 open pocket with solid rock on its roof. */
+                if (!box_is_air(game, x - 1, y, z - 1, 3, 3, 3)) continue;
+                if (is_air(game, x, y + 3, z)) continue;
+                static const int DX[4] = {1, -1, 0, 0};
+                static const int DZ[4] = {0, 0, 1, -1};
+                int run = 0, dir = 0;
+                for (int d = 0; d < 4; ++d) {
+                    const int r = open_run(game, x, y, z, DX[d], DZ[d], 24);
+                    if (r > run) { run = r; dir = d; }
+                }
+                /* Require some depth: a one-block alcove is not a cave. */
+                if (run < 6) continue;
+                /* And require it to be dark, so a torch placed here is the
+                   only light in the frame. */
+                if (near_emitter(game, x, y, z, 12)) continue;
+                *out_x = x;
+                *out_y = y;
+                *out_z = z;
+                *out_dir = dir;
+                return 1;
+            }
+        }
+    }
+    return 0;
+}
+
 int preview_setup_scene(Game *game, const char *name) {
     if (!name) return 0;
 
@@ -283,52 +415,228 @@ int preview_setup_scene(Game *game, const char *name) {
         game->selected_block = BLOCK_GRASS;
         if (!recenter_caches(game)) return -2;
     } else if (strcmp(name, "beach") == 0) {
-        /* Postcard shoreline: the oracle finds a cane column (the era's rule:
-           sand at sea level + 1 with a submerged neighbour), the camera stands
-           on the sand a few blocks along the shore and looks down the
-           waterline so cane, beach and open sea share one frame. */
-        int best_x = -1, best_z = -1;
-        for (int z = 16; z < WORLD_DEPTH - 16 && best_x < 0; z += 2) {
-            for (int x = 16; x < WORLD_WIDTH - 16; x += 2) {
-                uint8_t id = BLOCK_AIR;
-                const int h = surface_h(game, x, z);
-                if (h != WORLD_SEA_LEVEL + 1) continue;
-                if (worldgen_block_at(game->seed, MINENANO_WORLDGEN_VERSION,
-                                      x, h + 1, z, &id) != WORLDGEN_OK ||
-                    id != BLOCK_SUGAR_CANE)
-                    continue;
-                best_x = x;
-                best_z = z;
-                break;
+        /* Postcard shoreline: sand in the foreground, open sea beyond it, sky
+           above. The previous version stood the camera on the first cane
+           column the oracle found and never checked the space above it, so it
+           photographed the inside of a cane cluster — `scene_probe` puts the
+           first solid block 0.5 blocks from the eye and the frame is one green
+           wall. This one is built the other way round: find open sea first,
+           leave it, and stand on the shore looking back across it.
+
+           The sea test is the `water` scene's (water at the sea level with
+           water 64 blocks in all four directions), so the body of water is a
+           real sea and not a puddle. The camera's air column is checked, which
+           is the specific mistake being fixed. */
+        int sea_x = -1, sea_z = -1;
+        for (int z = 80; z < WORLD_DEPTH - 80 && sea_x < 0; z += 8) {
+            for (int x = 80; x < WORLD_WIDTH - 80; x += 8) {
+                int water = 1;
+                static const int cross[5][2] = {{0, 0}, {64, 0}, {-64, 0},
+                                                {0, 64}, {0, -64}};
+                for (int i = 0; i < 5 && water; ++i) {
+                    uint8_t id = BLOCK_AIR;
+                    if (worldgen_block_at(game->seed, MINENANO_WORLDGEN_VERSION,
+                                          x + cross[i][0], WORLD_SEA_LEVEL,
+                                          z + cross[i][1], &id) != WORLDGEN_OK ||
+                        id != BLOCK_WATER)
+                        water = 0;
+                }
+                if (water) { sea_x = x; sea_z = z; break; }
             }
         }
-        if (best_x < 0) {
-            fputs("no cane shore found for the beach scene\n", stderr);
+        if (sea_x < 0) {
+            fputs("no open sea found for the beach scene\n", stderr);
             return -1;
         }
-        int cam_x = best_x, cam_z = best_z, cam_h = 0;
-        for (int r = 3; r <= 14 && cam_h == 0; ++r) {
-            static const int DX[8] = {1, 1, 0, -1, -1, -1, 0, 1};
-            static const int DZ[8] = {0, 1, 1, 1, 0, -1, -1, -1};
-            for (int d = 0; d < 8; ++d) {
-                const int x = best_x + DX[d] * r, z = best_z + DZ[d] * r;
+        /* The sea column the scan finds first is usually mid-ocean, so walk a
+           square ring outward and take the nearest dry land: that is the
+           shore. Searching a ring rather than one fixed direction is what
+           makes the scene reproducible — "walk east" found nothing when the
+           sea ran east for 96 blocks. */
+        int shore_x = -1, shore_z = -1, shore_h = 0;
+        long shore_d2 = -1;
+        for (int r = 2; r <= 200; r += 2) {
+            for (int k = -r; k <= r; k += 2) {
+                const int cand[4][2] = {{sea_x + k, sea_z - r},
+                                        {sea_x + k, sea_z + r},
+                                        {sea_x - r, sea_z + k},
+                                        {sea_x + r, sea_z + k}};
+                for (int c = 0; c < 4; ++c) {
+                    const int x = cand[c][0], z = cand[c][1];
+                    if (x < 4 || z < 4 || x >= WORLD_WIDTH - 4 ||
+                        z >= WORLD_DEPTH - 4)
+                        continue;
+                    const int h = surface_h(game, x, z);
+                    if (h <= WORLD_SEA_LEVEL) continue;
+                    const uint8_t top = oracle(game, x, h, z);
+                    if (top == BLOCK_WATER || top == BLOCK_FLOWING_WATER)
+                        continue;
+                    const long dx = x - sea_x, dz = z - sea_z;
+                    const long d2 = dx * dx + dz * dz;
+                    if (shore_d2 < 0 || d2 < shore_d2) {
+                        shore_d2 = d2;
+                        shore_x = x;
+                        shore_z = z;
+                        shore_h = h;
+                    }
+                }
+            }
+            if (shore_x >= 0) break;
+        }
+        if (shore_x < 0) {
+            fputs("no shore found for the beach scene\n", stderr);
+            return -1;
+        }
+        /* Stand a few blocks inland of the waterline, on a column open to the
+           sky above the camera and not more than three blocks above the
+           waterline (a cliff behind the beach would frame nothing but rock).
+           The air check is the specific bug this scene used to have: it stood
+           the camera on the first cane column it found and photographed the
+           inside of the cane. */
+        const int in_x = (shore_x >= sea_x) ? 1 : -1;
+        const int in_z = (shore_z >= sea_z) ? 1 : -1;
+        const int step_x = (shore_x == sea_x) ? 0 : in_x;
+        const int step_z = (shore_z == sea_z) ? 0 : in_z;
+        int cam_x = shore_x, cam_z = shore_z, cam_h = shore_h;
+        {
+            int found = 0;
+            for (int d = 2; d <= 8 && !found; ++d) {
+                const int x = shore_x + step_x * d;
+                const int z = shore_z + step_z * d;
+                if (x < 4 || z < 4 || x >= WORLD_WIDTH - 4 ||
+                    z >= WORLD_DEPTH - 4)
+                    break;
                 const int h = surface_h(game, x, z);
-                if (h != WORLD_SEA_LEVEL + 1) continue;
-                uint8_t ground = BLOCK_AIR;
-                if (worldgen_block_at(game->seed, MINENANO_WORLDGEN_VERSION,
-                                      x, h, z, &ground) != WORLDGEN_OK ||
-                    ground != BLOCK_SAND)
-                    continue;
+                if (h > shore_h + 3 || h < WORLD_SEA_LEVEL) continue;
+                if (!box_is_air(game, x, h + 1, z, 1, 4, 1)) continue;
                 cam_x = x;
                 cam_z = z;
                 cam_h = h;
-                break;
+                found = 1;
             }
         }
-        if (cam_h == 0) { cam_x = best_x; cam_z = best_z; cam_h = WORLD_SEA_LEVEL + 1; }
-        place(game, (float)cam_x + 0.5f, (float)cam_h + 1.05f,
+        /* Three blocks over the sand and tilted down: the beach occupies the
+           near field and the sea runs to the horizon, which is the composition
+           the era's shoreline screenshots have. */
+        place(game, (float)cam_x + 0.5f, (float)cam_h + 3.0f,
               (float)cam_z + 0.5f,
-              atan2f((float)(best_x - cam_x), (float)(best_z - cam_z)), -0.14f);
+              atan2f((float)(sea_x - cam_x), (float)(sea_z - cam_z)), -0.18f);
+        if (!recenter_caches(game)) return -2;
+    } else if (strcmp(name, "cave") == 0 || strcmp(name, "cave-torch") == 0) {
+        /* Underground. The camera stands in a pocket whose roof is solid, so
+           the frame is stone, no sky and no direct sunlight. It is aimed down
+           the longest open axis, because a cave scene that looks at the wall
+           one block ahead shows nothing about how a cave reads.
+
+           Two scenes, one pocket. `cave` is the unlit reference: sky light is
+           0 down here and the ambient floor is 10%, so a stone face renders at
+           about 7 of 255 and the frame is essentially black. That is the honest
+           picture of an unlit cave, and it is the BEFORE of the torch pair.
+           `cave-torch` adds the light source, which is what the era's caves
+           looked like in practice — a cave was lit in order to be seen — and
+           it is the frame that shows stone, depth and "little light".
+
+           The pocket comes from the oracle, so neither scene depends on what
+           happens to be streamed. */
+        const int want_torch = strcmp(name, "cave-torch") == 0;
+        int cx = -1, cy = 0, cz = -1, best_dir = 0;
+        if (!find_cave_pocket(game, &cx, &cy, &cz, &best_dir)) {
+            fputs("no cave pocket found for the cave scene\n", stderr);
+            return -1;
+        }
+        {
+            static const int DX[4] = {1, -1, 0, 0};
+            static const int DZ[4] = {0, 0, 1, -1};
+            place(game, (float)cx + 0.5f, (float)cy, (float)cz + 0.5f,
+                  atan2f((float)DX[best_dir], (float)DZ[best_dir]), 0.0f);
+        }
+        if (!recenter_caches(game)) return -2;
+        /* Write the lamp cell in BOTH scenes, explicitly, every run.
+         *
+         * The harness runs against a real save directory (`build/tests/`), so
+         * `world_set_block` is persisted to a region file. The first
+         * `cave-torch` run therefore left a torch on disk, and every later run
+         * — `cave` included — loaded it back. The two scenes came out
+         * byte-identical, `world_get_light` agreed to the digit, and it looked
+         * exactly like a broken functional-lighting path rather than like a
+         * scene that had been contaminated by its own previous run.
+         *
+         * The rule this generalises to: a scene that edits a block must write
+         * every cell it depends on, so it is idempotent against whatever the
+         * last run saved. `cave` writes air there (clearing a leftover), and
+         * `cave-torch` writes the torch. */
+        {
+            static const int DX[4] = {1, -1, 0, 0};
+            static const int DZ[4] = {0, 0, 1, -1};
+            const int tx = cx + DX[best_dir] * 3;
+            const int tz = cz + DZ[best_dir] * 3;
+            const uint8_t want = want_torch ? BLOCK_TORCH : BLOCK_AIR;
+            if (game_set_block(game, tx, cy, tz, want) != WORLD_ACCESS_OK) {
+                fputs("could not write the cave lamp cell\n", stderr);
+                return -1;
+            }
+            /* Relight the column. `world_set_block` only marks it dirty; the
+               light volume is rebuilt by the stream step. Pumping here is what
+               makes the lamp visible — without it the block is in the world and
+               the light is not, a state a player never sees. Pumped with
+               `pump_stream`, not `recenter_caches`: the latter requests the
+               window again, which reloads the column from the generator and
+               discards the edit. */
+            if (!pump_stream(game, 4000)) return -2;
+        }
+    } else if (strcmp(name, "village") == 0) {
+        /* A settlement. The generator places villages as a seed-deterministic
+           feature, so the scene asks the feature table rather than hunting for
+           cobblestone in the block stream: `worldgen_features_for_chunk`
+           returns the anchor, and the camera stands outside the footprint
+           looking in. */
+        int vx = -1, vz = -1;
+        for (int cz2 = 0; cz2 < WORLD_DEPTH / 16 && vx < 0; ++cz2) {
+            for (int cx2 = 0; cx2 < WORLD_WIDTH / 16 && vx < 0; ++cx2) {
+                WorldFeature feats[WORLDGEN_FEATURE_LIMIT];
+                const size_t n = worldgen_features_for_chunk(
+                    game->seed, MINENANO_WORLDGEN_VERSION, cx2, cz2, feats);
+                for (size_t i = 0; i < n; ++i) {
+                    if (feats[i].type != FEATURE_VILLAGE) continue;
+                    vx = feats[i].anchor_x;
+                    vz = feats[i].anchor_z;
+                    break;
+                }
+            }
+        }
+        if (vx < 0) {
+            fputs("no village found for the village scene\n", stderr);
+            return -1;
+        }
+        /* Stand outside the 16-block footprint, well back and eight blocks up,
+           on a column open to the sky, and look at the anchor so the houses,
+           the farm and the lanes sit in the middle field under open sky. The
+           first version stood at 20 blocks and a house filled half the frame:
+           a settlement only reads as one when more than one building is in
+           shot. */
+        int cam_x = vx, cam_z = vz, cam_h = surface_h(game, vx, vz);
+        {
+            int found = 0;
+            for (int r = 34; r <= 52 && !found; r += 2) {
+                static const int DX[8] = {1, 1, 0, -1, -1, -1, 0, 1};
+                static const int DZ[8] = {0, 1, 1, 1, 0, -1, -1, -1};
+                for (int d = 0; d < 8 && !found; ++d) {
+                    const int x = vx + DX[d] * r, z = vz + DZ[d] * r;
+                    if (x < 8 || z < 8 || x >= WORLD_WIDTH - 8 ||
+                        z >= WORLD_DEPTH - 8)
+                        continue;
+                    const int h = surface_h(game, x, z);
+                    if (!box_is_air(game, x, h + 1, z, 1, 7, 1)) continue;
+                    cam_x = x;
+                    cam_z = z;
+                    cam_h = h;
+                    found = 1;
+                }
+            }
+        }
+        place(game, (float)cam_x + 0.5f, (float)cam_h + 8.0f,
+              (float)cam_z + 0.5f,
+              atan2f((float)(vx - cam_x), (float)(vz - cam_z)), -0.20f);
         if (!recenter_caches(game)) return -2;
     } else if (strcmp(name, "overlook") == 0) {
         /* Postcard panorama: the highest GRASS column of the world (a stone

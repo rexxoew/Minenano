@@ -37,6 +37,34 @@ an original, clean-room C implementation of a feature, and any such
 specification must name this audit and its limits. A local read-only checkout
 for that work lives in the gitignored `build/ref-2010-rust-rewrite-mashup`.
 
+## BETA173 palette pass — provenance
+
+The palette pass (`docs/BETA173_PALETTE_PASS.md`) changed only
+`scripts/generate_texture_atlas.py`, and every texel it produces is still
+generated from that file's own deterministic hash helpers. No external asset was
+downloaded, converted, sampled or bundled; no JAR was opened or extracted; no
+third-party source was read or translated for it. The Beta 1.7.3 references were
+used as an **art-direction target only** — saturation, luminance and the
+contrast *relationships* between grass, soil, stone, foliage and water — and
+each of those relationships was then re-derived as a number inside this
+project's own texture space (`mean albedo` per tile, tabulated in the report).
+
+The one number that is quoted from the era rather than invented is the average
+luminance of its `grass_top` texture (about 0.57 of white), and it is quoted as a
+*measurement of a look*, not as data: the palette's detail layer sits at 0.65,
+which is this project's own choice for a 240×240 transflective panel.
+
+Consequence for review: nothing in this pass adds a licensing question. If a
+future pass ever does use an external reference asset, this file must record its
+origin and licence before it is committed.
+
+The leaves sub-change of this pass was **reverted by art-direction decision**
+(`docs/BETA173_PALETTE_PASS.md` §7.2): the new leaf RGB, mottle and cutout were
+rejected and the pre-pass leaf art restored, so the shipping leaf tiles are
+byte-identical to the ones that predate the pass. This is a reversal *within*
+this project's own generated art and introduces no new asset, third-party source
+or provenance question; it is recorded here only so the record is complete.
+
 Minenano is an independent voxel game and is not affiliated with Mojang or
 Microsoft. “Minecraft” is used only to describe the requested genre and the
 research candidates in these notes.

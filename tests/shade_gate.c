@@ -202,6 +202,13 @@ int main(int argc, char **argv) {
     Game game;
     memset(&game, 0, sizeof(game));
     if (!game_init(&game, 0x51ed2701u)) { free(fb.pixels); return 5; }
+    /* Shipping defaults, as `game_load_settings` sets them. Functional lighting
+       changes no hit and no sky or haze pixel, but it is what the device shows,
+       and a gate that ran with it off would not be exercising the shading path
+       the player gets. */
+    game.settings.lighting = 1;
+    game.settings.render_dist = RENDER_DIST_NORMAL;
+    game_apply_lighting(&game);
     for (int i = 0; i < 300000; ++i) {
         const WorldStepResult r = game_load_progress(&game);
         if (r == WORLD_STEP_READY || r == WORLD_STEP_ERROR) break;
@@ -264,6 +271,87 @@ int main(int argc, char **argv) {
         CHECK(k1 == k2);
         CHECK(z1 == z2);
     }
+
+    /* BETA173 lighting pass 1. The claim the two-build run used to make is
+       asserted here instead, in one process, so it cannot rot: the pass-1
+       per-orientation factors and the pre-pass ones must produce the same
+       landing map, the same source map, the same sky pixels and the same haze
+       pixels, and may differ only in the colour of the terrain they shade.
+       A mismatch on `land` or `src` means the factors moved a hit, which they
+       cannot: they are read after the DDA has already decided everything.
+       `sky` and `haze` are the sky by construction and must not move either —
+       the top-face factor is 1.00 in both sets, so even the one orientation
+       the change leaves alone is checked against itself. */
+    int lighting_frame_moved = 0;
+    for (int i = 0; i < POSE_COUNT; ++i) {
+        uint32_t f1 = 0, l1 = 0, s1 = 0, k1 = 0, z1 = 0;
+        uint32_t f2 = 0, l2 = 0, s2 = 0, k2 = 0, z2 = 0;
+        size_t counts[8];
+        voxel_renderer_set_face_shade_pass1(1);
+        if (draw_pose(&game, &fb, &poses[i], size, size, &f1, &l1, &s1, &k1,
+                      &z1, counts))
+            return 6;
+        voxel_renderer_set_face_shade_pass1(0);
+        if (draw_pose(&game, &fb, &poses[i], size, size, &f2, &l2, &s2, &k2,
+                      &z2, counts))
+            return 6;
+        voxel_renderer_set_face_shade_pass1(1);
+        if (l1 != l2 || s1 != s2 || k1 != k2 || z1 != z2) {
+            (void)fprintf(stderr,
+                          "lighting pass1 moved something it must not on pose "
+                          "%s: land %s src %s sky %s haze %s\n",
+                          poses[i].name, l1 == l2 ? "ok" : "MOVED",
+                          s1 == s2 ? "ok" : "MOVED", k1 == k2 ? "ok" : "MOVED",
+                          z1 == z2 ? "ok" : "MOVED");
+            return 7;
+        }
+        if (f1 != f2) ++lighting_frame_moved;
+    }
+    (void)printf("lighting pass1: land/src/sky/haze identical on all %d poses; "
+                 "frame moved on %d of them\n",
+                 POSE_COUNT, lighting_frame_moved);
+    CHECK(lighting_frame_moved > 0);
+
+    /* BETA173 fog pass. Same structure, different expectation, and the
+       difference is the point:
+         - `land` and `src` must be identical. The fog law is applied after the
+           DDA has decided what a ray hit and where, so it cannot move a hit.
+         - `sky` must be identical. A MISS pixel is the sky, sampled from the
+           ray direction; the fog law is not in that path.
+         - `haze` is EXPECTED to move, and it is the only one. A haze pixel is
+           BLOCK_UNLOADED shaded with the fog colour at its own distance, so
+           the fog law is precisely what it computes — a fog change that left
+           `haze` untouched would not have changed anything at all. */
+    int fog_frame_moved = 0, fog_haze_moved = 0;
+    for (int i = 0; i < POSE_COUNT; ++i) {
+        uint32_t f1 = 0, l1 = 0, s1 = 0, k1 = 0, z1 = 0;
+        uint32_t f2 = 0, l2 = 0, s2 = 0, k2 = 0, z2 = 0;
+        size_t counts[8];
+        voxel_renderer_set_fog_legacy(0);
+        if (draw_pose(&game, &fb, &poses[i], size, size, &f1, &l1, &s1, &k1,
+                      &z1, counts))
+            return 6;
+        voxel_renderer_set_fog_legacy(1);
+        if (draw_pose(&game, &fb, &poses[i], size, size, &f2, &l2, &s2, &k2,
+                      &z2, counts))
+            return 6;
+        voxel_renderer_set_fog_legacy(0);
+        if (l1 != l2 || s1 != s2 || k1 != k2) {
+            (void)fprintf(stderr,
+                          "fog law moved something it must not on pose %s: "
+                          "land %s src %s sky %s\n",
+                          poses[i].name, l1 == l2 ? "ok" : "MOVED",
+                          s1 == s2 ? "ok" : "MOVED", k1 == k2 ? "ok" : "MOVED");
+            return 8;
+        }
+        if (f1 != f2) ++fog_frame_moved;
+        if (z1 != z2) ++fog_haze_moved;
+    }
+    (void)printf("fog pass: land/src/sky identical on all %d poses; frame "
+                 "moved on %d, haze moved on %d (expected)\n",
+                 POSE_COUNT, fog_frame_moved, fog_haze_moved);
+    CHECK(fog_frame_moved > 0);
+    CHECK(fog_haze_moved > 0);
 
     voxel_renderer_set_landing_map(0);
     voxel_renderer_set_source_map(0);

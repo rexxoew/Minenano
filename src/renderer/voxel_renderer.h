@@ -491,6 +491,24 @@ void voxel_renderer_set_column_range_skip(int enabled);
 #ifdef MINENANO_TESTING
 void voxel_renderer_set_column_reuse(int enabled);
 #endif
+/* BETA173 lighting pass 1: the per-orientation factors (default ON, the
+   shipping behaviour). Off restores the pre-pass factor set exactly — top
+   1.00 / N-S 0.84 / E-W 0.68 / bottom 0.52 — so the lighting report and the
+   interleaved cost A/B can put both sets in one process. Only a test build
+   has the setter; shipping compiles the branch out and reads the new table
+   as a constant. */
+#ifdef MINENANO_TESTING
+void voxel_renderer_set_face_shade_pass1(int enabled);
+#endif
+/* BETA173 fog pass: the fog curve (default ON, the shipping behaviour). Off
+   restores the pre-pass linear law — `fog = distance / fog_distance` with no
+   start offset — so the fog report and the A/B captures can put both laws in
+   one process. The fog *distance* is not part of this switch: the end of the
+   fog is what hides the cache edge by construction, and it does not move.
+   Only a test build has the setter. */
+#ifdef MINENANO_TESTING
+void voxel_renderer_set_fog_legacy(int enabled);
+#endif
 /* SHADE_REST profile detail timers (measurement only): while on, the draw
    loop arms 1 pixel in 64 for timed shade regions. Test builds only. */
 void voxel_renderer_set_shade_detail(int enabled);

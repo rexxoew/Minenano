@@ -9,15 +9,18 @@ reference for scope, not evidence that all Beta blocks are implemented. See
 
 ## Current milestone
 
-- **Playable foundation — implemented:** bounded 128x48x128 seeded world,
-  software voxel renderer, mining/placement, movement and swimming, pause menu,
-  paginated block inventory, original texture atlas, sky/day-night cycle, and
-  version-10 saves with migration from v5–v9.
+- **Playable foundation — implemented:** finite **864 x 864 x 128** seeded world
+  (54 x 54 chunk columns of 16x16), software voxel renderer, mining/placement,
+  movement and swimming, pause menu, paginated block inventory, original texture
+  atlas, sky/day-night cycle, and **MNR2 persistence** (`world.dat` manifest +
+  `r.<rx>.<rz>.mnr` region files; format version 2) in place of the legacy v12
+  full-map save. Legacy v5-v12 saves are **never read, written or deleted** — the
+  migration chain is recorded history, not a live path.
 - **Input recovery and mining progression — implemented in source:**
   menu/inventory navigation fixes, RG Nano modifier hints, separate material
   counts, sticks, four pickaxe tiers, a contextual furnace and tier-gated drops.
   Save v11 stores tool/material fields plus up to 16 sparse furnace records;
-  save versions v5–v10 migrate. Automated host logic/world/collision and sky
+  save versions v5-v10 migrate. Automated host logic/world/collision and sky
   suites pass; the physical RG Nano has not been tested.
 - **Contextual recipe browser — implemented in source:** use Select while
   targeting a crafting table to open recipe-first crafting with a 3x3 preview;
