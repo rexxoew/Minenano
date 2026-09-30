@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Capture the LEAVES REVERT A/B: the palette-pass leaf art against the art
-# direction's restored leaf art.
+# Capture the LEAVES REVERT A/B: the atlas from BEFORE the palette pass against
+# the shipping atlas.
 #
 # Art-direction decision (see docs/BETA173_PALETTE_PASS.md): the new leaves were
 # REJECTED and the old ones restored. Everything else in the palette pass stays.
@@ -10,12 +10,21 @@
 # change. The atlas is a runtime input (`voxel_renderer_load_atlas`), so this is
 # the same "one binary, one flag" contract the scene gate uses.
 #
-#   arm PALETTE  = the palette-pass atlas (new leaves, 1-in-18 cutout)
-#   arm RESTORED = the shipping atlas now on disk (old leaves, 1-in-11 cutout)
+#   arm A (before) = the atlas from BEFORE the palette pass: old leaves AND the
+#                    old non-leaf colours. It is the only pre-revert atlas
+#                    preserved on disk; the atlas carrying the REJECTED new
+#                    leaves was overwritten when the revert was applied and was
+#                    not kept, so this pair does NOT isolate the leaf art alone
+#                    — it differs in the leaves AND the P0/P1 colour set.
+#   arm B (after)  = the shipping atlas: restored old leaves, 1-in-11 cutout,
+#                    new P0/P1 colours. Identified independently of any label:
+#                    tile 6 has 16 alpha-0 texels, exactly what leaf_hole(span
+#                    11) produces.
 #
-# The palette leaf atlas is preserved at build/beta173/leaves-AB-palette.ppm;
-# it was byte-compared against the shipping atlas and differs by exactly the
-# leaf tiles 6/124/125 plus the intended P0/P1 materials.
+# The shipping leaf art is proved by REGENERATION, not by this pair: running
+# scripts/generate_texture_atlas.py does not change a single byte of
+# assets/minenano-atlas.ppm (hash 10276b1b1800418c... before and after), and the
+# regenerated tile 6 carries the 16 alpha-0 texels of leaf_hole(span 11).
 #
 # Usage: bash scripts/beta173_leaves_revert.sh [size]
 #
@@ -25,13 +34,13 @@ set -u
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 SIZE="${1:-240}"
 EXE="$ROOT/build/tests/render_preview.exe"
-ATLAS_PALETTE="$ROOT/build/beta173/leaves-AB-palette.ppm"
-ATLAS_RESTORED="$ROOT/build/beta173/leaves-AB-restored.ppm"
+ATLAS_BEFORE="$ROOT/build/beta173/leaves-AB-palette.ppm"
+ATLAS_AFTER="$ROOT/build/beta173/leaves-AB-restored.ppm"
 FACE_SHADE=1
 FOG_LEGACY=0
 PY="${PYTHON:-python}"
 
-for f in "$EXE" "$ATLAS_PALETTE" "$ATLAS_RESTORED"; do
+for f in "$EXE" "$ATLAS_BEFORE" "$ATLAS_AFTER"; do
   if [ ! -f "$f" ]; then echo "MISSING $f" >&2; exit 2; fi
 done
 
@@ -88,11 +97,11 @@ capture() {
   return $fail
 }
 
-echo "== arm PALETTE (palette-pass leaves) =="
-capture before "$ATLAS_PALETTE"
+echo "== arm A / before (atlas from before the palette pass) =="
+capture before "$ATLAS_BEFORE"
 p=$?
-echo "== arm RESTORED (old leaves, shipping) =="
-capture after "$ATLAS_RESTORED"
+echo "== arm B / after (shipping atlas) =="
+capture after "$ATLAS_AFTER"
 r=$?
 if [ $p -ne 0 ] || [ $r -ne 0 ]; then exit 1; fi
 

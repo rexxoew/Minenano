@@ -279,15 +279,35 @@ A experiência de §5.1 foi rodada com o instrumento **`tests/leaves_probe.c`**
 apenas o atlas entre as passagens, e imprime os contadores de geometria do DDA.
 Os dois braços são:
 
-- **A** = `build/beta173/leaves-AB-palette.ppm` — as folhas do passe de paleta
-  (RGB novo **e** cutout 1-em-18);
-- **B** = `build/beta173/leaves-AB-restored.ppm` — as folhas antigas restauradas
-  (RGB antigo **e** cutout 1-em-11), que é o que está no envio.
+- **A** = `build/beta173/leaves-AB-palette.ppm` — o atlas **de antes do passe de
+  paleta** (folhas antigas e cores antigas fora das folhas). É o único atlas do
+  passe que ficou preservado em disco; o atlas com as folhas novas foi
+  **sobrescrito** quando a reversão foi aplicada, e não foi guardado.
+- **B** = `build/beta173/leaves-AB-restored.ppm` — o atlas **de envio** (folhas
+  antigas restauradas, cutout 1-em-11, cores P0/P1 novas fora das folhas).
 
-Comparação byte a byte dos dois atlas, por tile: **diferem exatamente nos tiles
-`6, 124, 125` (as folhas) mais o conjunto P0/P1 pretendido** (`0,1,2,3,4,5,7,8,
-9,10,13,23,48,61,62,67`). Os tiles de folha são **byte a byte idênticos** ao
-atlas de antes do passe de paleta — a reversão é provada, não afirmada.
+**Leitura correta deste A/B, e o seu limite.** Como o atlas das folhas rejeitadas
+não foi preservado, os dois braços disponíveis **não** isolam a arte das folhas
+como §5.1 previa: eles diferem nas folhas *e* no conjunto P0/P1. O que este par
+mede, portanto, é a soma "reversão das folhas + passe de paleta" — e é por isso
+que os tiles que diferem entre A e B são muitos.
+
+A **identificação das folhas**, essa sim, é exata e independente: contando os
+texels com alfa 0 no tile 6, o braço **B tem 16 buracos**, que é exactamente o
+que a `leaf_hole` com `span 11` (o valor de envio) produz — reproduzido a partir
+da própria função do gerador. A cobertura de envio é portanto a **antiga**.
+Verificação directa da arte de envio: regenerar o atlas com
+`python scripts/generate_texture_atlas.py` **não altera um byte** (hash
+`10276b1b1800418c…`, antes e depois) — o atlas commitado é literalmente o que o
+gerador de `span 11` produz.
+
+> **Correcção de registo.** Uma versão anterior desta secção descrevia o braço A
+> como "as folhas do passe de paleta" e afirmava que os tiles de folha eram
+> "byte a byte idênticos" ao atlas de antes do passe. **As duas frases estavam
+> erradas** para este par de ficheiros: A é o atlas de antes do passe (folhas
+> antigas), e ele difere de B também nas folhas. A conclusão prática não muda —
+> o envio tem as folhas antigas, provado acima por regeneração — mas a etiqueta
+> e a prova estavam trocadas e ficam corrigidas aqui.
 
 ```bash
 build/tests/leaves_probe.exe \
@@ -295,7 +315,7 @@ build/tests/leaves_probe.exe \
   build/beta173/leaves-AB-restored.ppm forest 240 1
 ```
 
-| cena | contador | A (paleta) | B (restaurada) | B−A |
+| cena | contador | A (antes do passe) | B (envio) | B−A |
 |---|---|---:|---:|---:|
 | **forest** | `ray` | 57.600 | 57.600 | **0** |
 | | `cells_lod0` | 686.365 | 689.726 | **+3.361 (+0,49%)** |
@@ -311,16 +331,18 @@ build/tests/leaves_probe.exe \
 | | `sh_tex` | 57.600 | 57.600 | 0 |
 
 **A assinatura é exatamente a esperada, e o controle negativo é limpo.** Em
-`forest`, com o cutout 1-em-11 restaurado, há mais texels de copa que são
-buracos: o raio testa mais texels (`cutout_tests` +817), **atravessa mais**
-(`air` +2.409), anda mais células (`cells_lod0` +3.361) e acaba pousando em mais
-superfície sólida atrás da copa (`solid` +952). O conjunto de raios é idêntico
-(`ray` +0).
+`forest`, o braço de envio (folhas antigas, cutout 1-em-11) tem mais texels de
+copa que são buracos: o raio testa mais texels (`cutout_tests` +817),
+**atravessa mais** (`air` +2.409), anda mais células (`cells_lod0` +3.361) e
+acaba pousando em mais superfície sólida atrás da copa (`solid` +952). O conjunto
+de raios é idêntico (`ray` +0).
 
 **Nas cenas sem folhas, nada se move:** `sky` e `cave` dão `cells_lod0` e
 `sh_tex` **exatamente iguais**. `grass` move 132 células (0,03%), que é o pouco
-de copa que ela alcança ao longe. Isto é a prova de que a mudança de geometria
-está **localizada no cutout das folhas e em mais nada** — não há segunda causa.
+de copa que ela alcança ao longe. Isto é o que localiza a mudança de geometria
+**no cutout das folhas** e mostra que ela não tem segunda causa — a identidade
+`sky`/`cave` é o que sustenta a atribuição, e essa parte vale independentemente
+de os braços carregarem também a diferença de cor fora das folhas.
 
 **Consequência para a decisão:** o `cells_lod0` de `forest` **não** voltou a
 723.015 porque 723.015 era o número com o cutout *antigo* medido num contexto de
