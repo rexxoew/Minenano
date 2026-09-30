@@ -1,5 +1,37 @@
 # COLUMN RANGE AIR SKIP — protótipo controlado: **A ADOPTED** (2026-09-29)
 
+> ## ATUALIZAÇÃO 2026-09-29 (mesmo dia) — **adotado SÓ NO PRESET FAR**
+>
+> O título acima ("ADOPTED") está incompleto. O skip foi embarcado com
+> `lod0_column_range_skip_enabled = 1` para **todos** os presets, e isso é uma
+> regressão grande em SHORT e NORMAL. Medido agora, no host, A/B intercalado
+> (mesma cena, mesma pose, 15 repetições, mediana, flags de shipping, 5 cenas):
+>
+> | preset (steps/fog) | colrange OFF | colrange ON | delta |
+> |---|---:|---:|---:|
+> | SHORT (18/9) | 14–16 ms | 24–38 ms | **+58% a +125%** |
+> | NORMAL (30/15) | 18–25 ms | 25–38 ms | **+16% a +49%** |
+> | FAR (240/96) | 16–27 ms | 15–25 ms | −0,1% a −11% |
+>
+> **Causa.** Uma célula pulada não é de graça: a simulação a percorre, um passo
+> de DDA por célula, e continua percorrendo enquanto a célula está fora da
+> faixa — inclusive muito além do fog, onde o pixel já é a cor do fog. No FAR
+> (240 steps / 96 blocos de fog) essa troca compensa. Em SHORT e NORMAL o walk
+> não pulado cobre poucas células antes de terminar, então a simulação é
+> trabalho puro a mais. É exatamente o mesmo motivo pelo qual o *section skip*
+> já era preset-gated (`render_dist_presets[].skip_empty`, FAR só).
+>
+> **Correção.** O ramo passou a exigir também `section_skip`
+> (`src/renderer/voxel_renderer.c`), ou seja, roda só onde o preset o liga —
+> FAR — e onde o *setter* de teste o liga. `tests/column_range_gate.c` mantém
+> `voxel_renderer_set_section_skip(1)` no seu `shipping_config`, então o gate de
+> 0 px e o A/B de custo continuam rodando exatamente como antes. Depois da
+> correção: SHORT −1,2% a +0,1%, NORMAL −0,1% a +0,4%, FAR inalterado.
+>
+> O resto deste documento continua válido: a execução é bit-exata (0 px sobre
+> as 13 cenas, confirmado de novo numa varredura de câmera cruzando fronteiras
+> de chunk em passos de 0,25 bloco), e no FAR o ganho é real.
+
 **Pergunta da fase:** podemos certificar por (x,z) `[min_y,max_y]` o vazio fora da
 faixa e pular só sequência comprovadamente vazia por simulação stepwise
 bit-exata, sem mudar a imagem?

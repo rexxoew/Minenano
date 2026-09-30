@@ -382,6 +382,15 @@ typedef struct {
     uint64_t ns_sh_tint;
     uint64_t ns_sh_core;
     uint64_t ns_sh_haze;
+    /* FASE tint/AO attribution. `colreuse_ao` counts `face_ao` calls that read
+       the hit's already-resolved column instead of resolving the face-adjacent
+       one; `colreuse_biome` counts `biome_read` calls that read the resolved
+       column's mask instead of calling `world_get_biome`. Their sum is exactly
+       the number of `world_lookups` the reuse removes, which is what lets the
+       counter drop be attributed rather than assumed. Test builds only.
+       Appended last. */
+    uint64_t colreuse_ao;
+    uint64_t colreuse_biome;
 } LodStats;
 void voxel_renderer_reset_lod_stats(void);
 void voxel_renderer_get_lod_stats(LodStats *out);
@@ -474,6 +483,14 @@ void voxel_renderer_set_section_entry_vertical(int enabled);
 /* Column-range air skip (FASE column-range, PROTOTYPE default OFF). Test-only
    setter; flag outside the guard (folds away). */
 void voxel_renderer_set_column_range_skip(int enabled);
+/* Column reuse for contact shading and biome tint (FASE tint/AO, default ON).
+   The two callers read the column `shade_hit` already resolved instead of
+   resolving it again; off restores the two extra resolves per shaded pixel, so
+   the 0-px gate and the interleaved cost A/B differ in this flag only.
+   Test-only setter; the flag itself is outside the guard (folds away). */
+#ifdef MINENANO_TESTING
+void voxel_renderer_set_column_reuse(int enabled);
+#endif
 /* SHADE_REST profile detail timers (measurement only): while on, the draw
    loop arms 1 pixel in 64 for timed shade regions. Test builds only. */
 void voxel_renderer_set_shade_detail(int enabled);

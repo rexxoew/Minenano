@@ -1,5 +1,144 @@
 # Changelog
 
+## Iteration 52 — FASE tint/AO: `face_ao` e `biome_tint` reusam a coluna do hit (2026-09-29)
+
+`shade_hit` resolve a coluna do hit uma vez, em `hit_view`. `face_ao` resolvia
+a coluna da célula adjacente à face **de novo**, e `biome_tint` chamava
+`world_get_biome` para o próprio pixel e para os quatro vizinhos a ±2 blocos —
+que resolve a coluna por dentro. O acessador vizinho `face_light_level` já
+reusava a view sob a guarda `(px >> 4) == view.chunk_x`; os outros dois não.
+
+`world_get_biome` e `world_resolve_column` fazem as mesmas checagens (bounds,
+slot, READY, chunk) e `world_get_biome` termina lendo **o mesmo array** que a
+view aponta, no mesmo índice — então, sob a guarda de mesmo chunk, a leitura
+direta é o mesmo byte. `face_ao` é o caso análogo: a célula adjacente está a
+±1 bloco do hit e só sai da coluna cruzando a borda do chunk.
+
+**Medido, com atribuição fechada.** Gate de 13 cenas, FAR 240, HUD off:
+**0 px divergentes, delta máximo de canal 0, landing map idêntico, source map
+idêntico**. Dois contadores novos (`colreuse_ao`, `colreuse_biome`) contam
+onde o reuso dispara, e
+`Δworld_lookups − (colreuse_ao + colreuse_biome) = 0` em **todas as 13 cenas** —
+a queda do contador é atribuída, não assumida.
+
+| | |
+|---|---|
+| `world_lookups` por pixel residente | −4,60 (`grass`) a −1,00 (`beach`, sem pixel de grama) |
+| mediana das deltas de draw, 13 cenas | **−1,58%** |
+| pior cena | **−6,43%** (`grass`) |
+| cenas mais rápidas | **11/13**; as duas restantes têm 0 pixel residente e ficam em ±0,05% |
+
+O que sai é a **resolução duplicada**; as quatro sondas de AO e a matemática do
+tint continuam — por isso o shade cai ~10% na cena de grama, e não os ~12% que
+a região AO+tint custa.
+
+Suíte rápida **75,4 s, zero falhas**; ARMv7 rebuilda. Relatório completo, CSVs,
+diff visual e contadores em `docs/BIOME_TINT_FACE_AO_REPORT.md`.
+
+## Iteration 51 — auditoria do port + dois glifos que faltavam e o retículo (2026-09-29)
+
+`docs/PORT_AUDIT_2026-09-29.md` é a auditoria completa (usabilidade num painel
+de 1,54", FPS, gráficos), com tudo marcado MEDIDO ou PROJEÇÃO. Quatro coisas
+saíram dela como correção imediata:
+
+**1. Faltavam os glifos `/` e `+`.** `glyph_for` cobre dígitos, A–Z e
+`[ ] > < - .`; qualquer outro caractere devolve `NULL` e **desenha nada mas
+avança o cursor 4 px** — um buraco silencioso. Uma varredura de todas as
+strings do renderizador achou `/` em quatro lugares visíveis e `+` em um:
+
+| string | o que aparecia |
+|---|---|
+| `"%s %s %u/%u"` (durabilidade, HUD scale 2, sempre visível) | `DIA PICK 1562 1562` |
+| `"%s %02u/%02u"` e `"%u/%u"` (ingredientes do craft) | `PLANKS 02 03` |
+| `"%d/%d COLUMNS"` (carregamento) | `12 25 COLUMNS` |
+| `"UPDN ITEMS L+R SLOT A PIN B CLOSE"` | `L R` |
+
+`glyph_for` agora também dobra minúsculas para maiúsculas antes do lookup: a
+fonte não tem minúsculas e nenhuma string de UI usa, mas uma que usasse perderia
+a letra em silêncio — uma classe inteira de defeito por uma linha.
+
+**2. O retículo sumia em terreno claro.** Era o único elemento do HUD sobre o
+mundo sem fundo, contra a regra que o próprio arquivo declara para todo rótulo.
+Uma cruz de 13 px, 1 px de espessura, sem contraste garantido: sobre neve,
+areia ou céu claro ela some — e é a mira da ação principal. Agora cada braço
+leva uma borda escura de 1 px (117 pixels escuros), em duas passadas para as
+bordas não comerem os pixels claros vizinhos.
+
+**3. Três achados medidos que ficam registrados como próximos passos.** O
+column-range skip já era preset-gated desde a Iteration 50; aqui ficaram
+medidos os outros:
+
+- **`biome_tint` + `face_ao` são ~12% do draw** numa cena de grama (AO 2,18 ms e
+  tint 1,42 ms de um shade de 5,69 ms; `sh_tint_eval` 37.576, `sh_ao` 37.480 com
+  149.920 sondas). A revisão paralela marcou isto como "não medido".
+- **A escada de resolução é a alavanca mais previsível:** 240→24,2 ms,
+  200→17,4, 176→13,3, 160→11,2, 144→9,5 (host, FAR, cena flat), quase linear em
+  pixels (0,360 de pixels → 0,39 de tempo). PROJEÇÃO para o aparelho a partir
+  dos 95,65 ms medidos a 240: ~37 ms ≈ 27 FPS a 144 — o FAR provavelmente não
+  fecha 30 FPS nem no fundo da escada.
+- **O LOD1 custa zero em SHORT e NORMAL** (A/B intercalado: −0,2% a +0,1%) e
+  +12% a +42% no FAR, porque o orçamento de 18/30 passos nunca alcança a borda
+  da janela detalhada. Fecha a hipótese "desligar o LOD1 nos presets curtos".
+
+Suíte rápida: **75,7 s, zero falhas**. ARMv7 rebuilda.
+
+## Iteration 50 — a regressão de FPS em SHORT/NORMAL, o horizonte e as estrelas (2026-09-29)
+
+Três correções, todas com medição antes/depois no host. Nenhuma toca worldgen,
+save, formato de arquivo ou controles.
+
+**1. O column-range skip era uma regressão grande em SHORT e NORMAL.**
+Ele foi embarcado ligado para todos os presets, mas só compensa onde o
+orçamento de raio é longo. Uma célula pulada não é de graça — a simulação a
+percorre passo a passo, e continua percorrendo além do fog, onde o pixel já é a
+cor do fog. A/B intercalado, 15 repetições, mediana, 5 cenas:
+
+| preset | antes (OFF) | depois (ON) | delta |
+|---|---:|---:|---:|
+| SHORT (18/9) | 14–16 ms | 24–38 ms | **+58% a +125%** |
+| NORMAL (30/15) | 18–25 ms | 25–38 ms | **+16% a +49%** |
+| FAR (240/96) | 16–27 ms | 15–25 ms | −0,1% a −11% |
+
+O ramo agora exige também `section_skip`, ou seja, roda só onde o preset o liga
+(FAR) e onde o setter de teste o liga. Depois: SHORT −1,2% a +0,1%, NORMAL
+−0,1% a +0,4%, FAR inalterado. `docs/COLUMN_RANGE_SKIP_REPORT.md`.
+
+**2. A geração de um chunk LOD1 recalculava as quatro alturas de superfície 64
+vezes.** Elas dependem só de `(x, z)`, mas o laço tinha `y` por fora e as
+recomputava para as 64 células empilhadas de cada coluna: 65.536 chamadas a
+`worldgen_surface_height` por chunk onde a derivação precisa de 1.024. O laço
+passou a `(x, z)` por fora. A/B intercalado, 3 rodadas, janela de 49 chunks:
+
+| | melhor | por chunk | média |
+|---|---:|---:|---:|
+| antes | 754 / 784 / 760 ms | 15,4–16,0 ms | 1312–1321 ms |
+| depois | 447 / 450 / 451 ms | 9,1–9,2 ms | 1028–1033 ms |
+
+**−40% no melhor, −22% na média**, e o hash do cache é idêntico. É esse burst
+que congela o frame por 3–5 frames seguidos a cada ~64 blocos andados — o
+"fica recarregando o chunk" da caminhada. O que **não** foi feito: baratear
+`worldgen_block_at` em si, que segue sendo a causa raiz do custo restante
+(`docs/LOD1_STREAM_AUDIT.md` §3.3).
+
+**3. As estrelas eram blocos de 6–10 px, e pioravam no zênite.** O hash era
+chaveado nos componentes crus da direção, escalados de forma independente. Perto
+do centro da vista uma "célula" cobria 6–10 px, e como o componente vertical
+para de variar perto do zênite, lá as células esticavam sem limite — o céu
+noturno enchia de lascas brancas do tamanho da lua. Agora o céu é cortado numa
+grade tipo cube-map (o eixo dominante escolhe a face, os outros dois componentes
+normalizados são as coordenadas de face) com ~0,29° por célula, ou seja **um
+pixel** a 240 px e 68° de FOV. `docs/images` intocado; captura em
+`build/night-sky-ab.png`.
+
+**Correção de instrumento.** O `hash_cache` do `tests/bench_lod.c` chamava
+`lod1_cell` com coordenadas locais da janela, mas a função recebe coordenadas
+globais — toda célula resolvia para `LOD1_UNKNOWN` e o hash era constante. A
+prova de byte-identidade que a revisão paralela citava (`8656b1d0…`) não provava
+nada: o mesmo valor sai para worldgen v3 e v4, que geram terreno diferente. O
+bench foi corrigido e a prova refeita (`cdcf9941a91d3a7a` antes e depois).
+
+Suíte rápida: **80,5 s, zero falhas**. ARMv7 rebuilda.
+
 ## Iteration 49 — suíte rápida: 24 min → 76 s (2026-09-29)
 
 `tests/run.ps1` agora tem dois níveis. O padrão é o portão que se roda a cada

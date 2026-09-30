@@ -265,7 +265,7 @@ static int lod0_vertical_skip_enabled = 0;
    constant); setter test-only. */
 static int lod0_section_entry_vertical_enabled = 1;
 
-/* Column-range air skip (FASE column-range, ADOPTED default ON).
+/* Column-range air skip (FASE column-range).
    Certificate per (x,z): [col_min,col_max] from world.c (any non-air counts
    as occupied). OUTSIDE = certified air, INSIDE = UNKNOWN (normal DDA).
    Execution is stepwise simulation BIT-EXACT to the single-cell path below
@@ -275,7 +275,25 @@ static int lod0_section_entry_vertical_enabled = 1;
    interval; never uses division/floor for the jump. Adoption invalidates
    ent_valid and refreshes the occupancy cache (like vsim). Outside the
    testing guard so the shipping loop reads a folded constant; setter is
-   test-only. */
+   test-only.
+
+   PRESET-GATED, and it must stay that way. The skip only pays where the ray
+   budget is long enough that the unskipped walk would have covered the same
+   ground anyway. A skipped cell is not free: the simulation walks it, one
+   DDA step per cell, and it keeps walking while the cell is outside the band
+   — past the fog, where the pixel is already the fog colour. On the FAR
+   preset (240 steps / 96-block fog) that trade wins; on SHORT (18/9) and
+   NORMAL (30/15) the walk covers a few cells before it stops, so the
+   simulation is pure added work. Measured interleaved on the host, five
+   scenes, median of 15 repetitions, ship flags:
+
+     SHORT   +58% to +125% frame time   NORMAL  +16% to +49%
+     FAR     -0.1% to -11%
+
+   So it rides the same `skip_empty` gate the section skip rides: FAR only.
+   `tests/column_range_gate.c` keeps `voxel_renderer_set_section_skip(1)` in
+   its shipping_config, so the mechanism is still reachable for the 0-px
+   gate and the A/B cost runs. */
 static int lod0_column_range_skip_enabled = 1;
 
 /* Partial-shape hit (FASE shapes). Outside the testing guard because the
@@ -283,6 +301,17 @@ static int lod0_column_range_skip_enabled = 1;
    Off is the pre-shape renderer, which is what the before/after image pair and
    the interleaved cost A/B compare against. */
 static int shape_hit_enabled = 1;
+
+/* Column reuse for the contact shading and the biome tint (FASE tint/AO).
+   On in every shipping build: both callers read the column `shade_hit` has
+   already resolved instead of resolving it a second time, and the reuse is
+   guarded by the same `(x >> 4) == view.chunk_x` test the neighbouring
+   accessors already use, so it is byte-identical rather than approximately
+   so. Off is the pre-change renderer — two extra `world_resolve_column` /
+   `world_get_biome` calls per shaded pixel — and is what the 0-px gate and
+   the interleaved cost A/B compare against. Outside the testing guard so the
+   shipping path reads a folded constant; the setter is test-only. */
+static int column_reuse_enabled = 1;
 
 #ifdef MINENANO_TESTING
 static LodStats lod_stats;
@@ -343,6 +372,11 @@ void voxel_renderer_set_section_entry_vertical(int enabled) {
 void voxel_renderer_set_column_range_skip(int enabled) {
     lod0_column_range_skip_enabled = enabled != 0;
 }
+#ifdef MINENANO_TESTING
+void voxel_renderer_set_column_reuse(int enabled) {
+    column_reuse_enabled = enabled != 0;
+}
+#endif
 /* SHADE_REST profile: detail timers run for 1 pixel in 64 while this master
    switch is on (diagnostic only: every increment and clock read compiles
    away outside test builds, and the colours never change). */
@@ -1101,7 +1135,7 @@ static void rectangle(Fbdev *fb, int x, int y, int width, int height,
 }
 
 static const uint8_t *glyph_for(char character) {
-    static const uint8_t glyphs[42][5] = {
+    static const uint8_t glyphs[44][5] = {
         {7,5,5,5,7}, {2,6,2,2,7}, {7,1,7,4,7}, {7,1,7,1,7},
         {5,5,7,1,1}, {7,4,7,1,7}, {7,4,7,5,7}, {7,1,1,1,1},
         {7,5,7,5,7}, {7,5,7,1,7},
@@ -1114,8 +1148,15 @@ static const uint8_t *glyph_for(char character) {
         {5,5,2,2,2}, {7,1,2,4,7},
         {3,2,2,2,3}, {6,2,2,2,6}, /* '[' and ']' */
         {4,2,1,2,4}, {1,2,4,2,1}, /* '>' and '<' */
-        {0,0,7,0,0}, {0,0,0,0,2}  /* '-' and '.' */
+        {0,0,7,0,0}, {0,0,0,0,2}, /* '-' and '.' */
+        {1,1,2,4,4}, {0,2,7,2,0}  /* '/' and '+' */
     };
+    /* Lowercase folds to uppercase. The font has no lowercase glyphs, and a
+       character with no glyph draws NOTHING while still advancing the cursor,
+       so a stray lowercase letter in a UI string used to leave a silent
+       4-px hole instead of an error. Folding removes the whole class. */
+    if (character >= 'a' && character <= 'z')
+        character = (char)(character - 'a' + 'A');
     if (character >= '0' && character <= '9') return glyphs[character - '0'];
     if (character >= 'A' && character <= 'Z')
         return glyphs[10 + character - 'A'];
@@ -1126,6 +1167,13 @@ static const uint8_t *glyph_for(char character) {
         case '<': return glyphs[39];
         case '-': return glyphs[40];
         case '.': return glyphs[41];
+        /* '/' and '+' are load-bearing: the equipped-tool label is
+           "DIA PICK 1562/1562", the craft pane reads "PLANKS 02/03" and the
+           loading screen "12/25 COLUMNS", and the inventory hint is
+           "UPDN ITEMS L+R SLOT A PIN B CLOSE". Without the two glyphs every
+           one of those drew a hole where the separator should be. */
+        case '/': return glyphs[42];
+        case '+': return glyphs[43];
         default: return NULL;
     }
 }
@@ -1332,6 +1380,36 @@ static void draw_health(Fbdev *fb, const Game *game) {
     rectangle(fb, left - 2, top - 2, width + 4, HEART_H + 4, 0x0d151d);
     for (int i = 0; i < HEALTH_HEARTS; ++i)
         draw_heart(fb, left + i * (HEART_W + gap), top, value - i * 2);
+}
+
+/* The aiming reticle. It is the one HUD element drawn straight over the world
+   with no backing bar, and at 240 px a 1-px light cross disappears against
+   snow, sand or a bright sky — the exact failure the dark bars exist to
+   prevent for every label. Each arm therefore gets a 1-px dark border first
+   (13 reticle pixels, 117 dark ones), so the cross reads on any terrain. The
+   colour still carries the targeting state (gold = a block is in reach,
+   white = nothing to act on). */
+static void draw_reticle(Fbdev *fb, uint32_t color) {
+    const int cx = fb->width / 2;
+    const int cy = fb->height / 2;
+    int px[13], py[13];
+    int count = 0;
+    for (int i = -3; i <= 3; ++i) {
+        if (i == 0) continue;
+        px[count] = cx + i;
+        py[count] = cy;
+        ++count;
+        px[count] = cx;
+        py[count] = cy + i;
+        ++count;
+    }
+    px[count] = cx;
+    py[count] = cy;
+    ++count;
+    for (int k = 0; k < count; ++k)
+        rectangle(fb, px[k] - 1, py[k] - 1, 3, 3, 0x0d151d);
+    for (int k = 0; k < count; ++k)
+        rectangle(fb, px[k], py[k], 1, 1, color);
 }
 
 static void draw_hotbar(Fbdev *fb, const Game *game) {
@@ -2194,34 +2272,54 @@ static int ao_probe(const Game *game, const WorldColumnView *view,
     return value != BLOCK_AIR;
 }
 
-static float face_ao(const Game *game, int axis, int step,
-                     int bx, int by, int bz) {
+static float face_ao(const Game *game, const WorldColumnView *hit_view,
+                     int resident, int axis, int step, int bx, int by,
+                     int bz) {
     int px = bx, py = by, pz = bz;
     if (axis == 0) px -= step;
     else if (axis == 1) py -= step;
     else pz -= step;
-    WorldColumnView view;
-    LOD_STAT_WORLD_LOOKUP();
-    const WorldAccess access =
-        world_resolve_column(game->world, px >> 4, pz >> 4, &view);
-    const int have_view = access == WORLD_ACCESS_OK;
-    const int unloaded = access == WORLD_ACCESS_UNLOADED;
+    /* The face-adjacent cell is within +/-1 of the hit, so it shares the
+       column `shade_hit` already resolved except when it crosses a chunk
+       border. Reuse that view there instead of resolving the same column a
+       second time. The guard is exact, not approximate: a resident view IS the
+       column `world_resolve_column` would hand back for those coordinates, and
+       the same `(px >> 4, pz >> 4)` test is what `ao_probe` and
+       `face_light_level` already use to read a view directly. Only the border
+       case resolves, and it resolves exactly as before. */
+    WorldColumnView fresh;
+    const WorldColumnView *view;
+    int have_view, unloaded;
+    if (column_reuse_enabled && resident && hit_view != NULL &&
+        (px >> 4) == hit_view->chunk_x && (pz >> 4) == hit_view->chunk_z) {
+        LOD_STAT_RAY(colreuse_ao);
+        view = hit_view;
+        have_view = 1;
+        unloaded = 0;
+    } else {
+        LOD_STAT_WORLD_LOOKUP();
+        const WorldAccess access =
+            world_resolve_column(game->world, px >> 4, pz >> 4, &fresh);
+        have_view = access == WORLD_ACCESS_OK;
+        unloaded = access == WORLD_ACCESS_UNLOADED;
+        view = &fresh;
+    }
     int n;
     if (axis == 0)
-        n = ao_probe(game, &view, have_view, unloaded, px, py + 1, pz) +
-            ao_probe(game, &view, have_view, unloaded, px, py - 1, pz) +
-            ao_probe(game, &view, have_view, unloaded, px, py, pz + 1) +
-            ao_probe(game, &view, have_view, unloaded, px, py, pz - 1);
+        n = ao_probe(game, view, have_view, unloaded, px, py + 1, pz) +
+            ao_probe(game, view, have_view, unloaded, px, py - 1, pz) +
+            ao_probe(game, view, have_view, unloaded, px, py, pz + 1) +
+            ao_probe(game, view, have_view, unloaded, px, py, pz - 1);
     else if (axis == 1)
-        n = ao_probe(game, &view, have_view, unloaded, px + 1, py, pz) +
-            ao_probe(game, &view, have_view, unloaded, px - 1, py, pz) +
-            ao_probe(game, &view, have_view, unloaded, px, py, pz + 1) +
-            ao_probe(game, &view, have_view, unloaded, px, py, pz - 1);
+        n = ao_probe(game, view, have_view, unloaded, px + 1, py, pz) +
+            ao_probe(game, view, have_view, unloaded, px - 1, py, pz) +
+            ao_probe(game, view, have_view, unloaded, px, py, pz + 1) +
+            ao_probe(game, view, have_view, unloaded, px, py, pz - 1);
     else
-        n = ao_probe(game, &view, have_view, unloaded, px + 1, py, pz) +
-            ao_probe(game, &view, have_view, unloaded, px - 1, py, pz) +
-            ao_probe(game, &view, have_view, unloaded, px, py + 1, pz) +
-            ao_probe(game, &view, have_view, unloaded, px, py - 1, pz);
+        n = ao_probe(game, view, have_view, unloaded, px + 1, py, pz) +
+            ao_probe(game, view, have_view, unloaded, px - 1, py, pz) +
+            ao_probe(game, view, have_view, unloaded, px, py + 1, pz) +
+            ao_probe(game, view, have_view, unloaded, px, py - 1, pz);
     float ao = 1.0f - 0.07f * (float)n;
     if (axis == 1 && step > 0) ao *= 0.88f; /* Y- faces sit in extra shade */
     if (ao < 0.55f) ao = 0.55f;
@@ -3901,7 +3999,7 @@ static int cast_impl(const Game *game, float rx, float ry, float rz,
                     }
                 }
             }
-        } else if (lod0_column_range_skip_enabled &&
+        } else if (section_skip && lod0_column_range_skip_enabled &&
                    view.col_min != NULL && view.col_max != NULL) {
             /* Column-range air skip, BIT-EXACT stepwise simulation.
                Safety: col_min/max are per-(x,z) global extremes over ALL Y
@@ -4471,6 +4569,31 @@ void voxel_renderer_set_biome_blend(int enabled) {
     biome_blend_enabled = enabled != 0;
 }
 
+/* One biome read. `world_get_biome` resolves the column — bounds, slot,
+   READY state, coordinate match — and then reads ONE byte of the same mask the
+   view points at, so reading the view directly is the same byte under the same
+   guard, and the guard is exactly the case where that resolve would have
+   succeeded. Returns 0 without writing `out` when the cell is not in the view
+   and the accessor refuses, which is what keeps the caller's own fallback (the
+   centre's biome for a neighbour, plains for the centre) intact.
+   The hit's own column is always the view (shade_hit resolved it for the same
+   coordinates), so the centre never resolves; the four +/-2 neighbours resolve
+   only when they cross a chunk border. */
+static int biome_read(const Game *game, const WorldColumnView *view,
+                      int resident, int x, int z, uint8_t *out) {
+    if (column_reuse_enabled && resident && view != NULL &&
+        (x >> 4) == view->chunk_x && (z >> 4) == view->chunk_z) {
+        LOD_STAT_RAY(colreuse_biome);
+        *out = view->biome[(z & 15) * WORLD_CHUNK_SIZE + (x & 15)];
+        return 1;
+    }
+    if (resident && game->world) LOD_STAT_WORLD_LOOKUP();
+    if (resident && game->world &&
+        world_get_biome(game->world, x, z, out) == WORLD_ACCESS_OK)
+        return 1;
+    return 0;
+}
+
 /* Biome tint for grass and leaves only. Reads the column's cached biome mask
    with an O(1) lookup; no noise runs in the per-pixel loop. `resident` says
    the hit is inside the detailed window: when it is not (the LOD1 horizon)
@@ -4483,16 +4606,13 @@ void voxel_renderer_set_biome_blend(int enabled) {
    single lookup, so flatland pays nothing. Unloaded/outside neighbours
    read as the centre column (never the plains default), so window borders
    do not smear inward. Pure function of resident world state. */
-static uint32_t biome_tint(const Game *game, uint8_t id, int bx, int bz,
-                           int resident) {
+static uint32_t biome_tint(const Game *game, const WorldColumnView *hit_view,
+                           int resident, uint8_t id, int bx, int bz) {
     const int is_leaf = id == BLOCK_LEAVES || id == BLOCK_BIRCH_LEAVES ||
                         id == BLOCK_SPRUCE_LEAVES;
     if (id != BLOCK_GRASS && !is_leaf) return 0u;
     uint8_t biome = (uint8_t)BIOME_PLAINS;
-    if (resident && game->world) LOD_STAT_WORLD_LOOKUP();
-    if (resident && game->world &&
-        world_get_biome(game->world, bx, bz, &biome) != WORLD_ACCESS_OK)
-        biome = (uint8_t)BIOME_PLAINS;
+    (void)biome_read(game, hit_view, resident, bx, bz, &biome);
     if (!resident || !game->world) {
         return is_leaf ? worldgen_leaf_tint(biome)
                        : worldgen_grass_tint(biome);
@@ -4507,9 +4627,8 @@ static uint32_t biome_tint(const Game *game, uint8_t id, int bx, int bz,
     int blended = 0;
     for (int i = 0; i < 4; ++i) {
         n[i] = biome;
-        if (world_get_biome(game->world, bx + DX[i], bz + DZ[i], &n[i]) !=
-            WORLD_ACCESS_OK)
-            n[i] = biome;
+        (void)biome_read(game, hit_view, resident, bx + DX[i], bz + DZ[i],
+                         &n[i]);
         if (n[i] != biome) blended = 1;
     }
     if (!blended) {
@@ -4692,7 +4811,8 @@ static uint32_t shade_hit(const Game *game, const VoxelSkyFrame *sky,
     if (resident) {
         LOD_STAT_RAY(sh_resident);
         LOD_STAT_RAY(sh_ao);
-        light *= face_ao(game, face_axis, face_step, hit_bx, hit_by, hit_bz);
+        light *= face_ao(game, &hit_view, resident, face_axis, face_step,
+                         hit_bx, hit_by, hit_bz);
     } else {
         LOD_STAT_RAY(sh_distant);
     }
@@ -4816,7 +4936,8 @@ static uint32_t shade_hit(const Game *game, const VoxelSkyFrame *sky,
     }
     LOD_STAT_RAY(sh_tint_eval);
     SH_T0();
-    const uint32_t tint = biome_tint(game, id, hit_bx, hit_bz, resident);
+    const uint32_t tint =
+        biome_tint(game, &hit_view, resident, id, hit_bx, hit_bz);
     if (tint != 0u && tint_covers(id, face_axis, face_step, tx, ty, textured)) {
         LOD_STAT_RAY(sh_tint_applied);
         /* Textured grass and foliage carry a neutral detail layer and get the
@@ -5320,14 +5441,7 @@ void voxel_renderer_draw(Fbdev *fb, const Game *game) {
     if (hud_enabled && !game->paused && !game->inventory_open &&
         !game->furnace_open && !game->crafting_open) {
         const uint32_t reticle_color = tgt_x >= 0 ? TEXT_GOLD : TEXT_WHITE;
-        const int cross_x = fb->width / 2;
-        const int cross_y = fb->height / 2;
-        for (int i = -3; i <= 3; ++i) {
-            if (i == 0) continue;
-            rectangle(fb, cross_x + i, cross_y, 1, 1, reticle_color);
-            rectangle(fb, cross_x, cross_y + i, 1, 1, reticle_color);
-        }
-        rectangle(fb, cross_x, cross_y, 1, 1, reticle_color);
+        draw_reticle(fb, reticle_color);
         /* Every HUD label sits on a dark bar: at 240x240 the sky and terrain
            behind it can be any brightness, and unbacked scale-1 text vanished
            against grass, sand or snow. */

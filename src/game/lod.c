@@ -66,23 +66,21 @@ static uint8_t dominant_of_layer(uint32_t seed, uint32_t version, int bx,
     return best;
 }
 
-uint8_t lod1_derive_cell(uint32_t seed, uint32_t version, int block_x,
-                         int block_y, int block_z) {
+/* The body of the derivation once the four surface heights are known. Split
+   out so `generate_chunk` can hoist the heights out of its y loop: the heights
+   are a function of (x, z) alone, and a chunk stacks 64 cells on each (x, z),
+   so the naive call pattern recomputed every one of them 64 times. The
+   arithmetic, the branches and the writes below are exactly the ones the
+   single-cell entry point always used — the same integers feed the same
+   comparisons, so the output is byte-identical by construction. */
+static uint8_t derive_cell_from_heights(uint32_t seed, uint32_t version,
+                                        int block_x, int block_y, int block_z,
+                                        int h00, int h10, int h01, int h11) {
     if (version != MINENANO_WORLDGEN_VERSION) return BLOCK_AIR;
     if (block_x < 0 || block_x + LOD1_CELL > WORLD_WIDTH || block_z < 0 ||
         block_z + LOD1_CELL > WORLD_DEPTH || block_y < 0 ||
         block_y + LOD1_CELL > WORLD_HEIGHT)
         return BLOCK_AIR;
-
-    /* Four surface heights settle the two cases that cover almost every cell
-       without paying for the per-block oracle at all. */
-    const int h00 = worldgen_surface_height(seed, version, block_x, block_z);
-    const int h10 =
-        worldgen_surface_height(seed, version, block_x + 1, block_z);
-    const int h01 =
-        worldgen_surface_height(seed, version, block_x, block_z + 1);
-    const int h11 =
-        worldgen_surface_height(seed, version, block_x + 1, block_z + 1);
     if (h00 < 0 || h10 < 0 || h01 < 0 || h11 < 0) return BLOCK_AIR;
     int hmin = h00, hmax = h00;
     if (h10 < hmin) hmin = h10;
@@ -109,6 +107,23 @@ uint8_t lod1_derive_cell(uint32_t seed, uint32_t version, int block_x,
         dominant_of_layer(seed, version, block_x, block_y + 1, block_z);
     if (upper != BLOCK_AIR) return upper;
     return dominant_of_layer(seed, version, block_x, block_y, block_z);
+}
+
+uint8_t lod1_derive_cell(uint32_t seed, uint32_t version, int block_x,
+                         int block_y, int block_z) {
+    if (version != MINENANO_WORLDGEN_VERSION) return BLOCK_AIR;
+
+    /* Four surface heights settle the two cases that cover almost every cell
+       without paying for the per-block oracle at all. */
+    const int h00 = worldgen_surface_height(seed, version, block_x, block_z);
+    const int h10 =
+        worldgen_surface_height(seed, version, block_x + 1, block_z);
+    const int h01 =
+        worldgen_surface_height(seed, version, block_x, block_z + 1);
+    const int h11 =
+        worldgen_surface_height(seed, version, block_x + 1, block_z + 1);
+    return derive_cell_from_heights(seed, version, block_x, block_y, block_z,
+                                    h00, h10, h01, h11);
 }
 
 /* ------------------------------------------------------------------------- */
@@ -247,19 +262,40 @@ void lod_request_window(Lod *lod, int center_block_x, int center_block_z) {
 static void generate_chunk(Lod *lod, LodChunk *chunk) {
     const int base_x = chunk->chunk_x * LOD1_CHUNK_BLOCKS;
     const int base_z = chunk->chunk_z * LOD1_CHUNK_BLOCKS;
+    const uint32_t seed = lod->config.seed;
+    const uint32_t version = lod->config.generator_version;
     memset(chunk->section_empty, 1, sizeof(chunk->section_empty));
-    for (int cy = 0; cy < LOD1_CHUNK_CELLS_Y; ++cy) {
-        const int block_y = cy * LOD1_CELL;
-        for (int cz = 0; cz < LOD1_CHUNK_CELLS_Z; ++cz) {
+    /* (x, z) outside, y inside. The four surface heights the derivation needs
+       depend only on (x, z), so with y on the outside of the loop they were
+       recomputed for all 64 stacked cells of every column: 16 x 16 x 64 x 4 =
+       65,536 worldgen_surface_height calls per chunk where the derivation
+       actually needs 16 x 16 x 4 = 1,024. Hoisting them to the (x, z) loop
+       removes 64,512 calls per chunk — measured at roughly half the cost of a
+       whole LOD1 window fill, and a window fill is the burst that stalls the
+       frame every time the player walks far enough to shift the horizon.
+       Every cell still lands in the same slot with the same value, so the
+       chunk bytes are unchanged; only the order the slots are written moves. */
+    for (int cz = 0; cz < LOD1_CHUNK_CELLS_Z; ++cz) {
+        for (int cx = 0; cx < LOD1_CHUNK_CELLS_X; ++cx) {
+            const int block_x = base_x + cx * LOD1_CELL;
             const int block_z = base_z + cz * LOD1_CELL;
-            for (int cx = 0; cx < LOD1_CHUNK_CELLS_X; ++cx) {
-                const int block_x = base_x + cx * LOD1_CELL;
+            const int h00 =
+                worldgen_surface_height(seed, version, block_x, block_z);
+            const int h10 =
+                worldgen_surface_height(seed, version, block_x + 1, block_z);
+            const int h01 =
+                worldgen_surface_height(seed, version, block_x, block_z + 1);
+            const int h11 =
+                worldgen_surface_height(seed, version, block_x + 1,
+                                        block_z + 1);
+            for (int cy = 0; cy < LOD1_CHUNK_CELLS_Y; ++cy) {
+                const int block_y = cy * LOD1_CELL;
                 const size_t index =
                     (size_t)cy * (LOD1_CHUNK_CELLS_X * LOD1_CHUNK_CELLS_Z) +
                     (size_t)cz * LOD1_CHUNK_CELLS_X + (size_t)cx;
-                const uint8_t value = lod1_derive_cell(
-                    lod->config.seed, lod->config.generator_version, block_x,
-                    block_y, block_z);
+                const uint8_t value = derive_cell_from_heights(
+                    seed, version, block_x, block_y, block_z, h00, h10, h01,
+                    h11);
                 chunk->cells[index] = value;
                 if (value != BLOCK_AIR)
                     chunk->section_empty[cy / LOD1_SECTION_CELLS] = 0;

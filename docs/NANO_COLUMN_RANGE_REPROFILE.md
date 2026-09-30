@@ -1,5 +1,13 @@
 # COLUMN RANGE SKIP — reprofile físico no RG Nano
 
+> **NOTA 2026-09-29.** O skip passou a ser **preset-gated** (só FAR, via
+> `section_skip`). Este protocolo já fixa FAR ("240 steps / fog 96"), então
+> continua válido como está — mas o A/B **só faz sentido em FAR**. Em SHORT e
+> NORMAL as duas builds agora executam o mesmo caminho (o ramo está desligado
+> nos dois lados) e o resultado seria delta zero por construção. O motivo está
+> medido em `docs/COLUMN_RANGE_SKIP_REPORT.md`: o skip é +58% a +125% mais
+> lento em SHORT e +16% a +49% em NORMAL, e −0,1% a −11% em FAR.
+
 **Status: DEVICE NOT TESTED.** Nenhum número físico existe ainda para o
 column-range skip. O host mediu cells −55,75% e A/B intercalado 9/9 mais
 rápido (`docs/COLUMN_RANGE_SKIP_REPORT.md`), mas host não é Nano. Este

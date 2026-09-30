@@ -1,5 +1,35 @@
 # AUDITORIA CAUSAL DO LOD1 STREAMING
 
+> **OTIMIZAÇÃO APLICADA EM 2026-09-29 — o *hoist* das quatro alturas.**
+>
+> A auditoria abaixo identificou a causa (A, geração caríssima no ramo
+> `straddle`) mas não apontou o patch. O patch que já estava escrito na
+> revisão paralela (`docs/REVIEW_3_2026-09-29.md` §3.4) foi aplicado agora, e
+> ele corta 64.512 chamadas de `worldgen_surface_height` por chunk (de 65.536
+> para 1.024: as quatro alturas dependem só de `(x,z)`, mas o laço tinha `y`
+> por fora e as recalculava para as 64 células empilhadas de cada coluna).
+>
+> Medido agora, A/B intercalado, três rodadas, mesmo binário de bench ligado a
+> duas versões de `lod.c`:
+>
+> | | janela (49 chunks), melhor | por chunk | média |
+> |---|---:|---:|---:|
+> | antes | 754 / 784 / 760 ms | 15,4–16,0 ms | 1312–1321 ms |
+> | depois | 447 / 450 / 451 ms | 9,1–9,2 ms | 1028–1033 ms |
+>
+> **−40% no melhor, −22% na média.** O hash do cache é idêntico
+> (`cdcf9941a91d3a7a` nas duas versões) — mas veja o aviso em
+> `docs/REVIEW_3_2026-09-29.md` §3.3: o hash que existia *antes* era constante
+> e não provava nada; o instrumento foi corrigido junto.
+>
+> O que **não** foi feito, e continua sendo o próximo trabalho: baratear
+> `worldgen_block_at` em si. O *hoist* remove a redundância; os 9,1 ms que
+> sobram por chunk são ~300–1.500 chamadas ao oráculo que a derivação realmente
+> precisa. Enquanto elas custarem 5–7 µs cada, um shift de janela (14 chunks)
+> ainda entrega ~250 ms de trabalho em 3 frames. A causa raiz segue sendo a
+> enumeração aninhada de âncoras descrita em §3.3, e confirmá-la exige
+> instrumentar `worldgen.c`, que esta auditoria proibiu a si mesma.
+
 **Data:** 2026-09-28
 **Natureza:** medição apenas. **Nenhum arquivo em `src/` foi alterado** por esta
 auditoria (`src/game/lod.c`, `src/game/worldgen.c` e `src/renderer/` intactos —

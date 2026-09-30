@@ -323,6 +323,21 @@ static uint32_t sample_celestial(const VoxelSkyFrame *frame,
     return background;
 }
 
+/* A star is a point, and on a 240 px display a point is one pixel. The sky is
+   therefore cut into a cube-map-like grid: the dominant axis of the ray picks
+   a face, and the other two L1-normalised components are the face
+   coordinates. `STAR_CELLS` cells per unit of face coordinate makes a cell
+   about 0.29 degrees across — one pixel at 240 px and a 68-degree field of
+   view — so lighting a whole cell lights a single pixel.
+
+   The version this replaces keyed the hash on the raw direction components
+   scaled independently. A cell then spanned 6-10 px near the view centre, and
+   because the vertical component stops changing as a ray approaches the
+   zenith, the cells stretched without bound there: the night sky filled with
+   white shards the size of the moon. The face grid keeps the cell size within
+   a factor of about two everywhere, so every star is a point. */
+#define STAR_CELLS 200.0f
+
 static uint32_t sample_star(const VoxelSkyFrame *frame, uint32_t seed,
                             float ray_x, float ray_y, float ray_z,
                             uint32_t background) {
@@ -331,14 +346,31 @@ static uint32_t sample_star(const VoxelSkyFrame *frame, uint32_t seed,
     const float norm = fabsf(ray_x) + fabsf(ray_y) + fabsf(ray_z);
     if (norm <= 0.0001f) return background;
     const float inv_norm = 1.0f / norm;
-    const int cell_x = (int)((ray_x * inv_norm + 1.0f) * 31.5f);
-    const int cell_y = (int)(ray_y * inv_norm * 63.0f);
-    const int cell_z = (int)((ray_z * inv_norm + 1.0f) * 31.5f);
-    const uint32_t hash = hash32(seed ^ ((uint32_t)cell_x * 0x9e3779b9u) ^
-                                 ((uint32_t)cell_y * 0x85ebca6bu) ^
-                                 ((uint32_t)cell_z * 0xc2b2ae35u));
+    const float nx = ray_x * inv_norm, ny = ray_y * inv_norm,
+                nz = ray_z * inv_norm;
+    const float ax = fabsf(nx), ay = fabsf(ny), az = fabsf(nz);
+    int face;
+    float u, v;
+    if (ax >= ay && ax >= az) {
+        face = 0;
+        u = ny;
+        v = nz;
+    } else if (ay >= az) {
+        face = 1;
+        u = nx;
+        v = nz;
+    } else {
+        face = 2;
+        u = nx;
+        v = ny;
+    }
+    const int cell_u = (int)((u + 1.0f) * STAR_CELLS);
+    const int cell_v = (int)((v + 1.0f) * STAR_CELLS);
+    const uint32_t hash = hash32(seed ^ ((uint32_t)face * 0x9e3779b9u) ^
+                                 ((uint32_t)cell_u * 0x85ebca6bu) ^
+                                 ((uint32_t)cell_v * 0xc2b2ae35u));
     SKY_COUNT(star_eval);
-    if ((hash & 0x7fu) != 0u) return background;
+    if ((hash & 0x1ffu) != 0u) return background;
     SKY_COUNT(star_hit);
     const uint32_t star = (hash & 0x100u) ? 0xe2eaffu : 0xb8c8e8u;
     return lerp_rgb(background, star, visibility * 0.96f);

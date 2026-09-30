@@ -49,15 +49,35 @@ static uint64_t now_ns(void) {
 #endif
 
 /* Hash every resident LOD1 cell of the whole cache window. A change to the
-   derivation must leave this unchanged; that is the point of printing it. */
+   derivation must leave this unchanged; that is the point of printing it.
+
+   The coordinates matter. `lod1_cell` / `lod1_probe` / `lod1_chunk_view` take
+   GLOBAL chunk and cell coordinates — they subtract the window origin
+   themselves — so hashing a window-local 0..15 / 0..63 / 0..15 box resolves
+   every cell to a chunk far outside the window and reads LOD1_UNKNOWN (255)
+   for all of them. The hash was then a constant that could not move whatever
+   the derivation did, which silently voided the byte-identity half of this
+   bench (and of the review that quoted its output). Walk the world's chunk
+   grid instead and hash the chunks that are actually resident. */
 static uint64_t hash_cache(const Lod *lod) {
     uint64_t hash = 1469598103934665603ull;
-    for (int cy = 0; cy < LOD1_CHUNK_CELLS_Y; ++cy)
-        for (int cz = 0; cz < LOD1_CHUNK_CELLS_Z; ++cz)
-            for (int cx = 0; cx < LOD1_CHUNK_CELLS_X; ++cx) {
-                hash ^= lod1_cell(lod, cx, cy, cz);
+    const int chunks_x = WORLD_WIDTH / LOD1_CHUNK_BLOCKS;
+    const int chunks_z = WORLD_DEPTH / LOD1_CHUNK_BLOCKS;
+    for (int cz = 0; cz < chunks_z; ++cz) {
+        for (int cx = 0; cx < chunks_x; ++cx) {
+            const uint8_t *sections = NULL;
+            const uint8_t *view = lod1_chunk_view(lod, cx, cz, &sections);
+            if (!view) continue;
+            for (int i = 0; i < LOD1_CHUNK_CELLS; ++i) {
+                hash ^= view[i];
                 hash *= 1099511628211ull;
             }
+            for (int i = 0; i < LOD1_SECTIONS_Y; ++i) {
+                hash ^= sections[i];
+                hash *= 1099511628211ull;
+            }
+        }
+    }
     return hash;
 }
 

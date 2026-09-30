@@ -39,8 +39,36 @@ release arm-linux-musleabihf.
   LOD1 16³-cell skip). Both require *strict* progress in `t` (`exit_t >
   travelled`) or an origin on a section face cycles forever. Both byte-identity
   tested; do not remove without re-measuring.
+- **The column-range skip is preset-gated to FAR, and must stay that way.** A
+  skipped cell is not free — the stepwise simulation walks it, and keeps walking
+  while the cell is outside the band, past the fog where the pixel is already
+  fog colour. Measured interleaved (5 scenes × 3 presets × 15 reps, median):
+  SHORT +58…+125%, NORMAL +16…+49%, FAR −0.1…−11%. The branch therefore requires
+  `section_skip` (set from `render_dist_presets[].skip_empty`), which is also why
+  the *section* skip is FAR-only. `column_range_gate.c` still reaches it because
+  its `shipping_config` calls `set_section_skip(1)`.
+- **`lod.c:generate_chunk` iterates `(x,z)` outside and `y` inside, on purpose.**
+  The four `worldgen_surface_height` calls in `lod1_derive_cell` depend on
+  `(x,z)` only; with `y` outside they were recomputed for all 64 stacked cells of
+  every column (65,536 calls/chunk where 1,024 suffice). Fixing that cut a LOD1
+  window fill from 754 to 447 ms (best, 49 chunks) and is byte-identical.
+  **The remaining ~9 ms/chunk is `worldgen_block_at` itself** — the root cause is
+  the nested anchor enumeration (~90 `feature_for_cell` per voxel) documented in
+  `docs/LOD1_STREAM_AUDIT.md` §3.3; that is the next task and it needs
+  `worldgen.c` instrumented.
 - `lod1_probe` returns the cell value *and* the section flag from one chunk
   lookup — asking separately cost a second resolution per distant step.
+- **`lod1_cell`/`lod1_probe`/`lod1_chunk_view` take GLOBAL coordinates** and
+  subtract the window origin themselves. Passing window-local `0..15/0..63/0..15`
+  resolves every cell to `LOD1_UNKNOWN` and makes a hash of the cache a constant
+  that cannot move — that bug silently voided the byte-identity proof in
+  `docs/REVIEW_3_2026-09-29.md` §3.3 for a day. `tests/bench_lod.c` is fixed.
+- **Stars are a cube-map grid, ~1 px each.** `sample_star` in `sky.c` picks the
+  ray's dominant axis for the face and grids the other two L1-normalised
+  components (`STAR_CELLS 200` ≈ 0.29° ≈ 1 px at 240 px / 68° FOV). Keying the
+  hash on the raw direction components scaled independently made a cell 6-10 px
+  at the view centre and unbounded toward the zenith — the "moon shards" the
+  night sky was full of.
 - `MAX_FOG` is 1.00 and texture distance equals fog distance, so the haze path
   (`BLOCK_UNLOADED`) is provably the same colour as fully fogged terrain and the
   distant cache edge is invisible by construction.
@@ -82,9 +110,47 @@ release arm-linux-musleabihf.
 ## Shading and UI facts
 
 - **The bitmap font is 3×5** (3 px glyph, 5 px tall, 4 px advance), not 5×7.
-  At 240 px on a 1.54" panel that is 0.49 mm wide at `scale 1`. **There is no
-  `?` glyph** — it renders as nothing. Extras: `[ ] > < - . : *` and space.
-- **`face_shade`** in `shade_hit` (`voxel_renderer.c`) is the fixed
+  At 240 px on a 1.54" panel that is 0.49 mm wide at `scale 1`. **A character
+  with no glyph draws NOTHING but still advances 4 px** — a silent hole, not an
+  error. `glyph_for` covers digits, A–Z, `[ ] > < - . / +`, and now folds
+  lowercase to uppercase so a stray lowercase cannot vanish. `?` and `:` still
+  have no glyph. Before adding a string, run the glyph scan
+  (`docs/PORT_AUDIT_2026-09-29.md` §6).
+- **The aiming reticle has a 1-px dark border** (`draw_reticle`), drawn in two
+  passes so the borders do not eat the bright pixels. It is the only HUD element
+  over the world with no backing bar; without the border it vanished on snow,
+  sand and bright sky.
+- **`biome_tint` + `face_ao` now reuse the hit's resolved column** (FASE
+  tint/AO, Iteration 52). `shade_hit` resolves the hit column once into
+  `hit_view`; both callers read it under `(x >> 4) == view.chunk_x` instead of
+  resolving again — the same guard `face_light_level` and `ao_probe` already
+  used. Byte-identical (0 px / 0 land / 0 src over 13 scenes), −1.58% median
+  draw across scenes, −6.43% on the grass pose. Switch
+  `column_reuse_enabled` + `voxel_renderer_set_column_reuse` (test-only).
+  `world_get_biome` and `world_resolve_column` run the same checks and
+  `world_get_biome` reads the same `biome` array the view points at, which is
+  *why* the direct read is exact — keep that argument if this is ever
+  refactored.
+- **`biome_tint` + `face_ao` are ~12% of the draw** in grass-heavy scenes
+  (measured: AO 2.18 ms + tint 1.42 ms of a 5.69 ms shade, host FAR 240;
+  `sh_tint_eval` 37,576, `sh_ao` 37,480, `sh_probes` 149,920). The duplicated
+  *resolve* is now gone; what remains is the four AO probes and the tint maths.
+  Do not re-propose "reuse the column" — it is done.
+- **The resolution ladder is nearly linear in pixel count**: host FAR 240→24.2,
+  200→17.4, 176→13.3, 160→11.2, 144→9.5 ms. Lowering the render size is the
+  strongest and most predictable lever in this renderer — stronger than any
+  skip. Projected (not measured) from the device's 95.65 ms at 240, FAR does not
+  reach 30 FPS even at 144.
+- **LOD1 costs ~0 at SHORT and NORMAL** (interleaved A/B: −0.2% to +0.1%): the
+  18/30-step budget never reaches the detailed window edge, so no ray hands off.
+  It costs +12…+42% at FAR only. Do not propose disabling it at the short
+  presets — there is nothing to save.
+- **`fbdev_present` is outside what the AUTO ladder measures.** `main.c` times
+  `voxel_renderer_draw` only; the 240×240 RGB565 conversion (57,600 px, ~1.05 ms
+  on the device at its 18.29 ns/px PIXEL FILL) does not shrink with the ladder.
+- **There is no audio at all** — no ALSA/PCM/`/dev/snd` anywhere in `src/`.
+  Mining, placing, damage and menus are silent.
+- `face_shade` in `shade_hit` (`voxel_renderer.c`) is the fixed
   per-orientation contrast on top of the per-frame `face_light`: top 1.00,
   north/south 0.84, east/west 0.68, bottom 0.52. Applied in the renderer, not in
   `sky.c`, so sky sampling is untouched.
