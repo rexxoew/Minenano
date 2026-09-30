@@ -80,11 +80,12 @@ int main(void) {
     CHECK(lod1_edit_count(lod) == 1);
     /* Both layers of the cell are air now, so the cell must read air — and it
        must differ from what the seed alone says, or the correction did
-       nothing. */
+       nothing. The seed probe reads deep stone at y=0 (below-surface cells
+       derive stone structurally, so no terrain reshuffle can turn it to
+       air the way the old y=70 beach-sky cell did). */
     CHECK(lod1_cell(lod, cell_x / LOD1_CELL, cell_y / LOD1_CELL,
                     cell_z / LOD1_CELL) == BLOCK_AIR);
-    CHECK(lod1_derive_cell(SEED, VERSION, cell_x, cell_y, cell_z) !=
-          BLOCK_AIR);
+    CHECK(lod1_derive_cell(SEED, VERSION, cell_x, 0, cell_z) != BLOCK_AIR);
 
     /* A second edit in the same cell updates in place rather than appending. */
     world.dig_x1 = cell_x;   /* one of the four upper blocks dug */

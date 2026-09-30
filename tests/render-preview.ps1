@@ -58,6 +58,17 @@ $zig = Get-Command zig -ErrorAction SilentlyContinue
 if (-not $zig) { throw 'Zig is required to build the renderer preview.' }
 $testDir = Join-Path $root 'build\tests'
 New-Item -ItemType Directory -Force -Path $testDir | Out-Null
+# Hermetic captures: every preview runs against a FRESH save directory.
+# Scenes write resident edits (the grass material platform, staged blocks)
+# and the streamer flushes dirty columns to the region store on disk keyed
+# by (seed, generator version). Sharing one directory across captures let a
+# previous capture's edits shadow generation in the next one with the same
+# key — a sea camera was found standing inside grass written by an older
+# grass capture, painting the whole frame one flat colour.
+$previewSave = Join-Path $root 'build\preview-save'
+Remove-Item -Recurse -Force $previewSave -ErrorAction SilentlyContinue
+New-Item -ItemType Directory -Force -Path $previewSave | Out-Null
+$env:MINENANO_SAVE_DIR = $previewSave
 $exe = Join-Path $testDir 'render_preview.exe'
 $ppm = Join-Path $root "build\$OutputName.ppm"
 $png = Join-Path $root "build\$OutputName.png"

@@ -1,5 +1,27 @@
 # Changelog
 
+## Iteration 53 — worldgen v6 "full country", LOD1 visível e higiene de saves (2026-09-30)
+
+Três biomas Beta (shrubland, seasonal forest, ice plains) com superfície,
+árvores, cobertura e tints próprios; três estruturas determinísticas
+(stone circle, dead tree, ice spike); camada bônus de estruturas que estende
+o jogo sem reembaralhar a tabela legada. `MINENANO_WORLDGEN_VERSION 5 → 6`.
+
+Junto: costa suave v5 commitada (fim do desfiladeiro de 5 blocos, praia
+SEA+3 com feather 82/55/25), picos ≥96 de volta (bioma mountains existia no
+código mas não no mapa), dominância LOD1 por superfície visível (neve/areia/
+folhas vencem empates em vez do menor ID), paridade oráculo/stamp de dungeon
+corrigida (overlap somava diferente: 2 células em 54 seeds), cena `descending`
+com margem real (1 → 3021 stops) e cena `grass` em site fixo no spawn.
+
+Higiene: `render-preview.ps1`, shade gate e suite ganharam save dir hermético
+por run — edits de uma cena sombreavam a geração da seguinte com a mesma
+chave (câmera do mar dentro de grama de capture antigo). Capturas v6 em
+`build/v5-*.png`, `build/see-*.png`.
+
+Suíte rápida verde; deep verde menos `test_lod2` (protótipo, falha igual no
+v5: seção superior nunca vazia com o mar em 64).
+
 ## Iteration 52 — FASE tint/AO: `face_ao` e `biome_tint` reusam a coluna do hit (2026-09-29)
 
 `shade_hit` resolve a coluna do hit uma vez, em `hit_view`. `face_ao` resolvia

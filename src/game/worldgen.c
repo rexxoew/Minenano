@@ -492,7 +492,7 @@ int worldgen_surface_height(uint32_t seed, uint32_t version, int global_x,
         if (beach_ramp > 2.0f) beach_ramp = 2.0f;
 
         height = (float)WORLD_SEA_LEVEL + beach_ramp + detail * (2.0f + 3.0f * blend) +
-                 ridge_gate * (ridge * ridge * 18.0f) +
+                 ridge_gate * (ridge * ridge * 22.0f) +
                  blend * dist * (SHORE_SLOPE - 16.0f);
     }
     int result = (int)(height + 0.5f);
@@ -514,6 +514,11 @@ static uint8_t biome_classify(float temperature, float moisture, int height) {
                                          : (uint8_t)BIOME_BEACH;
     if (height >= MOUNTAIN_LEVEL) return (uint8_t)BIOME_MOUNTAINS;
     if (temperature < TAIGA_LEVEL) {
+        /* Deep-cold dry corner: Beta ice desert — flat, treeless, frozen.
+           Kept wide on purpose: the fields cluster, so a tight corner
+           would barely exist on most seeds. */
+        if (temperature < 0.31f && moisture < 0.47f)
+            return (uint8_t)BIOME_ICE_PLAINS;
         /* Cold climates: snowy taiga with spruce forests vs vast frozen tundra */
         return moisture > 0.45f ? (uint8_t)BIOME_TAIGA : (uint8_t)BIOME_TUNDRA;
     }
@@ -528,7 +533,14 @@ static uint8_t biome_classify(float temperature, float moisture, int height) {
     if (temperature > 0.42f && moisture > SWAMP_LEVEL &&
         height <= WORLD_SEA_LEVEL + 6)
         return (uint8_t)BIOME_SWAMP;
+    /* Warm-wet temperate pocket: Beta seasonal forest, oak and birch under a
+       warmer green. Sits above the swamp line so marshes keep their rules. */
+    if (temperature >= 0.48f && moisture > FOREST_LEVEL && moisture <= 0.62f)
+        return (uint8_t)BIOME_SEASONAL;
     if (moisture > FOREST_LEVEL) return (uint8_t)BIOME_FOREST;
+    /* Dry temperate steppe: Beta shrubland between meadow and waste. */
+    if (moisture >= 0.36f && moisture < 0.46f)
+        return (uint8_t)BIOME_SHRUBLAND;
     return (uint8_t)BIOME_PLAINS;
 }
 
@@ -559,6 +571,9 @@ const char *worldgen_biome_name(uint8_t biome) {
     case BIOME_MOUNTAINS: return "MOUNTAINS";
     case BIOME_OCEAN: return "OCEAN";
     case BIOME_BEACH: return "BEACH";
+    case BIOME_SHRUBLAND: return "SHRUBLAND";
+    case BIOME_SEASONAL: return "SEASONAL";
+    case BIOME_ICE_PLAINS: return "ICE PLAINS";
     default: return "PLAINS";
     }
 }
@@ -584,6 +599,9 @@ uint32_t worldgen_grass_tint(uint8_t biome) {
     case BIOME_MOUNTAINS: return 0x8ab689u;
     case BIOME_OCEAN: return 0x8eb971u;
     case BIOME_BEACH: return 0x91bd59u;
+    case BIOME_SHRUBLAND: return 0xa3b154u;
+    case BIOME_SEASONAL: return 0x86c447u;
+    case BIOME_ICE_PLAINS: return 0x9fc3a8u;
     default:           return 0x91bd59u;   /* plains */
     }
 }
@@ -600,6 +618,9 @@ uint32_t worldgen_leaf_tint(uint8_t biome) {
     case BIOME_MOUNTAINS: return 0x6da36bu;
     case BIOME_OCEAN: return 0x71a74du;
     case BIOME_BEACH: return 0x77ab2fu;
+    case BIOME_SHRUBLAND: return 0x87a132u;
+    case BIOME_SEASONAL: return 0x6fa02cu;
+    case BIOME_ICE_PLAINS: return 0x7fae8eu;
     default:           return 0x77ab2fu;   /* plains */
     }
 }
@@ -644,7 +665,8 @@ static int snow_covered(int gx, int gz, int height, uint8_t biome,
                    (height - (SNOW_LEVEL - 3)) * 25;
         return 0;
     }
-    if (biome == BIOME_TAIGA || biome == BIOME_TUNDRA)
+    if (biome == BIOME_TAIGA || biome == BIOME_TUNDRA ||
+        biome == BIOME_ICE_PLAINS)
         return height > WORLD_SEA_LEVEL;
     return 0;
 }
@@ -658,7 +680,10 @@ static int snow_covered(int gx, int gz, int height, uint8_t biome,
 static uint8_t column_surface_block(int gx, int gz, int height, uint8_t biome,
                                     uint32_t seed) {
     if (height <= WORLD_SEA_LEVEL)
-        return (biome == BIOME_TAIGA || biome == BIOME_TUNDRA) ? BLOCK_GRAVEL : BLOCK_SAND;   /* sea floor */
+        return (biome == BIOME_TAIGA || biome == BIOME_TUNDRA ||
+                biome == BIOME_ICE_PLAINS)
+                   ? BLOCK_GRAVEL
+                   : BLOCK_SAND;   /* sea floor */
     if (biome == BIOME_DESERT) return BLOCK_SAND;
     if (biome == BIOME_BEACH) {
         /* Patchy upper beach (v5): the waterline holds sand, +2 is mostly
@@ -691,7 +716,9 @@ static uint8_t column_surface_block(int gx, int gz, int height, uint8_t biome,
 /* Frozen shallows: a cold column whose floor is under water grows an ice
    sheet on the sea-level cell. */
 static int column_frozen(int height, uint8_t biome) {
-    return (biome == BIOME_TAIGA || biome == BIOME_TUNDRA) && height <= WORLD_SEA_LEVEL;
+    return (biome == BIOME_TAIGA || biome == BIOME_TUNDRA ||
+            biome == BIOME_ICE_PLAINS) &&
+           height <= WORLD_SEA_LEVEL;
 }
 
 /* Terrain-only classification for one cell. Trees, ground cover and
@@ -1187,7 +1214,9 @@ static int trees_for_chunk(uint32_t seed, uint32_t version, int cx, int cz,
            here and there, tundra as white expanse with an occasional pine
            for scale. Desert/beach/ocean stay bare. */
         case BIOME_FOREST: presence = 88; break;
+        case BIOME_SEASONAL: presence = 72; break;
         case BIOME_TAIGA:  presence = 78; break;
+        case BIOME_SHRUBLAND: presence = s_idx == 0 ? 20 : 6; break;
         case BIOME_JUNGLE: presence = 70; break;
         case BIOME_SWAMP:  presence = 35; break;
         case BIOME_SAVANNA: presence = s_idx == 0 ? 32 : 12; break;
@@ -1211,6 +1240,12 @@ static int trees_for_chunk(uint32_t seed, uint32_t version, int cx, int cz,
         switch (biome) {
         case BIOME_FOREST:
             kind = pick < 60 ? TREE_OAK : (pick < 90 ? TREE_BIRCH : TREE_BUSH);
+            break;
+        case BIOME_SEASONAL:
+            kind = pick < 55 ? TREE_OAK : (pick < 90 ? TREE_BIRCH : TREE_BUSH);
+            break;
+        case BIOME_SHRUBLAND:
+            kind = pick < 70 ? TREE_BUSH : TREE_OAK;
             break;
         case BIOME_TAIGA:
         case BIOME_TUNDRA:
@@ -1351,6 +1386,15 @@ static int plant_weights(uint8_t biome, unsigned *grass, unsigned *dandelion,
     case BIOME_TUNDRA:
         *grass = 0; *dandelion = 0; *rose = 0; *brown = 0; *red = 0;
         *dead = 0; return 0;   /* pure snow cover */
+    case BIOME_ICE_PLAINS:
+        *grass = 0; *dandelion = 0; *rose = 0; *brown = 0; *red = 0;
+        *dead = 0; return 0;   /* wind-swept ice, nothing grows */
+    case BIOME_SHRUBLAND:
+        *grass = 200; *dandelion = 12; *rose = 8; *brown = 4; *red = 2;
+        *dead = 40; return 1;
+    case BIOME_SEASONAL:
+        *grass = 260; *dandelion = 26; *rose = 18; *brown = 12; *red = 8;
+        *dead = 0; return 1;
     case BIOME_MOUNTAINS:
         *grass = 90; *dandelion = 6; *rose = 4; *brown = 2; *red = 2;
         *dead = 0; return 1;
@@ -1513,6 +1557,9 @@ int worldgen_feature_span(uint8_t type) {
     case FEATURE_STALL: return 5;
     case FEATURE_LIGHTHOUSE: return 5;
     case FEATURE_OASIS: return 9;
+    case FEATURE_STONE_CIRCLE: return 5;
+    case FEATURE_DEAD_TREE: return 3;
+    case FEATURE_ICE_SPIKE: return 5;
     default: return 3;
     }
 }
@@ -1546,6 +1593,14 @@ static const FeaturePick FEATURES_MOUNTAINS[] = {
 static const FeaturePick FEATURES_DESERT[] = {
     {FEATURE_PYRAMID, 40}, {FEATURE_RUIN, 18}, {FEATURE_WELL, 12},
     {FEATURE_OASIS, 10}};
+static const FeaturePick FEATURES_SHRUBLAND[] = {
+    {FEATURE_RUIN, 12}, {FEATURE_CAIRN, 8}, {FEATURE_CAMP, 6},
+    {FEATURE_STONE_CIRCLE, 14}};
+static const FeaturePick FEATURES_SEASONAL[] = {
+    {FEATURE_CABIN, 16}, {FEATURE_RUIN, 8}, {FEATURE_STONE_CIRCLE, 12},
+    {FEATURE_CAMP, 5}};
+static const FeaturePick FEATURES_ICE_PLAINS[] = {
+    {FEATURE_CAIRN, 14}, {FEATURE_CAMP, 8}, {FEATURE_ICE_SPIKE, 20}};
 static const FeaturePick FEATURES_SAVANNA[] = {
     {FEATURE_VILLAGE, 14}, {FEATURE_RUIN, 9}, {FEATURE_WELL, 6},
     {FEATURE_CAMP, 4}, {FEATURE_STALL, 5}, {FEATURE_SWAMP_HUT, 4}};
@@ -1570,6 +1625,18 @@ static const FeaturePick *feature_table(uint8_t biome, int *count) {
     case BIOME_TUNDRA:
         *count = (int)(sizeof FEATURES_TUNDRA / sizeof FEATURES_TUNDRA[0]);
         return FEATURES_TUNDRA;
+    case BIOME_SHRUBLAND:
+        *count = (int)(sizeof FEATURES_SHRUBLAND /
+                       sizeof FEATURES_SHRUBLAND[0]);
+        return FEATURES_SHRUBLAND;
+    case BIOME_SEASONAL:
+        *count = (int)(sizeof FEATURES_SEASONAL /
+                       sizeof FEATURES_SEASONAL[0]);
+        return FEATURES_SEASONAL;
+    case BIOME_ICE_PLAINS:
+        *count = (int)(sizeof FEATURES_ICE_PLAINS /
+                       sizeof FEATURES_ICE_PLAINS[0]);
+        return FEATURES_ICE_PLAINS;
     case BIOME_MOUNTAINS:
         *count = (int)(sizeof FEATURES_MOUNTAINS / sizeof FEATURES_MOUNTAINS[0]);
         return FEATURES_MOUNTAINS;
@@ -1594,6 +1661,21 @@ static const FeaturePick *feature_table(uint8_t biome, int *count) {
     }
 }
 
+/* v6 bonus layer: structures added after version 5 roll on their own cell
+   hash BEFORE the legacy table runs, so extending the game never reshuffles
+   the old picks (same table, same hash, same total). Only legacy biomes
+   that needed new content use it; the v6 biomes carry their new structures
+   in their own tables. */
+static int bonus_structure(uint8_t biome, uint8_t *type, unsigned *chance) {
+    switch (biome) {
+    case BIOME_PLAINS: *type = FEATURE_STONE_CIRCLE; *chance = 10; return 1;
+    case BIOME_DESERT: *type = FEATURE_DEAD_TREE; *chance = 35; return 1;
+    case BIOME_SAVANNA: *type = FEATURE_DEAD_TREE; *chance = 15; return 1;
+    case BIOME_TUNDRA: *type = FEATURE_ICE_SPIKE; *chance = 12; return 1;
+    default: return 0;
+    }
+}
+
 /* One candidate per FEATURE_CELL_SIZE x FEATURE_CELL_SIZE block cell. The
    biome at the cell centre picks the table; rarity, type, rotation and the
    in-cell anchor all come from the same hash, so the result is a pure
@@ -1607,33 +1689,49 @@ static int feature_for_cell(uint32_t seed, uint32_t version, int ax, int az,
         centre_z >= WORLD_DEPTH)
         return 0;
     const uint8_t biome = worldgen_biome_at(seed, version, centre_x, centre_z);
-    int pick_count = 0;
-    const FeaturePick *table = feature_table(biome, &pick_count);
-    if (!table || pick_count <= 0) return 0;
-    unsigned total = 0;
-    for (int i = 0; i < pick_count; ++i) total += table[i].weight;
-    if (total == 0u || (h % 100u) >= total) return 0;
-    unsigned want = (h >> 8) % total;
-    uint8_t type = table[pick_count - 1].type;
-    for (int i = 0; i < pick_count; ++i) {
-        if (want < table[i].weight) {
-            type = table[i].type;
-            break;
+    uint8_t type = FEATURE_NONE;
+    uint32_t hh = h;
+    {
+        uint8_t bonus = FEATURE_NONE;
+        unsigned chance = 0;
+        const uint32_t hb = hash4(ax, 7, az, version, seed ^ 0xb06a5u);
+        if (bonus_structure(biome, &bonus, &chance) &&
+            (hb % 100u) < chance) {
+            type = bonus;
+            hh = hb;
         }
-        want -= table[i].weight;
+    }
+    if (type == FEATURE_NONE) {
+        int pick_count = 0;
+        const FeaturePick *table = feature_table(biome, &pick_count);
+        if (!table || pick_count <= 0) return 0;
+        unsigned total = 0;
+        for (int i = 0; i < pick_count; ++i) total += table[i].weight;
+        if (total == 0u || (h % 100u) >= total) return 0;
+        unsigned want = (h >> 8) % total;
+        type = table[pick_count - 1].type;
+        for (int i = 0; i < pick_count; ++i) {
+            if (want < table[i].weight) {
+                type = table[i].type;
+                break;
+            }
+            want -= table[i].weight;
+        }
     }
     const int span = worldgen_feature_span(type);
     const int room = FEATURE_CELL_SIZE - span - 4;
     const int x = ax * FEATURE_CELL_SIZE + 2 +
-                  (int)((h >> 12) % (uint32_t)(room > 0 ? room : 1));
+                  (int)((hh >> 12) % (uint32_t)(room > 0 ? room : 1));
     const int z = az * FEATURE_CELL_SIZE + 2 +
-                  (int)((h >> 20) % (uint32_t)(room > 0 ? room : 1));
+                  (int)((hh >> 20) % (uint32_t)(room > 0 ? room : 1));
     if (x < 0 || x + span >= WORLD_WIDTH || z < 0 || z + span >= WORLD_DEPTH)
         return 0;
     /* Sample the footprint: reject water and steep village sites. */
     const int max_slope = type == FEATURE_VILLAGE ? 3
                           : type == FEATURE_PYRAMID ? 3
-                          : type == FEATURE_RUIN ? 5 : 4;
+                          : type == FEATURE_RUIN ? 5
+                          : type == FEATURE_DEAD_TREE ? 6
+                          : type == FEATURE_ICE_SPIKE ? 5 : 4;
     const int step = span > 4 ? span / 4 : 1;
     /* Waterfront types sample the shoreline instead of dry land: the dock
        needs water inside the footprint and dry ground beside it, the swamp
@@ -1678,6 +1776,15 @@ static int feature_for_cell(uint32_t seed, uint32_t version, int ax, int az,
             WG_FFC_EVENT(1);
             return 0;
         }
+        if (max_h - min_h > 4) { WG_FFC_EVENT(2); return 0; }
+    } else if (type == FEATURE_ICE_SPIKE) {
+        /* Frozen-shore tolerant: a needle on sea ice is the postcard, so
+           one block under the waterline is allowed and the slope gets one
+           extra block over the default. */
+        if (min_h < WORLD_SEA_LEVEL - 1) {
+            WG_FFC_EVENT(1);
+            return 0;
+        }
         if (max_h - min_h > max_slope) { WG_FFC_EVENT(2); return 0; }
     } else if (max_h - min_h > max_slope) {
         WG_FFC_EVENT(2);
@@ -1685,10 +1792,10 @@ static int feature_for_cell(uint32_t seed, uint32_t version, int ax, int az,
     }
     WG_FFC_EVENT(3);
     out->type = type;
-    out->rotation = (uint8_t)((h >> 26) & 3u);
+    out->rotation = (uint8_t)((hh >> 26) & 3u);
     out->anchor_x = (int16_t)x;
     out->anchor_z = (int16_t)z;
-    out->id = h;
+    out->id = hh;
     return 1;
 }
 
@@ -2299,6 +2406,92 @@ static int feature_template_cell(const WorldFeature *f, uint32_t seed,
         }
         return 0;
     }
+    if (f->type == FEATURE_STONE_CIRCLE) {
+        /* Mossy ring on a cobble plaza: a full ly0 foundation (every cell
+           side-supports its neighbours, so no slope can float it), eight
+           pillar slots around a cobble heart, six of them raised (two stay
+           stumps by hash), so every circle reads old without ever
+           floating. */
+        const int dx = gx - f->anchor_x - 2, dz = gz - f->anchor_z - 2;
+        if (dx < -2 || dx > 2 || dz < -2 || dz > 2) return 0;
+        const int ground = worldgen_surface_height(seed, version,
+                                                   f->anchor_x + 2,
+                                                   f->anchor_z + 2);
+        if (ground < 0) return 0;
+        const int ly = gy - ground;
+        const int ring = ((dx == 2 || dx == -2) && (dz == 1 || dz == -1)) ||
+                         ((dx == 1 || dx == -1) && (dz == 2 || dz == -2));
+        if (ly == 0) {
+            *out = BLOCK_COBBLESTONE;
+            return 1;
+        }
+        if (!ring && !(dx == 0 && dz == 0)) return 0;
+        const int tall =
+            (int)((hash3(f->anchor_x + dx, 0, f->anchor_z + dz,
+                         f->id ^ 0xc1c1eu) % 4u) != 0u);
+        if (dx == 0 && dz == 0) {
+            if (ly == 1) {
+                *out = BLOCK_MOSSY_COBBLESTONE;
+                return 1;
+            }
+            return 0;
+        }
+        if (ly == 1 || (tall && ly == 2)) {
+            *out = (ly & 1) ? BLOCK_MOSSY_COBBLESTONE : BLOCK_COBBLESTONE;
+            return 1;
+        }
+        return 0;
+    }
+    if (f->type == FEATURE_DEAD_TREE) {
+        /* Desert snag: one bare wood trunk, no canopy, on the sand. */
+        const int dx = gx - f->anchor_x, dz = gz - f->anchor_z;
+        if (dx < 0 || dx > 2 || dz < 0 || dz > 2) return 0;
+        if (dx != 1 || dz != 1) return 0;
+        const int ground = worldgen_surface_height(seed, version,
+                                                   f->anchor_x + 1,
+                                                   f->anchor_z + 1);
+        if (ground < 0) return 0;
+        const int trunk = 3 + (int)((f->id >> 6) % 3u);
+        const int ly = gy - ground;
+        if (ly >= 1 && ly <= trunk) {
+            *out = BLOCK_WOOD;
+            return 1;
+        }
+        return 0;
+    }
+    if (f->type == FEATURE_ICE_SPIKE) {
+        /* Frozen fountain: a tall ice needle with four short stubs on a
+           snow pad. Only tables in freezing biomes offer it, and the dry
+           sampler keeps it out of open water. */
+        const int dx = gx - f->anchor_x - 2, dz = gz - f->anchor_z - 2;
+        if (dx < -2 || dx > 2 || dz < -2 || dz > 2) return 0;
+        const int ground = worldgen_surface_height(seed, version,
+                                                   f->anchor_x + 2,
+                                                   f->anchor_z + 2);
+        if (ground < 0) return 0;
+        const int ly = gy - ground;
+        /* Packed-snow pad under the whole footprint: side-connected, so
+           the needle and its stubs can never float on a slope. */
+        if (ly == 0) {
+            *out = BLOCK_SNOW_BLOCK;
+            return 1;
+        }
+        if (dx == 0 && dz == 0) {
+            const int height = 4 + (int)((f->id >> 6) % 4u);
+            if (ly >= 1 && ly <= height) {
+                *out = BLOCK_ICE;
+                return 1;
+            }
+            return 0;
+        }
+        const int stub = (dx == 1 || dx == -1) && (dz == 1 || dz == -1);
+        if (!stub) return 0;
+        if (ly == 1 || ly == 2) {
+            *out = BLOCK_ICE;
+            return 1;
+        }
+        return 0;
+    }
     return 0;
 }
 
@@ -2601,9 +2794,12 @@ int worldgen_generate_section(uint32_t seed, uint32_t version, int chunk_x,
         }
     }
     /* Dungeons: candidates from the 3x3 chunk neighbourhood, each stamped
-       over its box clamped to this section. Shell/carve rules read pure
-       terrain, so a second terrain_cell call per claimed cell keeps the
-       stamp identical to the oracle (rare boxes only). */
+       over its box clamped to this section. `cur` is the accumulated cell
+       (terrain plus earlier boxes), exactly like the oracle's `value`:
+       reading fresh terrain here instead made overlapping boxes diverge
+       (a shell laid over another room's carved air stuck in the section
+       while the oracle refused it). Torch floors keep reading pure
+       terrain in both paths, since the floor sits below the room. */
     for (int dz = -1; dz <= 1; ++dz) {
         for (int dx = -1; dx <= 1; ++dx) {
             for (int w = 0; w < 2; ++w) {
@@ -2628,13 +2824,10 @@ int worldgen_generate_section(uint32_t seed, uint32_t version, int chunk_x,
                             const size_t i = (size_t)(gy - base_y) * 256 +
                                              (size_t)(gz - base_z) * 16 +
                                              (size_t)(gx - base_x);
-                            uint8_t cur = BLOCK_AIR;
-                            terrain_cell(gx, gy, gz, heights[gz - base_z][gx - base_x],
-                                         biomes[gz - base_z][gx - base_x],
-                                         surfaces[gz - base_z][gx - base_x],
-                                         column_frozen(heights[gz - base_z][gx - base_x],
-                                                       biomes[gz - base_z][gx - base_x]),
-                                         cave_salt, ore_salt, &cur);
+                            /* Accumulated cell, not fresh terrain: an
+                               earlier box's carved air must refuse a later
+                               shell here, the way the oracle does. */
+                            uint8_t cur = blocks[i];
                             int floor_solid = 0;
                             if (gy == box.cy - 1 &&
                                 ((gx == box.cx - box.ex + 1 && gz == box.cz) ||

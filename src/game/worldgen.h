@@ -12,9 +12,15 @@
    near the shore with quadratic blend over a wider 0.14 band), wider beach
    biome band (SEA+3), denser forests (oak/birch) and taiga spruce, full snow
    cover in taiga/tundra with 100% spruce pines, open plains with rare
-   solitaries. Older worlds are refused, as agreed, because their region
-   records hold terrain this build cannot reproduce. */
-#define MINENANO_WORLDGEN_VERSION 5u
+   solitaries.
+
+   Version 6 is the "full country" generator over version 5's coast: three
+   Beta-flavoured biomes (shrubland steppe, seasonal forest, ice plains),
+   each with its own surface/trees/cover/tint rules, plus three small
+   deterministic structures (stone circle, desert dead tree, ice spike).
+   Older worlds are refused, as agreed, because their region records hold
+   terrain this build cannot reproduce. */
+#define MINENANO_WORLDGEN_VERSION 6u
 
 #define WORLDGEN_OK 0
 #define WORLDGEN_UNSUPPORTED_VERSION (-1)
@@ -37,6 +43,10 @@ enum {
     BIOME_OCEAN,
     BIOME_BEACH,
     BIOME_TUNDRA,
+    /* Added by generator version 6. Appended only: old values never move. */
+    BIOME_SHRUBLAND,
+    BIOME_SEASONAL,
+    BIOME_ICE_PLAINS,
     BIOME_COUNT
 };
 
@@ -101,8 +111,12 @@ enum {
     FEATURE_SWAMP_HUT,
     FEATURE_ARCH,
     FEATURE_STALL,
-    FEATURE_LIGHTHOUSE,
-    FEATURE_OASIS
+     FEATURE_LIGHTHOUSE,
+     FEATURE_OASIS,
+     /* Added by generator version 6. Appended only: old values never move. */
+     FEATURE_STONE_CIRCLE,
+     FEATURE_DEAD_TREE,
+     FEATURE_ICE_SPIKE
 };
 
 typedef struct {

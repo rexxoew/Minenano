@@ -306,14 +306,17 @@ int preview_setup_scene(Game *game, const char *name) {
         place(game, (float)hi_x + 0.5f, (float)hi_h + 6.0f,
               (float)hi_z + 0.5f, 0.0f, -1.55f);
     } else if (strcmp(name, "descending") == 0) {
-        /* Camera 20 blocks over the valley, pitched down hard: rays that keep
-           descending past the fog until they leave the frame or the world.
-           Post-fog cap scene 8 (descending rays). */
+        /* Camera 30 blocks over the valley, pitched down moderately: a wide
+           band of descending rays that keep going past the fog until they
+           leave the frame or the world. Post-fog cap scene 8 (descending
+           rays). The old framing (+20, -0.55) left exactly one ray reaching
+           past the fog, so any single new bush on the sightline turned the
+           scene vacuous; this one keeps hundreds of stops in hand. */
         int hi_x, hi_z, hi_h, lo_x, lo_z, lo_h;
         relief_extremes(game, 4, &hi_x, &hi_z, &hi_h, &lo_x, &lo_z, &lo_h);
-        place(game, (float)lo_x + 0.5f, (float)lo_h + 20.0f,
+        place(game, (float)lo_x + 0.5f, (float)lo_h + 30.0f,
               (float)lo_z + 0.5f,
-              atan2f((float)(hi_x - lo_x), (float)(hi_z - lo_z)), -0.55f);
+              atan2f((float)(hi_x - lo_x), (float)(hi_z - lo_z)), -0.38f);
     } else if (strcmp(name, "water") == 0) {
         /* A real sea, located with the generator oracle: water at the camera
            and 64 blocks in all four directions, so what the rays cross past
