@@ -228,8 +228,16 @@ int main(void) {
                     TEST_SEED, TEST_VERSION, cx, cz, a);
                 CHECK(n <= WORLDGEN_FEATURE_LIMIT);
                 for (size_t i = 0; i < n; ++i) {
+                    /* The upper bound must be the LAST member of the FEATURE_*
+                       enum, which is FEATURE_OASIS. It used to be FEATURE_RUIN
+                       because that was the last one when this check was
+                       written, and every species appended after it (WELL,
+                       DOCK, CAIRN, CAMP, SWAMP_HUT, ARCH, STALL, LIGHTHOUSE,
+                       OASIS) failed the test. There is no FEATURE_COUNT
+                       sentinel to compare against, so if a new species is ever
+                       appended, this line is the one that has to move with it. */
                     CHECK(a[i].type >= FEATURE_TOWER &&
-                          a[i].type <= FEATURE_RUIN);
+                          a[i].type <= FEATURE_OASIS);
                     CHECK(worldgen_feature_span(a[i].type) >= 3);
                     CHECK(a[i].anchor_x >= 0 && a[i].anchor_x < WORLD_WIDTH);
                     CHECK(a[i].anchor_z >= 0 && a[i].anchor_z < WORLD_DEPTH);

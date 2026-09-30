@@ -1,5 +1,124 @@
 # Changelog
 
+## Iteration 49 — suíte rápida: 24 min → 76 s (2026-09-29)
+
+`tests/run.ps1` agora tem dois níveis. O padrão é o portão que se roda a cada
+mudança; `-Deep` acrescenta os instrumentos. Medido nesta máquina: **padrão
+75,7 s**, `-Deep` ~25 min. Detalhes e a justificativa em `docs/TESTING.md`.
+
+**Duas causas, ambas medidas, nenhuma delas "os testes são lentos".**
+
+**1. A suíte recompilava as mesmas fontes 31 vezes.** Cada bloco de teste
+passava a lista completa de fontes para o `zig cc`, então numa execução o
+`game.c` era compilado **19 vezes**, o `worldgen.c` **22** e o
+`voxel_renderer.c` **10** — cerca de 200 compilações de unidade onde 14
+bastavam. As onze fontes compartilhadas agora são compiladas uma vez em
+`build/tests/libminenano.a` (e `libminenano_testing.a` para os blocos que
+definem `MINENANO_TESTING`; só `sky.c` e `voxel_renderer.c` leem esse macro), e
+cada teste linka o arquivo de que precisa. Objetos são reaproveitados quando
+são mais novos que a fonte. Medido: os arquivos custam **8,7 s frios e 0,2 s
+quentes**, contra os ~5 min de compilação redundante que substituem.
+
+**2. Dois testes eram 138 dos 183 segundos de execução.** `test_craft_recipe`
+chama `new_game()` **14 vezes** e `test_game` **30 vezes**, e cada chamada faz
+`game_new_world()` mais a drenagem completa da janela 5x5 — de 1,7 s (craft) a
+6,3 s por chamada, porque o gerador real é transmitido toda vez. O
+`tests/test_world.c` roda um mundo inteiro em **0,8 s** porque instala um
+gerador determinístico barato via `WorldConfig.generate_section`. Dar o mesmo
+tratamento a esses dois é o próximo ganho, e é por isso que eles ficam no nível
+profundo por enquanto: são testes de correção, não instrumentos, e pertencem ao
+portão rápido assim que o setup de mundo deles parar de custar segundos por
+chamada.
+
+**Correções de harness que apareceram no caminho.** `$env:HOME = $testDir`
+estava dentro do bloco do `test_game`; ao mover esse bloco para trás do
+`-Deep`, todo teste posterior que grava save passou a usar o HOME real e o
+`test_hotbar` falhou. A variável agora é definida uma vez para a suíte inteira.
+E o `Step` escreve com `Write-Output`, não `Write-Host`, porque a suíte é
+normalmente rodada com stdout redirecionado para arquivo e o `Write-Host` vai
+para o information stream, que esse redirect não captura.
+
+## Iteration 48 — UX/gameplay: HUD de vida, avisos em painel, labels da fornalha, face lighting (2026-09-29)
+
+Relatório completo, com as medições e a lista de arquivos:
+`docs/UX_GAMEPLAY_REVIEW_APPLIED.md`. Resumo:
+
+**HUD de vida (só vida).** `draw_heart`/`draw_health` em
+`voxel_renderer.c`: dez corações 7×6 com 1 px de intervalo, centrados acima da
+hotbar, meio coração para valores ímpares, refletindo `game->health`. **Sem
+barra de fome, stamina ou sede** — o campo `food` continua controlando a
+regeneração e continua não sendo desenhado. Nenhuma regra de vida mudou. A
+ferramenta equipada e o nome do bloco subiram 16 px para abrir espaço.
+
+**Avisos de recusa com painel aberto.** A mensagem era desenhada só pelo HUD do
+mundo, que o painel cobre: uma recusa levantada de dentro do inventário, do craft
+ou da fornalha expirava sem nunca ser vista. Agora ela toma a linha de dica do
+próprio painel (`draw_inventory_screen`, `draw_furnace`) enquanto está viva. A
+geometria dos painéis não mudou e nenhum conteúdo é coberto. Semântica das ações
+intacta.
+
+**Labels da fornalha.** O painel resolvia o id do slot por uma lista curta de
+blocos e caía numa cadeia de ternários cujo `else` final era `"GOLD"`, então
+areia, pedregulho, vidro e pedra apareciam como `GOLD`. O label passou para
+`game.c` (`game_furnace_slot_label`/`game_item_name`) porque **não pode** ser
+função só do id: os três slots leem vocabulários que se sobrepõem
+(`BLOCK_PLANKS` e `ITEM_STICK` valem 6; `BLOCK_WOOD` e `ITEM_IRON_INGOT` valem
+4). Um id que o slot não aceita não recebe nome nenhum. Receita, combustível e
+lógica da fornalha intocados. Regressão: `tests/test_furnace_labels.c`.
+
+**Fonte e layout.** A fonte é **3×5** (célula 4×5), não 5×7 — corrigido em
+`game.h`, `worldgen.h` e dois comentários do renderer, e documentado em
+CONTROLS.md com a aritmética (0,49 mm em `scale 1`). O menu de pausa media
+**250 px de altura num ecrã de 240** e desenhava as bordas de fora; o passo das
+linhas agora é derivado da altura da tela (222 px, 14 linhas). O corpo da
+fornalha subiu para `scale 2`; abas e dicas ficaram em `scale 1` com a razão
+medida (a dica mais longa tem 360 px em `scale 2` contra 240 px de tela).
+
+**Face lighting.** `shade_hit` multiplica a tabela de luz por face já calculada
+uma vez por frame por um fator fixo de orientação — topo 1,00, norte/sul 0,84,
+leste/oeste 0,68, baixo 0,52. Antes o ambiente era o mesmo número para uma face
+de topo e para uma face de baixo, e ao meio-dia o topo estourava 1,0 e virava
+branco chapado. O fator é aplicado no renderer, não em `sky.c`. Gate:
+`tests/shade_gate.c` prova, em 14 poses, que `land` (bloco, célula, distância e
+face), `src` (caminho por pixel), `sky` e `haze` ficam idênticos e só o frame
+muda.
+
+**`CALIBRATE` não é funcionalidade do jogo.** Removidos a tela
+(`draw_calibration`), o despacho `game->calibrating`, os campos `Game.calibrating`
+e `Game.calib`, o `#include "calib.h"` de `game.h` e o macro morto
+`CALIB_FRAME_BUDGET_NS`. `src/game/calib.c` continua como código de harness
+(fora da lista de fontes ARM — medido: com e sem ele o binário é byte-idêntico,
+o linker já o descarta) e `tests/test_calib.c` continua na suíte.
+
+**FPS por substep: diagnosticado, não alterado.** `tests/substep_stream_ab.c`
+compara a política atual (uma unidade de streaming por substep) com uma por
+frame, sem tocar em `src/main.c`. Resultado: a segunda **não** elimina stall
+nenhum (0,0% de frames bloqueados nas duas, em custos de render de 33 a 100 ms) e
+torna a janela 2,0× a 4,0× mais lenta para ficar residente (boot de ~6 s vira
+~12-24 s). A mudança foi recusada com a medição em mãos.
+
+**Correções de harness pré-existentes, necessárias para a suíte rodar.**
+
+- `tests/run.ps1`: a limpeza do diretório de rascunho usava
+  `Remove-Item -Recurse -Force ... -ErrorAction SilentlyContinue`, que suprime
+  um erro do PowerShell mas **não** um erro terminante levantado por um guard de
+  exclusão do host. A suíte morria no teste de iluminação de caverna e tudo
+  depois dele nunca rodava. As duas chamadas agora estão em `try { } catch { }`,
+  que é o que o `-ErrorAction SilentlyContinue` já tentava dizer.
+- `tests/test_worldgen.c:232` afirmava `a[i].type <= FEATURE_RUIN`, mas
+  `FEATURE_RUIN` só era o último membro do enum `FEATURE_*` quando a linha foi
+  escrita: todas as espécies acrescentadas depois (`WELL`, `DOCK`, `CAIRN`,
+  `CAMP`, `SWAMP_HUT`, `ARCH`, `STALL`, `LIGHTHOUSE`, `OASIS`) falham a
+  checagem. **Pré-existente** — falha igual no `HEAD`, com `worldgen.c` e
+  `test_worldgen.c` byte-idênticos entre as duas árvores. O limite agora é
+  `FEATURE_OASIS` e o comentário diz que a linha tem de acompanhar o enum.
+
+**Segunda revisão, por categoria:** `docs/REVIEW_2_2026-09-29.md` (desempenho,
+gráficos, acessibilidade, diversão). Nada aplicado; o maior achado é um erro de
+ordem de laço em `generate_chunk` (`src/game/lod.c:247-268`) que recalcula as
+mesmas quatro alturas de superfície **64×** por coluna — 65.536 buscas de altura
+por chunk onde 1.024 bastariam.
+
 ## Iteration 47 — remoção total dos mobs (2026-09-28)
 
 **Mobs removidos 100%.** A simulação (`mobs.c`) estava correta e coberta por
@@ -525,6 +644,12 @@ camas, camadas de neve, bolo e tocha, mais a classificação sólido/passável, 
 passa. **Ainda não está ligado** ao raycaster nem à colisão: fazer isso exige
 interseção raio-caixa por célula no DDA e é a próxima fase (lajes e escadas hoje
 colidem e são desenhadas como cubos cheios).
+
+> **Superado por `0df21c4`.** O módulo foi ligado ao raycaster, à mira e à
+> colisão nesse commit; o que continua ausente é apenas a geometria *desenhada*
+> (a face atingida é texturizada na fronteira da célula). Estado atual e
+> referências de linha: `docs/LIMITATIONS.md`. O parágrafo acima descreve o
+> estado no momento em que foi escrito, não o de hoje.
 
 ## Iteration 34 — Sessão de playtest sem dispositivo: o que o jogador vê (2026-09-26)
 

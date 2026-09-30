@@ -92,21 +92,46 @@
   does not flow.
 * Leaves, glass, plants and rails use binary cutout (clear texels continue the
   ray).
-* **Slabs, stairs, fences, doors, beds, snow layers, cake and torches still draw
-  on the full-cube cell boundary (no displaced geometry).** Since `0df21c4`,
-  `src/game/shapes.[ch]` is read, not dormant: the DDA loop runs a ray-vs-box
-  test per cell (`src/renderer/voxel_renderer.c:3306`), targeting honors the
-  same contract, the collision sweep reads the boxes (`src/game/game.c:1066`),
-  and texturing normalizes the tile to the struck box (`face_uv_box`,
-  `src/renderer/voxel_renderer.c:4420`) - a bottom slab's side shows the whole
-  tile compressed into half a block. What is still missing is true partial
-  geometry: the struck face is drawn at the cell boundary, so a slab's top
-  sits at y+1 instead of y+0.5.
+* **The block-box module is live, and partial shapes are hit, targeted and
+  collided as their own geometry.** `src/game/shapes.[ch]` is read by four
+  call sites in the shipping build, and has been since `0df21c4`:
+  - the detailed DDA runs a ray-vs-box test per solid, non-full cell
+    (`src/renderer/voxel_renderer.c:3432-3436`, helper `hit_shape_box` at
+    `:2100-2117`), so a ray that misses a slab's half of the cell keeps
+    marching;
+  - targeting honours the same contract (`game_ray_target`,
+    `src/game/game.c:2203-2214`), so a slab cannot be aimed at through the
+    empty half of its cell;
+  - the collision sweep reads the boxes twice: for the vertical support
+    surface (`block_volume_y`, `src/game/game.c:1200-1224`) and for
+    two-block body clearance (`clear_player_at`, `src/game/game.c:1269-1300`);
+  - texturing normalizes the tile to the struck box (`face_uv_box`,
+    `src/renderer/voxel_renderer.c:2055`, called from `:4740`).
+
+  **What is still missing is only the drawn geometry.** The struck face is
+  textured at the cell boundary rather than at the box it belongs to, so a
+  bottom slab's top surface is painted at y+1 instead of y+0.5 and its side
+  shows the whole tile compressed into half a block. Geometry, hits and
+  collision are already per-box; the *rendered* silhouette is not.
 * There is **no audio and no multiplayer**, and the only entities are the
   fixed-pool item drops. The absence of sound is felt most on break and place:
   on a 240x240 screen the only feedback for those two actions is the pixels, and
-  the refusal toasts added in iteration 34 exist precisely because "nothing
-  happened" is invisible.
+  the refusal toasts exist precisely because "nothing happened" is invisible.
+  Those toasts are now drawn by the panels as well as by the world HUD — a
+  refusal raised from inside the inventory, the craft pane or the furnace takes
+  the panel's own hint line, because before that it expired under a panel that
+  covered the only place it could appear.
+* **Health is drawn; food is not.** The strip above the hotbar carries ten
+  hearts (`draw_heart`/`draw_health`, `src/renderer/voxel_renderer.c`) reflecting
+  `game->health`, with half hearts for odd values. There is **no hunger bar, no
+  stamina and no thirst**, and the `food` field that gates regeneration is
+  deliberately not shown — it has no UI and no item that changes it.
+* **There is no calibration screen.** `CALIBRATE` is not a game feature: no
+  menu entry, button, `Game` field or flow. `src/game/calib.c` and the
+  renderer's `voxel_renderer_calibrate_*` stages survive as harness code — a
+  debug build or a benchmark tool links them to re-measure the device — and the
+  host suite still builds and runs `tests/test_calib.c`. The only device
+  instrument the shipping game exposes is `START` → `PERF OVERLAY`.
 * **Creating and loading a world both take ~354 streaming units** (5.9 s on the
   host; the device is slower) before physics resumes. The panel now draws a
   loading screen with the real column count instead of freezing on the title

@@ -1,5 +1,46 @@
 # Testing
 
+## Running the suite: fast by default, deep on demand
+
+`tests/run.ps1` has two tiers. The default is the gate you run after every
+change; `-Deep` adds the instruments.
+
+| | what it runs | measured |
+|---|---|---|
+| `run.ps1` | the correctness tests: game logic, world/cache/streaming, region store, worldgen derivation, collision, sky, lighting, cave lighting, shapes, crafting, recipe catalog, hotbar, plant targeting, renderer smoke, the shade gate, the input and menu integration tests, and the Python atlas checks | **75.7 s** (warm, this machine) |
+| `run.ps1 -Deep` | everything above **plus** the world-building tests (`test_game`, `test_craft_recipe`, `test_lod2_save`, `test_worldgen`, `test_streaming_order`, `test_lod_temporal`), the LOD/LOD2 audits and benchmarks, `sky_probe`, the 54-seed worldgen integrity sweep, the floating-structure census, and the scripted playtest | ~25 min |
+
+The deep half is not what a change is gated on. Those are report generators:
+they stream dozens of generated worlds, render hundreds of 240x240 frames, and
+write capture files for inspection. Running them on every edit is what made the
+suite take twenty-five minutes.
+
+**Two things had to change to get there, both measured.**
+
+*The suite recompiled the same sources 31 times.* Every test block passed the
+full source list to `zig cc`, so in one run `game.c` was compiled 19 times,
+`worldgen.c` 22 times and `voxel_renderer.c` 10 times — about 200
+translation-unit compiles where 14 would do. The eleven shared sources are now
+compiled once into `build/tests/libminenano.a` (and `libminenano_testing.a` for
+the blocks that define `MINENANO_TESTING`; only `sky.c` and `voxel_renderer.c`
+read it), and every test links the one it needs. Objects are reused when they
+are newer than their source, so editing one file rebuilds one object and
+relinks. Measured: the archives cost 8.7 s cold and 0.2 s warm, against the
+~5 minutes of redundant compilation they replace.
+
+*Two tests were 138 of the 183 seconds of test execution.* `test_craft_recipe`
+calls `new_game()` 14 times and `test_game` 30 times, and each call runs
+`game_new_world()` plus a full 5x5 window drain — about 1.7 s (craft) to 6.3 s
+per call, because the real generator is streamed every time. `tests/test_world.c`
+runs a whole world in 0.8 s because it installs a cheap deterministic generator
+through `WorldConfig.generate_section` instead. Giving those two tests the same
+treatment is the next win, and it is why they sit in the deep tier for now: they
+are correctness tests, not instruments, and they belong in the fast gate once
+their world setup stops costing seconds per call.
+
+The suite prints its own total and the archive step's time, so "which step is
+slow" is answerable from its output rather than by bisecting it.
+
 ## Automated game-logic suite
 
 `tests/test_game.c` runs on the host (`./tests/run.ps1` on Windows,
@@ -322,6 +363,11 @@ peak RAM are measured there (`docs/NANO_PERFORMANCE_PROFILE.md` §2,
 `docs/NANO_MEMORY.md` §5). The CALIBRATE menu entry has since been removed on
 request; `src/game/calib.c`, the renderer stages and `tests/test_calib.c` remain
 and still run in this suite, so the instrument can be reattached to any debug
-build without re-deriving it. microSD save latency, region compaction and the
+build without re-deriving it. **`CALIBRATE` is not a game feature**: there is no
+calibration screen, button, enum or `Game` field in the shipping build, and
+`src/game/calib.c` is excluded from the ARM sources in `build.ps1` /
+`scripts/build.sh` precisely because nothing in the game calls it. The only
+device instrument the shipping game exposes is `START` → `PERF OVERLAY`.
+microSD save latency, region compaction and the
 7x7 cache remain NOT RUN / NOT MEASURED. A successful host suite and a valid OPK
 are not device validation.

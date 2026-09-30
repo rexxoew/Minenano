@@ -214,6 +214,90 @@ int main(int argc, char **argv) {
         /* HUD with a status toast, to check feedback legibility. */
         game.status_message = STATUS_SAVED;
         game.status_timer = 30.0f;
+    } else if (argc > 6 && strcmp(argv[6], "health") == 0) {
+        /* Health HUD, full. Health ONLY: this game has no hunger bar, so the
+           row above the hotbar is hearts and nothing else. The three health
+           scenes are the same viewpoint and differ only in `health`, so the
+           row can be compared across full / partial / low. */
+        game.health = MAX_PLAYER_HEALTH;
+        game.inventory[BLOCK_DIRT] = 10;
+        game.selected_block = BLOCK_DIRT;
+    } else if (argc > 6 && strcmp(argv[6], "health-hurt") == 0) {
+        /* 13 of 20: six full hearts plus a half, which is the case the half
+           heart exists for. */
+        game.health = 13;
+        game.inventory[BLOCK_DIRT] = 10;
+        game.selected_block = BLOCK_DIRT;
+    } else if (argc > 6 && strcmp(argv[6], "health-low") == 0) {
+        /* 3 of 20: one full heart plus a half, and the empty outlines have to
+           stay readable against the terrain behind them. */
+        game.health = 3;
+        game.inventory[BLOCK_DIRT] = 10;
+        game.selected_block = BLOCK_DIRT;
+    } else if (argc > 6 && strcmp(argv[6], "furnace-refused") == 0) {
+        /* A refusal raised from INSIDE the furnace panel. This is the case that
+           used to produce no visible response at all: the toast was drawn only
+           by the world HUD, which the panel covers, so the message expired
+           unseen. The status takes the panel's own hint line. */
+        const int fx = (int)game.x, fz = (int)game.z;
+        (void)game_set_block(&game, fx, (int)game.y, fz + 3, BLOCK_FURNACE);
+        game.target_x = (int16_t)fx;
+        game.target_y = (int16_t)game.y;
+        game.target_z = (int16_t)(fz + 3);
+        game.furnace_count = 1;
+        memset(&game.furnaces[0], 0, sizeof(FurnaceEntity));
+        game.furnaces[0].x = (int16_t)fx;
+        game.furnaces[0].y = (int16_t)game.y;
+        game.furnaces[0].z = (int16_t)(fz + 3);
+        game.furnace_open = 1;
+        game.status_message = STATUS_NEED_MATERIALS;
+        game.status_timer = 30.0f;
+    } else if (argc > 6 && strcmp(argv[6], "inventory-refused") == 0) {
+        /* The same for the inventory pane: an action refused while the panel
+           is open. */
+        game.inventory_open = 1;
+        game.inventory_tab = INVENTORY_TAB_BLOCKS;
+        game.inventory[BLOCK_COBBLESTONE] = 64;
+        game.status_message = STATUS_NO_BLOCKS_LEFT;
+        game.status_timer = 30.0f;
+    } else if (argc > 6 && strcmp(argv[6], "craft-refused") == 0) {
+        /* And for the craft pane. */
+        game.inventory_open = 1;
+        game.inventory_tab = INVENTORY_TAB_CRAFT;
+        game.crafting_selection = CRAFT_RECIPE_DIAMOND_BLOCK;
+        game.material_inventory[ITEM_DIAMOND] = 2;
+        game.status_message = STATUS_NEED_MATERIALS;
+        game.status_timer = 30.0f;
+    } else if (argc > 6 && strcmp(argv[6], "pause") == 0) {
+        /* The pause menu, the tallest panel in the game: fourteen rows at
+           scale 2. Captured so the panel can be checked for fitting inside the
+           240 px display with its frame intact. */
+        game.paused = 1;
+        game.menu_index = MENU_RENDER_SIZE;
+        game.settings.render_size = RENDER_240;
+    } else if (argc > 6 && strcmp(argv[6], "furnace-sand") == 0) {
+        /* The furnace labels for the four ids that used to collide on "GOLD":
+           sand and cobblestone in, glass and stone out. This capture is the
+           image half of tests/test_furnace_labels.c. */
+        const int fx = (int)game.x, fz = (int)game.z;
+        (void)game_set_block(&game, fx, (int)game.y, fz + 3, BLOCK_FURNACE);
+        game.target_x = (int16_t)fx;
+        game.target_y = (int16_t)game.y;
+        game.target_z = (int16_t)(fz + 3);
+        game.furnace_count = 1;
+        memset(&game.furnaces[0], 0, sizeof(FurnaceEntity));
+        game.furnaces[0].x = (int16_t)fx;
+        game.furnaces[0].y = (int16_t)game.y;
+        game.furnaces[0].z = (int16_t)(fz + 3);
+        game.furnaces[0].input_id = BLOCK_SAND;
+        game.furnaces[0].input_count = 5;
+        game.furnaces[0].fuel_id = ITEM_COAL;
+        game.furnaces[0].fuel_count = 12;
+        game.furnaces[0].output_id = BLOCK_GLASS;
+        game.furnaces[0].output_count = 2;
+        game.furnaces[0].cook_ticks = 120;
+        game.furnace_open = 1;
+        game.furnace_selection = 2;
     } else if (argc > 6 && strcmp(argv[6], "modifier") == 0) {
         /* HUD with the L modifier held, so the [L] marker and the chord list
            can be checked against the plain hint at 240x240. */

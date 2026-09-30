@@ -5,6 +5,15 @@
 the second and is the one to use. Everything about *when to trust which number*
 still applies, and the host and device figures are never mixed.
 
+> **`CALIBRATE` is not a game feature.** The pause-menu entry was removed, and
+> there is no calibration screen, button or flow in the shipping game; the
+> `START` → `CALIBRATE` path named throughout this document is the *historical*
+> provenance of the numbers below, not a procedure available today.
+> `src/game/calib.c` and the renderer's `voxel_renderer_calibrate_*` stages
+> survive as harness code — they are what a debug build or a benchmark tool
+> links to re-measure the device — and they are excluded from the ARM shipping
+> build. See §1 for what that means when re-measuring.
+
 Read the first session in two parts. Its **two whole-frame times and the resident
 figure are measurements** and stand (§2.1). Its **per-unit costs for the three
 walk stages are not usable** — that profile was written with the stage setup
@@ -39,6 +48,15 @@ rather than a fixed loop count, because the device's speed is the unknown being
 measured. The screen is driven from the frame loop in 12 ms slices so it stays
 responsive and can be cancelled with `B`; on completion it writes
 **`nano_profile.txt`** into the save directory, next to `world.dat`.
+
+**Re-measuring today.** The screen that drove this is gone from the game, so the
+path back to a device profile is: build a debug/harness binary that links
+`src/game/calib.c` and calls `calib_begin` / `calib_service` /
+`calib_write_profile` (the shape `tests/test_calib.c` uses), run it on the
+handheld, and copy `nano_profile.txt` off. The stages themselves are unchanged
+and still measured by `tests/lod_cost_audit.c` and `tests/pose_sweep.c` on the
+host. What is **not** available any more is a way to start the measurement from
+inside a normal game session.
 
 | Stage | Unit | What the number means |
 |---|---|---|
@@ -555,7 +573,10 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\tests\run.ps1
 ./run-performance-suite.sh --device
 ```
 
-On the device: `START` → `CALIBRATE` (about ten seconds), then copy
-`nano_profile.txt` off the handheld. `tests/benchmark-device.md` §6 is the
+On the device: the `START` → `CALIBRATE` screen that produced the two profiles
+above **no longer exists in the game**. To produce a new one, build a harness
+binary that links `src/game/calib.c` and drives `calib_begin` / `calib_service`
+/ `calib_write_profile` (§1), run it on the handheld (about ten seconds), then
+copy `nano_profile.txt` off. `tests/benchmark-device.md` §6 is the
 measurement sheet for the scenarios the suite covers, and §7 the physical
 L tap/hold checklist.

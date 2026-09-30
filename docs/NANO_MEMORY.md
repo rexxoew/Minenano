@@ -100,11 +100,19 @@ Two instruments, both on the panel, neither requiring a shell:
    `/proc/self/statm`, refreshed four times a second, and `RAM --` when the
    platform cannot report it. It is a live figure for whatever the player is
    doing, including a save.
-2. **`START` → `CALIBRATE`.** Runs the fourteen timed stages and writes
+2. **`START` → `CALIBRATE`** *(no longer a game feature — see the note below).*
+   Runs the fourteen timed stages and writes
    `nano_profile.txt` into the save directory next to `world.dat`. That file
    carries **`resident_kib`**, the same RSS reading, next to the timings, so the
    device's memory figure and its performance figure come from one session and
    one process instead of two runs that may not be comparable.
+
+> **Note.** The `CALIBRATE` pause-menu entry was removed, so instrument 2 is not
+> reachable from a normal game session. The module (`src/game/calib.c`) and its
+> host self-test still exist and are still built by the host suite, so the
+> instrument can be reattached to a harness or debug build; it is excluded from
+> the ARM shipping build. Instrument 1 (`PERF OVERLAY`) is the one available in
+> the shipping game. See `docs/NANO_PERFORMANCE_PROFILE.md` §1.
 
 **Measured, 2026-09-25, twice: `resident_kib` = 3,568 KiB and 3,636 KiB** (3.5
 MiB) in the two sessions, each from the same session as its frame times — see

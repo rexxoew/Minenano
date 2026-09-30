@@ -74,7 +74,7 @@ uint8_t worldgen_biome_at(uint32_t seed, uint32_t version, int global_x,
 uint32_t worldgen_grass_tint(uint8_t biome);
 uint32_t worldgen_leaf_tint(uint8_t biome);
 
-/* Human-readable biome name (5x7 font: A-Z, space and '-'). */
+/* Human-readable biome name (3x5 font: A-Z, space and '-'). */
 const char *worldgen_biome_name(uint8_t biome);
 
 /* --- Small deterministic structures ---------------------------------- */

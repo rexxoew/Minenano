@@ -88,14 +88,17 @@ void voxel_renderer_set_lod2_replacement_start(float blocks);
 float voxel_renderer_lod2_replacement_start(void);
 
 /* ------------------------------------------------------------------------- */
-/* Runtime self-calibration                                                  */
+/* Runtime self-calibration — HARNESS ONLY                                   */
 /* ------------------------------------------------------------------------- */
 
-/* The in-game PERFORMANCE CALIBRATION screen measures the device's own cost
-   per unit of work with these. One call runs one bounded chunk of `stage` and
-   writes how many units it completed to `units_done`; it returns 0 when the
-   stage cannot run here (no world, no atlas, no LOD cache), which the caller
-   reports as unavailable instead of as a free primitive. The results go into
+/* These measure the device's own cost per unit of work. They are NOT a game
+   feature: there is no calibration screen, menu entry, `Game` field or user
+   flow, and the game never calls any of them. The only callers are
+   `src/game/calib.c` (driven by a debug build or a benchmark tool) and the
+   host audit tools. One call runs one bounded chunk of `stage` and writes how
+   many units it completed to `units_done`; it returns 0 when the stage cannot
+   run here (no world, no atlas, no LOD cache), which the caller reports as
+   unavailable instead of as a free primitive. The results go into
    nano_profile.txt as DEVICE nanoseconds per unit; the automated benchmark's
    --target=nano mode multiplies them by a host run's work counters, which is
    a calibrated model and not a measurement. See docs/NANO_PERFORMANCE_PROFILE.md. */

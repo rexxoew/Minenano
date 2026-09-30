@@ -3,6 +3,12 @@
 #include "shapes.h"
 #include "sky.h"
 #include "worldgen.h"
+/* For `calib_mix32`, the small index mix the harness-only measurement stages
+   below share with src/game/calib.c. calib.h is header-only from the
+   renderer's point of view — the mix is a `static inline` and none of the
+   module's functions is called from here — so this pulls in no link
+   dependency, which is why the ARM build can leave calib.c out entirely. */
+#include "calib.h"
 
 #include <math.h>
 #include <stddef.h>
@@ -1166,8 +1172,8 @@ static void draw_text_centered(Fbdev *fb, int y, const char *text,
 
 /* Draws a run of text on a dark backing bar. Every HUD label that is not
    already inside a panel goes through this: at 240x240 the terrain behind the
-   text can be any brightness, and unbacked 5x7 text disappeared against grass
-   or snow. */
+   text can be any brightness, and unbacked scale-1 text (a 3x5 glyph, under a
+   millimetre wide on the handheld) disappeared against grass or snow. */
 static void draw_text_bar(Fbdev *fb, int x, int y, const char *text,
                           uint32_t color, int scale) {
     const int width = text_width(text, scale);
@@ -1282,6 +1288,52 @@ static void tool_label(const Game *game, char *out, size_t out_size) {
                                            game->pickaxe_tier));
 }
 
+/* Survival health, drawn above the hotbar in the Beta style: ten hearts, each
+   standing for two of the twenty points the player has. HEALTH ONLY — this
+   game has no hunger bar, no stamina and no thirst, and the `food` field that
+   gates regeneration is deliberately not shown here.
+
+   The row is 7x6 hearts with a one-pixel gap, on a dark backing bar for the
+   same reason every other HUD label has one: the terrain behind it can be any
+   brightness. A half heart is the left half of the glyph filled. */
+#define HEALTH_HEARTS 10
+#define HEART_W 7
+#define HEART_H 6
+
+static void draw_heart(Fbdev *fb, int x, int y, int points) {
+    /* Rows are 7 bits wide, bit 6 leftmost: two lobes, then the body tapering
+       to a point. */
+    static const uint8_t shape[HEART_H] = {0x36, 0x7f, 0x7f, 0x3e, 0x1c, 0x08};
+    const uint32_t full = 0xd42a2a;
+    const uint32_t empty = 0x40222a;
+    for (int row = 0; row < HEART_H; ++row) {
+        uint32_t *line = &fb->pixels[(size_t)(y + row) * fb->width];
+        for (int col = 0; col < HEART_W; ++col) {
+            if (!(shape[row] & (1u << (HEART_W - 1 - col)))) continue;
+            /* `points` is what this heart still has of the two it stands for:
+               2 = full, 1 = the left half filled, 0 = the empty outline. */
+            const int lit = points >= 2 || (points == 1 && col < 4);
+            line[x + col] = lit ? full : empty;
+        }
+    }
+    /* One highlight pixel, so a full row reads as hearts rather than as red
+       blobs at this size. */
+    if (points >= 2) fb->pixels[(size_t)(y + 1) * fb->width + x + 1] = 0xff8a8a;
+}
+
+static void draw_health(Fbdev *fb, const Game *game) {
+    const int gap = 1;
+    const int width = HEALTH_HEARTS * (HEART_W + gap) - gap;
+    const int left = (fb->width - width) / 2;
+    const int top = fb->height - 22 - 12;   /* just above the hotbar */
+    int value = game->health;
+    if (value > MAX_PLAYER_HEALTH) value = MAX_PLAYER_HEALTH;
+    if (value < 0) value = 0;
+    rectangle(fb, left - 2, top - 2, width + 4, HEART_H + 4, 0x0d151d);
+    for (int i = 0; i < HEALTH_HEARTS; ++i)
+        draw_heart(fb, left + i * (HEART_W + gap), top, value - i * 2);
+}
+
 static void draw_hotbar(Fbdev *fb, const Game *game) {
     const int slot_width = 18, gap = 2;
     const int slots = MINENANO_HOTBAR_SLOTS;
@@ -1307,13 +1359,20 @@ static void draw_hotbar(Fbdev *fb, const Game *game) {
         draw_number(fb, x + 10, top + 12, game->inventory[id], 0xf2f2df);
     }
     /* The equipped tool and the selected block are read while playing, so
-       they get the larger font and a backing bar. */
+       they get the larger font and a backing bar. They sit above the health
+       row rather than just above the hotbar: the three labels are stacked, and
+       at 240 px the strip between the hotbar (top) and the tool label is the
+       only place the hearts can go without covering the world view. */
     char tool[32];
     tool_label(game, tool, sizeof(tool));
     /* Left-aligned: the lower right corner belongs to the view model. */
-    draw_text_bar(fb, 6, top - 30, tool, 0x9fb0ba, 2);
-    draw_text_bar(fb, 6, top - 16, game_block_name(game->selected_block),
+    draw_text_bar(fb, 6, top - 46, tool, 0x9fb0ba, 2);
+    draw_text_bar(fb, 6, top - 30, game_block_name(game->selected_block),
                   TEXT_WHITE, 2);
+    /* Health is part of the bottom strip's layout, so it is drawn here rather
+       than from the HUD dispatch: the two must not be able to disagree about
+       where the strip starts. */
+    draw_health(fb, game);
 }
 
 static const char *const menu_labels[MENU_COUNT] = {
@@ -1405,99 +1464,26 @@ static void draw_perf_overlay(Fbdev *fb, const Game *game) {
     }
 }
 
-/* PERFORMANCE CALIBRATION — the measurement screen.
-
-   The RG Nano has no shell, so this screen is where the device's numbers come
-   from: twelve timed primitives, each measured for a fixed wall-clock budget,
-   written to nano_profile.txt as device nanoseconds per unit of work. It is
-   the instrument that stands in for "I played for ten minutes and it felt
-   like 15 FPS".
-
-   It reads fields of `game->calib` and nothing else. The renderer does not
-   link the calibration module on purpose, so every build that only needs a
-   frame (the renderer smoke test, the LOD equivalence tests, the preview
-   captures) stays free of it. */
-static void format_per_unit(char *out, size_t out_size, const CalibStage *stage,
-                            double value) {
-    if (stage->unavailable) {
-        snprintf(out, out_size, "%s", "N/A");
-        return;
-    }
-    if (!stage->done) {
-        snprintf(out, out_size, "%s", "--");
-        return;
-    }
-    /* A frame is milliseconds by construction; the per-unit stages span from a
-       fraction of a nanosecond (a copied byte) to microseconds (a texture
-       fetch), so the unit is chosen from the value. */
-    if ((stage->unit && stage->unit[0] == 'F') || value >= 1.0e6)
-        snprintf(out, out_size, "%.1f MS", value / 1.0e6);
-    else if (value >= 1.0e3)
-        snprintf(out, out_size, "%.2f US", value / 1.0e3);
-    else if (value >= 1.0)
-        snprintf(out, out_size, "%.2f NS", value);
-    else
-        snprintf(out, out_size, "%.4f NS", value);
-}
-
-static void draw_calibration(Fbdev *fb, const Game *game) {
-    const Calib *calib = &game->calib;
-    rectangle(fb, 0, 0, fb->width, fb->height, 0x0b1218);
-    draw_text_centered(fb, 6, "PERFORMANCE", TEXT_GOLD, 2);
-    draw_text_centered(fb, 22, "CALIBRATION", TEXT_GOLD, 2);
-
-    /* Clamped: a stage index of CALIB_STAGE_COUNT is a legal resting place if
-       the run stops there, and indexing it would read past the array. */
-    const int stage = calib->stage < CALIB_STAGE_COUNT ? (int)calib->stage
-                                                       : CALIB_STAGE_COUNT - 1;
-    char line[48];
-    if (calib->finished)
-        snprintf(line, sizeof(line), "DONE IN %.1f S", calib->elapsed_seconds);
-    else
-        snprintf(line, sizeof(line), "%d/%d  %s", stage + 1, CALIB_STAGE_COUNT,
-                 calib->stages[stage].name ? calib->stages[stage].name : "");
-    draw_text_centered(fb, 40, line, TEXT_WHITE, 1);
-
-    const int bar_left = 12;
-    const int bar_top = 52;
-    const int bar_width = fb->width - 24;
-    rectangle(fb, bar_left, bar_top, bar_width, 6, 0x24313d);
-    int filled = (int)(calib->progress * (float)bar_width + 0.5f);
-    if (filled < 0) filled = 0;
-    if (filled > bar_width) filled = bar_width;
-    if (filled > 0) rectangle(fb, bar_left, bar_top, filled, 6, TEXT_GOLD);
-
-    /* One row per stage. A value appears the moment its stage finishes, so the
-       run reads as progress rather than as a frozen bar. */
-    const int row_height = 9;
-    int y = bar_top + 12;
-    for (int stage = 0; stage < CALIB_STAGE_COUNT; ++stage) {
-        const CalibStage *s = &calib->stages[stage];
-        char value[16];
-        format_per_unit(value, sizeof(value), s, calib->ns_per_unit[stage]);
-        draw_text(fb, 8, y, s->name ? s->name : "", TEXT_WHITE, 1);
-        const int width = text_width(value, 1);
-        draw_text(fb, fb->width - 8 - width, y, value,
-                  s->unavailable ? 0x6c7981 : TEXT_GOOD, 1);
-        y += row_height;
-    }
-    if (calib->finished) {
-        draw_text_centered(fb, y + 2,
-                           calib->wrote_profile
-                               ? "WROTE NANO_PROFILE.TXT"
-                               : "PROFILE WRITE FAILED",
-                           calib->wrote_profile ? TEXT_GOOD : TEXT_BAD, 1);
-        draw_text_centered(fb, y + 12, "B BACK", 0x9fb0ba, 1);
-    } else {
-        draw_text_centered(fb, y + 2, "B CANCEL", 0x9fb0ba, 1);
-    }
-}
-
 static void draw_menu(Fbdev *fb, const Game *game) {
     const int scale = 2;
-    const int row_height = 5 * scale + 5;
+    const int glyph_height = 5 * scale;   /* 10 px */
+    const int header_height = 26;         /* the PAUSED row */
+    const int footer_height = 14;         /* the hint line */
     const int panel_width = fb->width < 224 ? fb->width - 8 : 224;
-    const int panel_height = 26 + MENU_COUNT * row_height + 14;
+    /* The row pitch is derived from the screen rather than fixed at 15 px.
+       Fourteen rows at 15 px made the panel 250 px tall on a 240 px display,
+       so `top` came out negative and the top and bottom borders were drawn
+       off-screen and clipped away: the tallest panel in the game had no
+       frame. Deriving the pitch keeps the panel inside the display at any
+       size, and the cap keeps the previous, looser spacing on a taller screen.
+       The glyph size is unchanged — only the padding between rows moves. */
+    const int margin = 8;                 /* 4 px above and below */
+    int row_height = (fb->height - margin - header_height - footer_height) /
+                     MENU_COUNT;
+    if (row_height > glyph_height + 5) row_height = glyph_height + 5;
+    if (row_height < glyph_height + 1) row_height = glyph_height + 1;
+    const int panel_height = header_height + MENU_COUNT * row_height +
+                             footer_height;
     const int left = (fb->width - panel_width) / 2;
     const int top = (fb->height - panel_height) / 2;
     draw_panel(fb, left, top, panel_width, panel_height);
@@ -1631,18 +1617,12 @@ static uint8_t material_icon_block(uint8_t item_id) {
     }
 }
 
+/* Material names come from the game's own table so there is one list, not two
+   that can drift. The "ITEM" fallback is kept for an id the material
+   vocabulary does not cover. */
 static const char *recipe_material_name(uint8_t id) {
-    switch (id) {
-    case ITEM_COAL: return "COAL";
-    case ITEM_DIAMOND: return "DIAMOND";
-    case ITEM_REDSTONE_DUST: return "REDSTONE";
-    case ITEM_LAPIS_LAZULI: return "LAPIS";
-    case ITEM_IRON_INGOT: return "IRON";
-    case ITEM_GOLD_INGOT: return "GOLD";
-    case ITEM_STICK: return "STICK";
-    case ITEM_FLINT: return "FLINT";
-    default: return "ITEM";
-    }
+    const char *name = game_item_name(id);
+    return name[0] ? name : "ITEM";
 }
 
 static unsigned recipe_inventory_count(const Game *game,
@@ -1904,13 +1884,28 @@ static void draw_inventory_screen(Fbdev *fb, const Game *game, int tab) {
        things (one recipe vs a page of them), and it was the only pane whose
        hint did not mention navigation at all — a player who opened it from a
        table had no way to learn that the recipe could be changed. */
-    draw_text_centered(fb, top + height - 15,
-                       tab == INVENTORY_TAB_CRAFT
-                           ? "UP DN RECIPE  LEFT RIGHT PAGE  A MAKE  B CLOSE"
-                           : tab == INVENTORY_TAB_BLOCKS
-                                 ? "UPDN ITEMS L+R SLOT A PIN B CLOSE"
-                                 : "D PAD MOVE  SELECT TAB  B CLOSE",
-                       0x9fb0ba, 1);
+    const int hint_y = top + height - 15;
+    if (game->status_message != STATUS_NONE) {
+        /* A refusal takes this line while it is live. The message used to be
+           drawn only by the world HUD, so one raised from inside a panel — a
+           hotbar pin with no stock, a recipe with no materials — expired
+           unseen: the timer ran down while the panel covered the only place
+           the message could appear, and the player's action looked like
+           nothing had happened. This band is the panel's own reserved line, so
+           showing the message here cannot cover any content. */
+        draw_text_centered(fb, hint_y, game_status_text(game->status_message),
+                           game_status_is_bad(game->status_message) ? TEXT_BAD
+                                                                    : TEXT_GOOD,
+                           2);
+    } else {
+        draw_text_centered(fb, hint_y,
+                           tab == INVENTORY_TAB_CRAFT
+                               ? "UP DN RECIPE  LEFT RIGHT PAGE  A MAKE  B CLOSE"
+                               : tab == INVENTORY_TAB_BLOCKS
+                                     ? "UPDN ITEMS L+R SLOT A PIN B CLOSE"
+                                     : "D PAD MOVE  SELECT TAB  B CLOSE",
+                           0x9fb0ba, 1);
+    }
 }
 
 static void draw_inventory(Fbdev *fb, const Game *game) {
@@ -1939,8 +1934,16 @@ static void draw_furnace(Fbdev *fb, const Game *game) {
     for (int i = 0; i < 3; ++i) {
         rectangle(fb, left + 10, row_y[i] - 2, width - 20, 16,
                   game->furnace_selection == i ? 0x394653 : 0x1a2630);
+        /* Scale 2, like the panel title. The body of this screen used to be the
+           smallest text in the game — 3x5 px, about half a millimetre wide on
+           the handheld — while the decorative title above it was twice the
+           size, so the hierarchy was inverted on the one screen whose whole
+           content is three labels and three counts. It fits: the panel is 210
+           px wide, the widest label ("OUTPUT") is 48 px from x=31, and the
+           widest value ("COBBLESTONE 64") is 112 px right-aligned to x=209, so
+           they cannot meet. */
         draw_text(fb, left + 16, row_y[i], labels[i],
-                  game->furnace_selection == i ? TEXT_GOLD : TEXT_WHITE, 1);
+                  game->furnace_selection == i ? TEXT_GOLD : TEXT_WHITE, 2);
         uint8_t id = 0, count = 0;
         if (f) {
             if (i == 0) { id = f->input_id; count = f->input_count; }
@@ -1948,26 +1951,42 @@ static void draw_furnace(Fbdev *fb, const Game *game) {
             if (i == 2) { id = f->output_id; count = f->output_count; }
         }
         if (count) {
-            if (id == BLOCK_IRON_ORE || id == BLOCK_GOLD_ORE ||
-                id == BLOCK_PLANKS || id == BLOCK_WOOD)
-                snprintf(value, sizeof(value), "%s %02u", game_block_name(id), count);
-            else {
-                const char *mat = id == ITEM_COAL ? "COAL" :
-                    id == ITEM_STICK ? "STICK" :
-                    id == ITEM_IRON_INGOT ? "IRON" : "GOLD";
-                snprintf(value, sizeof(value), "%s %02u", mat, count);
-            }
+            /* The label comes from the game's own slot vocabulary. The version
+               this replaces named four block ids and fell through to a
+               ternary chain ending in "GOLD", so sand, cobblestone, glass and
+               stone all displayed as GOLD. A slot whose id its own vocabulary
+               does not cover is a bug rather than a state the player can
+               reach — the game only ever puts an id there that its logic
+               accepts — so it shows the count alone instead of a name that
+               would be wrong. Note there is no '?' glyph in the bitmap font
+               (`glyph_for`), so a placeholder character would silently vanish
+               and read as a space. */
+            const char *label = game_furnace_slot_label(i, id);
+            if (label[0])
+                snprintf(value, sizeof(value), "%s %02u", label, count);
+            else
+                snprintf(value, sizeof(value), "%02u", count);
         } else snprintf(value, sizeof(value), "EMPTY");
-        draw_text(fb, left + width - text_width(value, 1) - 16, row_y[i],
-                  value, TEXT_WHITE, 1);
+        draw_text(fb, left + width - text_width(value, 2) - 16, row_y[i],
+                  value, TEXT_WHITE, 2);
     }
     if (f && f->cook_ticks) {
         const int bar_width = (width - 24) * f->cook_ticks / 200;
         rectangle(fb, left + 12, top + 91, width - 24, 4, 0x24313a);
         rectangle(fb, left + 12, top + 91, bar_width, 4, TEXT_GOLD);
     }
-    draw_text_centered(fb, top + 101, "UP DOWN SELECT  A MOVE  B CLOSE",
-                       0x9fb0ba, 1);
+    /* Same rule as the inventory panes: a live refusal takes the hint line, so
+       "press A with no ore and no fuel" is answered on the screen that asked
+       the question instead of only in a world HUD the panel is covering. */
+    if (game->status_message != STATUS_NONE) {
+        draw_text_centered(fb, top + 101, game_status_text(game->status_message),
+                           game_status_is_bad(game->status_message) ? TEXT_BAD
+                                                                    : TEXT_GOOD,
+                           2);
+    } else {
+        draw_text_centered(fb, top + 101, "UP DOWN SELECT  A MOVE  B CLOSE",
+                           0x9fb0ba, 1);
+    }
 }
 
 /* ------------------------------------------------------------------------- */
@@ -4617,7 +4636,36 @@ static uint32_t shade_hit(const Game *game, const VoxelSkyFrame *sky,
 #ifdef MINENANO_TESTING
     if (lod_stats_enabled && shade_detail_active) ++lod_stats.sh_detail_n;
 #endif
-    float light = sky->face_light[face_axis][face_step + 1];
+    /* Fixed per-orientation contrast, applied here rather than baked into the
+       per-frame table so that nothing about the sky changes: `face_light`
+       carries the sun/moon angle and is the only per-frame lighting value the
+       world shading reads, and this adds the part that must NOT move with the
+       sun. Without it the ambient term is the same number for a top face and
+       for an underside that faces nothing — 0.82 at noon — so a block's bottom
+       was exactly as bright as an unlit side, and the only thing giving a
+       block its shape was where the sun happened to be. At noon the sun term
+       also blows the top face past 1.0 (0.82 + 0.34), which `shade()` clamps,
+       so the top read as flat white while the sides carried all the texture.
+
+       The ratios are the classic voxel ones, gentled only at the bottom so a
+       ceiling does not go to black: top 1.00, north/south 0.84, east/west
+       0.68, bottom 0.52. That is a top-to-bottom spread of 1.92x, close to the
+       reference 2x, and a side-to-side spread wide enough to read as shape
+       rather than as noise. Indexed [axis][face_step + 1], the same way the
+       table itself is; `face_step < 0` on the Y axis is the top face (the same
+       convention `tint_covers` uses), and a step of 0 — which the DDA does not
+       produce — falls in the neutral middle column.
+
+       Cost: one table lookup and one multiply per shaded pixel, from a 3x3
+       constant table indexed by the face the DDA already produced. No
+       geometry, hit, UV, DDA or sky change. */
+    static const float face_shade[3][3] = {
+        {0.68f, 0.68f, 0.68f},   /* axis 0 (X): both faces are sides */
+        {1.00f, 0.84f, 0.52f},   /* axis 1 (Y): -1 top, 0 neutral, +1 bottom */
+        {0.84f, 0.84f, 0.84f}    /* axis 2 (Z): both faces are sides */
+    };
+    float light = sky->face_light[face_axis][face_step + 1] *
+                  face_shade[face_axis][face_step + 1];
     if (id == BLOCK_BEDROCK) light *= 0.55f;
     if (id == BLOCK_UNLOADED) light = 1.0f;
     SH_T0();
@@ -4984,10 +5032,6 @@ void voxel_renderer_draw(Fbdev *fb, const Game *game) {
         draw_main_menu(fb, game);
         return;
     }
-    if (game->calibrating) {
-        draw_calibration(fb, game);
-        return;
-    }
     /* Creating or loading a world streams a whole 5x5 window before gameplay
        resumes. Every unloaded cell reads as bedrock, so a frame drawn during
        that window is mostly haze and says nothing about progress — the player
@@ -5285,7 +5329,7 @@ void voxel_renderer_draw(Fbdev *fb, const Game *game) {
         }
         rectangle(fb, cross_x, cross_y, 1, 1, reticle_color);
         /* Every HUD label sits on a dark bar: at 240x240 the sky and terrain
-           behind it can be any brightness, and unbacked 5x7 text vanished
+           behind it can be any brightness, and unbacked scale-1 text vanished
            against grass, sand or snow. */
         /* Modifier feedback. L is only the modifier once a chord partner has
            been pressed during the L press, so the hint changes with it: while
@@ -5333,14 +5377,22 @@ void voxel_renderer_draw_boot(Fbdev *fb, const char *title, const char *subtitle
 
 
 /* ------------------------------------------------------------------------- */
-/* Runtime self-calibration                                                  */
+/* Runtime self-calibration — HARNESS ONLY                                   */
 /* ------------------------------------------------------------------------- */
 
+/* Nothing below this line is part of the game. There is no calibration screen,
+   button or `Game` field: the only caller of these functions is a benchmark
+   tool or a debug harness that links `src/game/calib.c` and drives the stages
+   itself, and the docs that quote a device profile
+   (docs/NANO_PERFORMANCE_PROFILE.md) say so. The code stays in the renderer
+   because the host tools that re-measure the device use it, not because the
+   game does. */
+
 /* Chunk sizes: the work one `voxel_renderer_calibrate` call does before the
-   caller gets to look at the clock, redraw the panel and decide whether to
-   keep going. Sized so a chunk stays well below a frame on the slowest target
-   — a chunk that overruns the budget would make the screen stop responding,
-   which is the one thing a self-measuring screen must not do. */
+   caller gets to look at the clock, redraw and decide whether to keep going.
+   Sized so a chunk stays well below a frame on the slowest target — a chunk
+   that overran the budget would make the caller stop responding, which is the
+   one thing a self-measuring harness must not do. */
 #define CALIB_PIXEL_CHUNK 8192u
 #define CALIB_SHADE_CHUNK 8192u
 #define CALIB_TEXEL_CHUNK 4096u
@@ -5599,8 +5651,10 @@ void voxel_renderer_calibrate_prepare(int stage, const Game *game, Fbdev *fb) {
         return;
     }
     if (stage == VOXEL_CALIB_FRAME_LOD0 || stage == VOXEL_CALIB_FRAME_LOD1) {
+        /* A whole-frame stage has to measure a plain world frame, so the probe
+           copy clears every overlay state a menu or panel would otherwise draw
+           into the timed region. */
         calib_frame_probe = *game;
-        calib_frame_probe.calibrating = 0;
         calib_frame_probe.main_menu = 0;
         calib_frame_probe.paused = 0;
         calib_frame_probe.inventory_open = 0;

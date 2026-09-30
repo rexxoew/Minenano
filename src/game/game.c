@@ -745,6 +745,60 @@ const char *game_block_name(uint8_t id) {
     return id < BLOCK_COUNT ? block_info[id].name : "?";
 }
 
+/* Material item names, in ITEM_* order. Unsized on purpose: the static assert
+   below is what makes "a new ITEM_* without a name" a build failure instead of
+   a silently empty label. */
+static const char *const item_names[] = {
+    "COAL", "DIAMOND", "REDSTONE", "LAPIS", "IRON", "GOLD", "STICK", "FLINT"
+};
+_Static_assert(sizeof(item_names) / sizeof(item_names[0]) == ITEM_COUNT,
+               "item_names must name every ITEM_* in declaration order");
+
+const char *game_item_name(uint8_t item_id) {
+    return item_id < ITEM_COUNT ? item_names[item_id] : "";
+}
+
+/* The furnace slot label. `slot` is not a convenience: the three slots read
+   their ids from different vocabularies that overlap numerically, so the same
+   byte is a different item in a different slot —
+     BLOCK_PLANKS(6) vs ITEM_STICK(6), and BLOCK_WOOD(4) vs ITEM_IRON_INGOT(4).
+   The version this replaces resolved the id without the slot and ended in a
+   chain of ternaries whose final `else` was "GOLD"; sand, cobblestone, glass
+   and stone were not in the short list of names ahead of it, so all four
+   displayed as GOLD. Here an id a slot cannot hold has no label at all, which
+   is what stops the next such omission from being silently wrong.
+   tests/test_furnace_labels.c pins every id and the no-catch-all property. */
+const char *game_furnace_slot_label(int slot, uint8_t id) {
+    switch (slot) {
+        case 0:   /* INPUT: the block ids furnace_input_valid() accepts. */
+            switch (id) {
+                case BLOCK_IRON_ORE:
+                case BLOCK_GOLD_ORE:
+                case BLOCK_SAND:
+                case BLOCK_COBBLESTONE:
+                    return game_block_name(id);
+                default:
+                    return "";
+            }
+        case 1:   /* FUEL: the ids furnace_fuel_ticks() pays for. That function
+                     tests BLOCK_PLANKS before ITEM_STICK and the two share the
+                     value 6, so the fuel slot's 6 is planks; the label follows
+                     the logic that actually consumed the fuel. */
+            if (id == ITEM_COAL) return game_item_name(ITEM_COAL);
+            if (id == BLOCK_PLANKS) return game_block_name(BLOCK_PLANKS);
+            if (id == BLOCK_WOOD) return game_block_name(BLOCK_WOOD);
+            return "";
+        case 2:   /* OUTPUT: the ids the smelt switch in furnace_tick produces. */
+            if (id == ITEM_IRON_INGOT) return game_item_name(ITEM_IRON_INGOT);
+            if (id == ITEM_GOLD_INGOT) return game_item_name(ITEM_GOLD_INGOT);
+            if (id == BLOCK_GLASS || id == BLOCK_STONE)
+                return game_block_name(id);
+            return "";
+        default:
+            return "";
+    }
+}
+
 static const char *const status_texts[STATUS_COUNT] = {
     "", "SAVED", "SAVE FAILED", "LOADED", "NO SAVE FOUND", "NEW WORLD",
     "CRAFTED", "NEED MATERIALS", "INVENTORY FULL", "NO WORLD",
@@ -2774,10 +2828,12 @@ void game_update(Game *game, uint32_t held, uint32_t pressed, float dt) {
     if (game->place_cooldown > 0.0f) game->place_cooldown -= dt;
     game->modifier_held = (held & INPUT_MODIFIER) != 0;
 
-    /* The calibration screen owned the frame while it ran; the pause-menu
-       button that reached it was removed on request, so the guard is gone and
-       gameplay is never interrupted by an instrument. The module and its host
-       self-test (tests/test_calib.c) remain for a debug build. */
+    /* There is no calibration screen and no `Game` state for one. The runtime
+       self-calibration module (src/game/calib.c) and its host self-test remain
+       as harness code for re-measuring the device, but nothing in the game
+       links or calls them, and the ARM sources leave calib.c out. Gameplay is
+       never interrupted by an instrument; the only one the game exposes is the
+       PERF overlay in the pause menu. */
 
     /* The startup menu owns all input until a world is chosen; the world
        simulation does not run behind it. The status toast above still ages. */

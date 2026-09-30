@@ -270,8 +270,10 @@ audit above is measuring the wrong thing.
 1. **Check the settings on the device** (`RENDER SIZE`, `RENDER DIST`) and read
    the PERF overlay. If `RENDER SIZE` is a fixed 240, that alone is the gap.
 2. **Measure the non-render frame time** — PERF overlay frame ms against the
-   calibration's frame stage. Cheap, and it decides whether the rest of this
-   list is even the right list.
+   `FRAME LOD OFF` figure the profile already records (67.04 ms, §1). The
+   calibration screen that produced that figure is no longer in the game, so
+   the comparison is against the stored number, not against a re-run. Cheap,
+   and it decides whether the rest of this list is even the right list.
 3. **B (conditional occupancy test)** — the cheapest change with no image risk.
    Bit-exact by construction; settle the size with the interleaved A/B.
 4. **C (column-top air skip, behind the image gate)** — the only mechanism with

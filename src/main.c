@@ -30,11 +30,6 @@ _Static_assert(MAX_INPUTS == RG_NANO_MAX_INPUTS,
 #define ADAPT_DOWN_SECONDS 0.017
 #define ADAPT_INTERVAL 30
 #define ADAPT_REFERENCE_FPS (1.0 / 30.0)
-/* PERFORMANCE CALIBRATION: work per frame. The screen has to stay responsive
-   while it measures the device, so each frame gets a bounded slice and the
-   panel redraws in between. 12 ms keeps the screen above 30 FPS even when a
-   single measured chunk is slow. */
-#define CALIB_FRAME_BUDGET_NS 12000000ull
 static const int adapt_ladder[] = {240, 200, 176, 160, 144};
 #define ADAPT_STEPS ((int)(sizeof(adapt_ladder) / sizeof(adapt_ladder[0])))
 

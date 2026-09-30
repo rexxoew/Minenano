@@ -4,7 +4,6 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#include "calib.h"
 #include "lod.h"
 #include "lod2.h"
 #include "world.h"
@@ -448,8 +447,11 @@ enum {
 extern const uint8_t MAIN_SETTINGS_ITEMS[];
 extern const int MAIN_SETTINGS_ITEM_COUNT;
 
-/* Transient on-screen feedback. Text must stay within the 5x7 bitmap font
-   (A-Z, 0-9, space and a few symbols).
+/* Transient on-screen feedback. Text must stay within the bitmap font, which
+   is a 3 px wide by 5 px tall glyph in a 4 px advance — not "5x7", which is
+   how earlier notes described the cell rather than the glyph
+   (src/renderer/voxel_renderer.c, glyph_for/draw_text). Glyphs exist for
+   A-Z, 0-9, space and a few symbols.
 
    Every refused player action gets an entry: a block that does not appear and
    a pickaxe that takes 15 seconds to do nothing are both invisible without
@@ -641,14 +643,12 @@ typedef struct Game {
     float autosave_timer;
     /* Performance overlay (pause menu, MENU_PERF_OVERLAY). Never serialized:
        the numbers describe the session, not the world. `perf_rss_kib` is 0
-       when the platform cannot report it, which the HUD shows as "--". */
+       when the platform cannot report it, which the HUD shows as "--". This is
+       the only device instrument the game exposes. There is no CALIBRATE
+       screen, button, enum or state: the runtime self-calibration module
+       (`src/game/calib.c`) is harness code that the game never links, and the
+       ARM sources in build.ps1 / scripts/build.sh leave it out. */
     uint8_t perf_overlay;
-    /* PERFORMANCE CALIBRATION (pause menu, MENU_CALIBRATE). `calibrating` is
-       set here and cleared by the frame loop, which owns the state machine in
-       calib.c; nothing in this file links against that module, so every test
-       that links game.c stays free of the renderer. Never serialized. */
-    uint8_t calibrating;
-    Calib calib;
     float perf_fps;
     float perf_frame_ms;
     uint32_t perf_rss_kib;
@@ -783,6 +783,20 @@ float game_frame_seconds(uint8_t fps_mode);
 float game_sensitivity_scale(uint8_t mode);
 const char *game_block_name(uint8_t id);
 const char *game_status_text(uint8_t message);
+/* Display name of a survival material item (ITEM_*), or "" for an id that is
+   not a material. Keyed on the material vocabulary only: it does not answer
+   for a block id, because the two id spaces overlap (ITEM_FLINT and
+   BLOCK_SAND are both 7). */
+const char *game_item_name(uint8_t item_id);
+/* Display name of whatever sits in a furnace slot, or "" when that slot
+   cannot hold that id. `slot` is 0 = input, 1 = fuel, 2 = output, and it is
+   part of the contract rather than a convenience: the id spaces of the three
+   slots overlap (BLOCK_PLANKS and ITEM_STICK are both 6; BLOCK_WOOD and
+   ITEM_IRON_INGOT are both 4), so the same number is a different item in a
+   different slot. The previous version resolved this without the slot and
+   ended in a catch-all "GOLD", which is why sand, cobblestone, glass and
+   stone all displayed as GOLD. tests/test_furnace_labels.c pins this. */
+const char *game_furnace_slot_label(int slot, uint8_t id);
 
 /* Lets save.c look next to the executable before falling back to $HOME. */
 void game_set_program_path(const char *program_path);

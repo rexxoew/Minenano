@@ -14,7 +14,15 @@ $sources = @(
     (Join-Path $root 'src\game\worldgen.c'),
     (Join-Path $root 'src\game\lod.c'),
     (Join-Path $root 'src\game\lod2.c'),
-    (Join-Path $root 'src\game\calib.c'),
+    # src\game\calib.c is deliberately absent. It is the harness-only runtime
+    # self-calibration module: the game has no calibration feature, no menu
+    # entry and no Game state for one, and nothing in the game calls it.
+    # Excluding it changes nothing in the output — measured: this source list
+    # with and without calib.c produces byte-identical binaries, because the
+    # linker already dead-strips the module when nothing references it — so
+    # this is a clarity change, not a size one. The host suite still builds and
+    # runs tests/test_calib.c against it, which is what keeps the instrument
+    # usable for a debug build.
     (Join-Path $root 'src\game\shapes.c'),
     (Join-Path $root 'src\platform\rg_nano\input_map.c'),
     (Join-Path $root 'src\platform\rg_nano\input_events.c'),

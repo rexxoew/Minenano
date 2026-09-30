@@ -342,13 +342,36 @@ Rodapé do menu no HUD: `A SELECT  B RESUME  Y INVERT Y` (ou
 |---|---|
 | Sem `L` | `SEL USE/CRAFT` (esq.) · `R MINE  L PLACE  START` (dir.) |
 | Com acorde ativo (`L` + parceiro) | Indicador dourado **`[L]`** · `A JUMP  B RUN  X PLACE  Y ITEMS` |
-| Acima da hotbar | ferramenta equipada e **nome do bloco selecionado**, em corpo grande |
-| Avisos | `LOADING`, `SAVED`, `SAVE FAILED`, `INVENTORY FULL`, `NEED MATERIALS`… em corpo grande |
+| Faixa inferior | ferramenta equipada, **nome do bloco selecionado** e a **barra de vida**, nessa ordem de cima para baixo |
+| Avisos (no mundo) | `LOADING`, `SAVED`, `SAVE FAILED`, `INVENTORY FULL`, `NEED MATERIALS`… em corpo grande, centralizados |
+| Avisos (com painel aberto) | A mesma mensagem ocupa a **linha de dica do próprio painel** enquanto está viva — é a única faixa já reservada e livre de conteúdo num painel de 240 px |
+
+**Barra de vida.** Dez corações de 7×6 px com 1 px de intervalo, centrados
+acima da hotbar (`draw_heart`/`draw_health`, `src/renderer/voxel_renderer.c`):
+cheio, meio (a metade esquerda do glifo) e vazio. Cada coração vale 2 dos 20
+pontos de `game->health`. **Não existe barra de fome, stamina ou sede**: o campo
+`food` ainda controla a regeneração, mas não é desenhado.
+
+**Avisos de recusa com painel aberto.** Antes desta mudança o aviso era
+desenhado só pelo HUD do mundo, que o painel cobre — então uma recusa levantada
+de dentro do inventário, do craft ou da fornalha (fixar bloco sem estoque,
+receita sem materiais, mover slot vazio) expirava sem nunca ser vista, e a ação
+do jogador parecia não ter feito nada. A mensagem agora toma a linha de dica do
+painel: a geometria do painel não muda e nenhum conteúdo é coberto.
 
 Todo texto do HUD que fica sobre o mundo é desenhado sobre uma **barra escura**
-de contraste; sem ela o texto 5×7 desaparecia contra grama, areia ou neve. Os
-avisos de status e os rótulos da hotbar usam o **dobro do tamanho** porque são
-a informação que o jogador precisa ler em movimento.
+de contraste; sem ela o texto em `scale 1` desaparecia contra grama, areia ou
+neve. Os avisos de status e os rótulos da hotbar usam o **dobro do tamanho**
+porque são a informação que o jogador precisa ler em movimento.
+
+> **A fonte é 3×5, não 5×7.** `glyph_for`/`draw_text`
+> (`src/renderer/voxel_renderer.c:1097-1152`) desenham um glifo de **3 px de
+> largura por 5 px de altura** numa célula de avanço de **4 px** por caractere
+> (`x += 4 * scale`); `text_width` (`:1154`) cobra o mesmo. Documentação e
+> comentários que diziam "5×7" descreviam a célula como se fosse o glifo.
+> Num painel de 240 px sobre uma tela de 1,54" isso dá **0,49 × 0,81 mm** em
+> `scale 1` e **0,98 × 1,63 mm** em `scale 2` — o que explica a regra de
+> desenhar a informação que se lê em movimento no dobro do tamanho.
 
 ---
 
