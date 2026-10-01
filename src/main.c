@@ -280,11 +280,12 @@ int main(int argc, char **argv) {
         }
         /* Budget policy: when the previous render overran its budget
            (render_seconds > frame_budget, or >33ms when uncapped, which has
-           no budget), this frame is LATE. On a late frame: (a) physics is
-           capped at 2 substeps instead of MAX_SUBSTEPS, so a heavy frame
-           cannot spiral; (b) per-frame streaming is skipped, except every
-           4th consecutive late frame (force-stream) so the streaming window
-           never starves. */
+           no budget), this frame is LATE and per-frame streaming is skipped,
+           except every 4th consecutive late frame (force-stream) so the
+           streaming window never starves. Physics is deliberately NOT capped:
+           game_update costs ~0.01% of a frame, so capping it saves nothing
+           and turns low FPS into slow motion (dropped simulation time makes
+           the whole world run slow instead of merely choppy). */
         int frame_late = 0;
         if (frame_budget > 0.0) {
             frame_late = (prev_render_seconds > frame_budget);
@@ -299,7 +300,6 @@ int main(int argc, char **argv) {
         /* The common path always streams; a late streak only streams when
            late_streak hits 4, 8, 12... */
         const int allow_stream = (!frame_late) || (late_streak % 4 == 0);
-        const int substep_cap = frame_late ? 2 : MAX_SUBSTEPS;
         const double frame_start = now_seconds();
         const double elapsed = frame_start - previous;
         double timeout = 0.016;
@@ -340,7 +340,7 @@ int main(int argc, char **argv) {
         uint32_t edge = pressed;
         int substeps = 0;
         accumulator += frame_dt;
-        while (accumulator >= FIXED_STEP && substeps < substep_cap) {
+        while (accumulator >= FIXED_STEP && substeps < MAX_SUBSTEPS) {
             game_update(&game, held, edge, FIXED_STEP);
             edge = 0;
             accumulator -= FIXED_STEP;
@@ -357,7 +357,7 @@ int main(int argc, char **argv) {
             const float step = accumulator;
             accumulator = 0.0f;
             game_update(&game, held, edge, step);
-        } else if (substeps >= substep_cap) {
+        } else if (substeps >= MAX_SUBSTEPS) {
             accumulator = 0.0f;
         }
         if (!game.exit_requested && allow_stream) {
@@ -375,7 +375,7 @@ int main(int argc, char **argv) {
         /* Performance overlay sample. `substeps` hitting the cap means the
            loop had to drop simulation work to keep up, which is the kind of
            stall an average frame time hides. */
-        game_perf_sample(&game, frame_dt, substeps >= substep_cap);
+        game_perf_sample(&game, frame_dt, substeps >= MAX_SUBSTEPS);
 
         if (fps_mode != game.settings.fps_limit) {
             fps_mode = game.settings.fps_limit;
