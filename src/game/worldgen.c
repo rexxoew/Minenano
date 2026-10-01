@@ -457,12 +457,82 @@ static float noise3(float x, float y, float z, uint32_t salt) {
 #define SNOW_LEVEL 104
 #define TREE_LINE 106
 
+/* ------------------------------------------------------------------------- */
+/* FASE-1 surface-height memo                                              */
+/* ------------------------------------------------------------------------- */
+/* Baseline (tests/lod_memo_probe.c, docs/LOD_DERIVATION_OPTIMIZATION.md):
+   a whole LOD1 window drain issues 46-111M height calls for only ~4-10k
+   distinct coords (99.99% repeat). The derivation level itself is disjoint
+   (2-wide cells tile without overlap: exactly 1024 unique per chunk), so the
+   repeats come from INSIDE the oracle — feature/tree/plant footprint checks
+   re-querying the same handful of coords hundreds of thousands of times.
+   An exact-key memo inside this function captures all of it transparently:
+   a hit returns the identical int for the identical key, so the generated
+   world, the LOD cells and every frame are unchanged by construction.
+   Pure function of (seed, version, x, z): entries need no invalidation, a
+   seed/version switch simply misses on the tag. The zero-init tag carries
+   version 0, which never passes the WORLDGEN_WG guard below, so it can never
+   false-hit. Cost: 512 x 20 B = 10 KiB static. */
+#ifndef SH_MEMO_BITS
+#define SH_MEMO_BITS 9
+#endif
+#define SH_MEMO_SIZE (1u << SH_MEMO_BITS)
+#define SH_MEMO_MASK (SH_MEMO_SIZE - 1u)
+
+typedef struct {
+    uint32_t seed;
+    uint32_t version;
+    int32_t x;
+    int32_t z;
+    int32_t value;
+} ShMemoEntry;
+
+static ShMemoEntry sh_memo[SH_MEMO_SIZE];
+static int sh_memo_enabled = 1; /* adopted FASE-1 (2.17x derivation, 0px) */
+static uint64_t sh_memo_calls = 0;
+static uint64_t sh_memo_hits = 0;
+static uint64_t sh_memo_misses = 0;
+
+static uint32_t sh_memo_index(uint32_t seed, uint32_t version, int x, int z) {
+    uint32_t h = (uint32_t)x * 0x9E3779B1u ^ (uint32_t)z * 0x85EBCA77u ^
+                 seed * 0xC2B2AE35u ^ version * 0x27D4EB2Fu;
+    h ^= h >> 16;
+    h *= 0x85EBCA6Bu;
+    h ^= h >> 13;
+    return h & SH_MEMO_MASK;
+}
+
+void worldgen_memo_enable(int enabled) { sh_memo_enabled = enabled != 0; }
+
+void worldgen_memo_stats(uint64_t *calls, uint64_t *hits, uint64_t *misses) {
+    if (calls) *calls = sh_memo_calls;
+    if (hits) *hits = sh_memo_hits;
+    if (misses) *misses = sh_memo_misses;
+}
+
+void worldgen_memo_reset_stats(void) {
+    sh_memo_calls = 0;
+    sh_memo_hits = 0;
+    sh_memo_misses = 0;
+}
+
 int worldgen_surface_height(uint32_t seed, uint32_t version, int global_x,
                             int global_z) {
     if (!WORLDGEN_WG(version)) return WORLDGEN_UNSUPPORTED_VERSION;
     if (global_x < 0 || global_x >= WORLD_WIDTH || global_z < 0 ||
         global_z >= WORLD_DEPTH)
         return WORLDGEN_INVALID_COORD;
+    ++sh_memo_calls;
+    if (sh_memo_enabled) {
+        ShMemoEntry *entry =
+            &sh_memo[sh_memo_index(seed, version, global_x, global_z)];
+        if (entry->seed == seed && entry->version == version &&
+            entry->x == global_x && entry->z == global_z) {
+            ++sh_memo_hits;
+            return entry->value;
+        }
+        ++sh_memo_misses;
+    }
     const float fx = (float)global_x, fz = (float)global_z;
     const float continent = fbm2(fx * 0.0068f, fz * 0.0068f, seed);
     const float detail = fbm2(fx * 0.031f, fz * 0.031f, seed ^ 0x51ed2701u);
@@ -498,6 +568,15 @@ int worldgen_surface_height(uint32_t seed, uint32_t version, int global_x,
     int result = (int)(height + 0.5f);
     if (result < HEIGHT_MIN) result = HEIGHT_MIN;
     if (result > HEIGHT_MAX) result = HEIGHT_MAX;
+    if (sh_memo_enabled) {
+        ShMemoEntry *entry =
+            &sh_memo[sh_memo_index(seed, version, global_x, global_z)];
+        entry->seed = seed;
+        entry->version = version;
+        entry->x = global_x;
+        entry->z = global_z;
+        entry->value = result;
+    }
     return result;
 }
 

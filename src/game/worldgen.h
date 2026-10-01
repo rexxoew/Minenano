@@ -68,6 +68,15 @@ int worldgen_generate_section_callback(void *context, uint32_t seed,
 int worldgen_surface_height(uint32_t seed, uint32_t version, int global_x,
                             int global_z);
 
+/* FASE-1 exact-key memo for surface_height (10 KiB static, pure function so
+   entries never go stale; a hit returns the identical int). Harness A/B
+   switch plus exact counters (calls/hits/misses). Default ON (adopted:
+   2.17x derivation, 0px over scenes x seeds); the setter re-runs the A/B.
+   See docs/LOD_DERIVATION_OPTIMIZATION.md. */
+void worldgen_memo_enable(int enabled);
+void worldgen_memo_stats(uint64_t *calls, uint64_t *hits, uint64_t *misses);
+void worldgen_memo_reset_stats(void);
+
 /* Complete test oracle for one generated cell, including trees, ground cover
    and structures, so it always matches worldgen_generate_section. Performs no
    disk I/O. */
