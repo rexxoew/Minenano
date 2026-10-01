@@ -635,6 +635,7 @@ int game_load(Game *game) {
     /* Freeze physics until the requested window is resident; game_load_progress
        clears this once the stream finishes. */
     game->world_ready = 0;
+    game->moving = 0;
     /* Pose recovery needs the window resident: defer ALL of it to
        game_load_progress. world_set_seed above discarded every resident
        column, so recovering here would read bedrock everywhere, declare the
@@ -670,6 +671,11 @@ static uint32_t g_region_seed = 0;
 static uint32_t g_region_version = MINENANO_WORLDGEN_VERSION;
 
 void game_note_region_key(uint32_t seed, uint32_t version) {
+    /* A re-key means a different world takes over this session (new world /
+       load). Any column write of the previous world still in flight must be
+       dropped, or the next begin on the same open handle refuses and wedges
+       the new world's first flush. The orphaned bytes are never indexed. */
+    if (g_store) region_store_abandon_write_column(g_store);
     g_region_seed = seed;
     g_region_version = version;
 }

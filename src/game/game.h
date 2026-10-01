@@ -634,6 +634,12 @@ typedef struct Game {
     uint8_t inventory_open;
     uint8_t exit_requested;
     uint8_t modifier_held;
+    /* Transient travel flag, set every game_update from translation input and
+       never serialized: while it is set the player is walking/sprinting, so
+       the distant LOD fill pauses (the horizon stays haze, which the fog
+       already converges to) and motion frames pay no derivation cost. Loads,
+       menus and drains leave it clear, so boot and harnesses fill normally. */
+    uint8_t moving;
     uint8_t head_in_water;
     uint8_t in_water;
     uint8_t menu_index;

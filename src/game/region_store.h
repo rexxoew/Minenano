@@ -72,6 +72,12 @@ RegionStatus region_store_write_furnaces(RegionStore *store,
                                          const RegionFurnaceRecord *records,
                                          uint8_t count);
 RegionStatus region_store_commit_write_column(RegionStore *store);
+/* Drops an in-progress column write without publishing it. The orphaned
+   prefix/section bytes stay in the file but are never indexed, so they are
+   inert. Needed when the owner discards a world (new world / load) with a
+   column write still in flight: without it the next begin on the same handle
+   refuses and wedges the stream. Idempotent: a no-op with nothing in flight. */
+void region_store_abandon_write_column(RegionStore *store);
 
 /* Drops obsolete records when they exceed half of the file: copies live
    records to a sibling temp file, validates it, then durably replaces. */

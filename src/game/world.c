@@ -212,6 +212,13 @@ void world_request_window(World *world, int center_chunk_x,
         world->window_valid = 1;
         return;
     }
+    /* Never strand an in-flight column WRITE: the region store has no abort
+       (its write.active clears only at commit), so dropping the shift's
+       active_column here would wedge every later begin and stick the stream
+       in ERROR for the session. Loads may abort freely (sections_ready
+       resumes them where they stopped). A write finishes in at most 8 calls,
+       so the shift waits a few frames and the caller retries. */
+    if (world->active_column >= 0 && world->active_mode == 1) return;
     /* A shift recycles every slot, so it must not evict a column whose edits
        are still only in RAM: that would silently drop the player's changes.
        But blocking on ANY dirty column freezes exploration after every edit,

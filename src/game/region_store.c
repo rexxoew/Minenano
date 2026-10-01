@@ -831,6 +831,11 @@ RegionStatus region_store_commit_write_column(RegionStore *store) {
     return REGION_OK;
 }
 
+void region_store_abandon_write_column(RegionStore *store) {
+    if (!store) return;
+    memset(&store->write, 0, sizeof(store->write));
+}
+
 /* ------------------------------------------------------------------------- */
 /* Compaction (incremental)                                                  */
 /* ------------------------------------------------------------------------- */

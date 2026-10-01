@@ -267,6 +267,73 @@ int main(void) {
         world_destroy(world);
     }
 
+    /* --- Shift with a dirty column inside the new window is honoured --- */
+    {
+        StoreFixture store;
+        memset(&store, 0, sizeof(store));
+        int calls = 0;
+        World *world = make_world(&store, &calls);
+        CHECK(world != NULL);
+        world_request_window(world, 2, 2);
+        drain(world);
+        CHECK(world_set_block(world, 40, 17, 40, 3) == WORLD_ACCESS_OK);
+        CHECK(world_set_meta(world, 40, 17, 40, 6) == WORLD_ACCESS_OK);
+        CHECK(world_dirty_count(world) == 1);
+        /* Column (2,2) stays inside the (1,0) window, so the shift must not
+           wait for the flush: slot reuse carries the RAM edits along. */
+        world_request_window(world, 3, 2);
+        int ox = -1, oz = -1;
+        world_window_origin(world, &ox, &oz);
+        CHECK(ox == 1 && oz == 0);
+        CHECK(world_dirty_count(world) == 1);
+        CHECK(world_stream_step(world) != WORLD_STEP_ERROR);
+        drain(world);
+        CHECK(world_dirty_count(world) == 0);
+        /* The edit reached storage through the shifted window, intact. */
+        const int edited_slot = fixture_slot(0, 0, 2, 2);
+        CHECK(store.sections[edited_slot] != NULL);
+        CHECK(store.sections[edited_slot][(size_t)1 * 4096 + 392] == 3);
+        CHECK(store.meta[edited_slot][(size_t)1 * 4096 + 392] == 6);
+        world_destroy(world);
+    }
+
+    /* --- A shift never strands an in-flight column write ----------------- */
+    {
+        StoreFixture store;
+        memset(&store, 0, sizeof(store));
+        int calls = 0;
+        World *world = make_world(&store, &calls);
+        CHECK(world != NULL);
+        world_request_window(world, 2, 2);
+        drain(world);
+        CHECK(world_set_block(world, 40, 17, 40, 3) == WORLD_ACCESS_OK);
+        CHECK(world_dirty_count(world) == 1);
+        /* Start the flush (pick + first section) so a column write is in
+           flight, then ask for a shift that would recycle its slot. */
+        CHECK(world_stream_step(world) == WORLD_STEP_PENDING);
+        CHECK(world_stream_step(world) == WORLD_STEP_PENDING);
+        CHECK(world_dirty_count(world) == 1);
+        world_request_window(world, 3, 2);
+        /* Deferred: the region store has no write abort, so dropping the
+           in-flight column here would wedge every later begin and stick the
+           stream in ERROR. The shift waits a few frames instead. */
+        int ox = -1, oz = -1;
+        world_window_origin(world, &ox, &oz);
+        CHECK(ox == 0 && oz == 0);
+        drain(world);
+        CHECK(world_dirty_count(world) == 0);
+        /* Now that the write committed, the same request is honoured and the
+           stream is healthy (no wedged store, no sticky error). */
+        world_request_window(world, 3, 2);
+        world_window_origin(world, &ox, &oz);
+        CHECK(ox == 1 && oz == 0);
+        drain(world);
+        uint8_t value = 0;
+        CHECK(world_get_block(world, 40, 17, 40, &value) == WORLD_ACCESS_OK &&
+              value == 3);
+        world_destroy(world);
+    }
+
     /* --- Occupancy flags drive the raycaster's empty-section skip ------- */
     {
         StoreFixture store;

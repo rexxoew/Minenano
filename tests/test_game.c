@@ -725,6 +725,38 @@ int main(void) {
         game_free(&reloaded);
     }
 
+    /* --- Distant LOD fill pauses while translating ----------------------- */
+    {
+        Game game;
+        new_game(&game, TEST_SEED);
+        drain_window(&game);
+        /* Restart the distant cache from empty with the window centred: every
+           chunk is wanted and none is resident. */
+        lod_set_seed(game.lod, TEST_SEED);
+        lod_request_window(game.lod, (int)game.x, (int)game.z);
+        CHECK(lod_pending_chunks(game.lod) == LOD1_CACHE_CHUNKS);
+        /* One step of forward input raises the travel flag ... */
+        game_update(&game, INPUT_FORWARD, INPUT_FORWARD, 0.05f);
+        CHECK(game.moving == 1);
+        /* ... and while it is raised, streaming serves the world only: the
+           distant pending count must not move even though the world is idle
+           and the LOD has work to do. */
+        for (int i = 0; i < 4; ++i) {
+            CHECK(game_load_progress(&game) != WORLD_STEP_ERROR);
+            CHECK(game.moving == 1);
+        }
+        CHECK(lod_pending_chunks(game.lod) == LOD1_CACHE_CHUNKS);
+        /* Hands off the keys: the flag clears and the same calls fill. One
+           call is one 16-column slice, so twenty calls complete the first
+           chunk (16 slices) and start the second. */
+        game_update(&game, 0, 0, 0.05f);
+        CHECK(game.moving == 0);
+        for (int i = 0; i < 20; ++i)
+            CHECK(game_load_progress(&game) != WORLD_STEP_ERROR);
+        CHECK(lod_pending_chunks(game.lod) < LOD1_CACHE_CHUNKS);
+        game_free(&game);
+    }
+
     /* --- MNR2 first-run policy keeps legacy files untouched -------------- */
     {
         const char *home = getenv("HOME");

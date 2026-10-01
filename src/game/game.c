@@ -1140,10 +1140,10 @@ WorldAccess game_set_meta(Game *game, int x, int y, int z, uint8_t value) {
    from the world result: a slow horizon fill must never gate gameplay, it just
    fills in over the following frames.
    Slices (not chunks) are the unit: one lod_stream_step advances a single
-   16-column slice (LOD1_SLICE_DEFAULT 16 per chunk), so the worst per-call
-   cost is ~1/16 of a chunk — the periodic freeze felt when walking was up to
-   5 full chunks per frame before slicing existed. game_load_progress calls
-   this at most once per streaming call, world-first once gameplay is live. */
+   16-column slice (LOD1_SLICE_DEFAULT 16 per chunk). game_load_progress calls
+   this at most once per streaming call — world-first once gameplay is live,
+   and not at all while the player is translating (`game->moving`), because a
+   walking player outruns the fill and motion frames must not pay derivation. */
 static void game_step_lod(Game *game) {
     if (game && game->lod) {
         (void)lod_stream_step(game->lod);
@@ -1241,13 +1241,17 @@ WorldStepResult game_load_progress(Game *game) {
         if (game->needs_spawn_search || game->needs_pose_recovery)
             settle_pose_after_window(game);
         game->world_ready = 1;   /* gameplay may resume */
+        game->moving = 0;        /* drains never travel: fill from a clean flag */
         return WORLD_STEP_READY;
     }
     WorldStepResult result = world_stream_step(game->world);
     if (result == WORLD_STEP_PENDING) return WORLD_STEP_PENDING;
     if (result == WORLD_STEP_ERROR) return WORLD_STEP_ERROR;
-    /* World idle: spend this call's budget on one distant slice. */
-    game_step_lod(game);
+    /* World idle: spend this call's budget on one distant slice — unless the
+       player is translating. A walking player outruns the fill (a slice costs
+       up to ~21 ms host, far more on the handheld), so motion frames skip it
+       and it resumes when they stop. Camera rotation never sets `moving`. */
+    if (!game->moving) game_step_lod(game);
     if (game->needs_spawn_search || game->needs_pose_recovery)
         settle_pose_after_window(game);
     return WORLD_STEP_READY;
@@ -1785,6 +1789,7 @@ int game_new_world(Game *game, uint32_t seed) {
        whole 5x5 window, which is the one thing the streaming design exists to
        avoid. */
     game->world_ready = 0;
+    game->moving = 0;
     game->needs_spawn_search = 1;
     game->needs_pose_recovery = 0;
     game->seed = seed;
@@ -2861,6 +2866,10 @@ void game_update(Game *game, uint32_t held, uint32_t pressed, float dt) {
     if (game->break_cooldown > 0.0f) game->break_cooldown -= dt;
     if (game->place_cooldown > 0.0f) game->place_cooldown -= dt;
     game->modifier_held = (held & INPUT_MODIFIER) != 0;
+    /* Default to still every update: menus, pause, inventory and the frozen
+       window all return early below, and still is what lets the distant fill
+       run. The movement block sets it when translation input is live. */
+    game->moving = 0;
 
     /* There is no calibration screen and no `Game` state for one. The runtime
        self-calibration module (src/game/calib.c) and its host self-test remain
@@ -3143,12 +3152,16 @@ void game_update(Game *game, uint32_t held, uint32_t pressed, float dt) {
     game->head_in_water = (eye_block == BLOCK_WATER ||
                            eye_block == BLOCK_FLOWING_WATER);
 
-    /* Movement */
+    /* Movement. Translation input also raises the travel flag that pauses
+       the distant LOD fill (see game_load_progress): the fill cannot keep up
+       with a walking player on this hardware, so motion frames skip it and it
+       resumes when the player stops. Camera-only input never sets it. */
     float forward = 0.0f, side = 0.0f;
     if (held & INPUT_FORWARD) forward += 1.0f;
     if (held & INPUT_BACK) forward -= 1.0f;
     if (held & INPUT_STRAFE_LEFT) side -= 1.0f;
     if (held & INPUT_STRAFE_RIGHT) side += 1.0f;
+    if (forward != 0.0f || side != 0.0f) game->moving = 1;
     /* The loaded boundary is solid: hold horizontal motion while the lead
        column streams so a pending window can never be walked through. */
     if (game->world && (forward != 0.0f || side != 0.0f)) {
