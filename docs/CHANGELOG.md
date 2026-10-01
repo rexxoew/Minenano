@@ -1,5 +1,28 @@
 # Changelog
 
+## Iteration 54 — desempenho em exploração + fidelidade Beta 1.7.3 (2026-10-01)
+
+Desempenho (frame loop e streaming): o loop só streamea quando o render do
+frame anterior coube no orçamento (force-stream a cada 4º frame atrasado para
+a janela nunca morrer de fome) e capa os substeps em 2 nesses frames
+(`src/main.c`); forage diferido — `furnace_tick`, `autosave_update` e
+`break_particles_update` rodam a cada 3º frame com dt×3, resto por frame
+(`src/game/game.c`); column-range skip re-gateado para FAR-only (tinha vazado
+para SHORT/NORMAL com o skip global: +58–125%/+16–49% host; 0 px no gate);
+pulos de AO/tint/fetch com fog saturado e early-out do re-cast da água além
+do fog (0 px por construção, gates verdes).
+
+Beta visual: metadata passa a ser escrita no place (laje top/bottom pela
+face, escada facing pelo yaw, tocha chão/parede, snow empilhável até 7,
+porta par inferior+superior, lã pronta p/ 16 cores); tocha inclina na parede,
+cerca conecta com vizinhos, lã tinge por meta, água/lava/fogo/portal com
+scroll por `anim_time`, void fog abaixo de y=16, `RENDER_DIST_TINY` (12/6/6),
+sprites de ferramenta na mão (picareta/machado/pá/espada; tesoura sem célula
+livre) e fumaça de tocha/lava; paleta do atlas refeita (grama/terra/pedra/
+minérios chunky com rim-light/água) com `block_color` sincronizado. Fora do
+escopo (exigem ticks/entidades): redstone, clima, crescimento, iluminação
+suave por vértice, itens de armadura.
+
 ## Iteration 53 — worldgen v6 "full country", LOD1 visível e higiene de saves (2026-09-30)
 
 Três biomas Beta (shrubland, seasonal forest, ice plains) com superfície,

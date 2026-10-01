@@ -397,6 +397,7 @@ enum {
     RENDER_DIST_SHORT = 0,
     RENDER_DIST_NORMAL,
     RENDER_DIST_FAR,
+    RENDER_DIST_TINY,
     RENDER_DIST_COUNT
 };
 
@@ -533,6 +534,10 @@ typedef struct {
     float lifetime;
     uint8_t block_id;
     uint8_t alive;
+    /* 0 = break debris (gravity, atlas-tinted), 1 = torch/lava smoke puff
+       (buoyant rise, grey, longer life). Cosmetic only, never serialized:
+       save.c writes explicit manifest fields and never touches this pool. */
+    uint8_t smoke;
 } BreakParticle;
 
 typedef struct Game {
@@ -647,6 +652,19 @@ typedef struct Game {
     uint8_t status_message;
     float status_timer;
     float autosave_timer;
+    /* Animation clock (seconds since world creation). Transient, never
+       serialized: save.c writes explicit manifest fields and never touches it.
+       Advances += dt on every play frame (not while paused/in menus/loading),
+       so the renderer can phase water, foliage and smoke from one float. */
+    float anim_time;
+    /* Deferred-tick divider: cycles 0,1,2,0,... one step per play frame.
+       When 0 the frame runs the deferred batch with dt*3 (furnace_tick,
+       autosave_update, break_particles_update); survival_tick, item entities,
+       movement and collision stay per-frame. Transient, never serialized. */
+    uint8_t tick_div;
+    /* Countdown to the next torch-smoke scan (seconds). Transient, never
+       serialized. */
+    float smoke_timer;
     /* Performance overlay (pause menu, MENU_PERF_OVERLAY). Never serialized:
        the numbers describe the session, not the world. `perf_rss_kib` is 0
        when the platform cannot report it, which the HUD shows as "--". This is

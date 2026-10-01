@@ -153,6 +153,27 @@ MOTIF_BLOCKS = {
 # Mining crack stages occupy the last full row (tiles 112..121).
 CRACK_TILES = set(range(112, 122))
 
+# Beta tool + smoke sprites live in atlas cells the renderer never samples
+# for world faces, so no existing index moves: crafting table renders through
+# face tiles 99/100 (never tile 58), furnace / lit furnace through 101..105
+# (never tiles 61/62), pumpkin and jack-o'-lantern through 106..108 (never
+# tiles 86/91). The 8x16 grid is full — the loader in
+# src/renderer/voxel_renderer.c rejects any other size — so these five dead
+# cells are the whole free space and there is no sixth: SHEARS has no tile
+# yet and needs a future coordinated atlas growth.
+TOOL_PICKAXE_TILE = 58
+TOOL_AXE_TILE = 61
+TOOL_SHOVEL_TILE = 62
+TOOL_SWORD_TILE = 86
+SMOKE_TILE = 91
+TOOL_TILES = {
+    TOOL_PICKAXE_TILE: "pickaxe",
+    TOOL_AXE_TILE: "axe",
+    TOOL_SHOVEL_TILE: "shovel",
+    TOOL_SWORD_TILE: "sword",
+    SMOKE_TILE: "smoke",
+}
+
 # The one tile whose alpha is a *mask* rather than a cutout: the grass overhang
 # on a side face. The renderer asks for it so the biome tint colors the grass
 # and leaves the soil under it alone.
@@ -222,6 +243,7 @@ CUTOUT_TILES = {
     66, 27, 28,  # rails
     75, 76,  # redstone torches
     83,  # sugar cane
+    58, 61, 62, 86, 91,  # beta tool + smoke sprites (cutout, see tool_pixel)
 }
 
 
@@ -241,6 +263,9 @@ def alpha_for(tile: int, x: int, y: int, rgb: tuple[int, int, int]) -> int:
         return 255 if crack_mask(tile - 112, x, y) else 0
     if tile == GRASS_FRINGE_TILE:
         return grass_fringe_mask(x, y)
+    if tile in TOOL_TILES:
+        # Tool/smoke sprites: cutout silhouettes, shared shape with the RGB.
+        return tool_pixel(tile, x, y)[1]
     if tile not in CUTOUT_TILES:
         return 255
     if tile in (6, 124, 125):  # leaves holes
@@ -321,13 +346,12 @@ def shade(base: tuple[int, int, int], tone: int) -> tuple[int, int, int]:
 def water_pixel(x: int, y: int, n: int) -> tuple[int, int, int]:
     # The era's water is a strong, flat blue with one light crest every few
     # rows: no gradient, no highlight, nothing that reads as a surface normal.
-    # The base used to be (52, 110, 220) with a crest and a trough; measured on
-    # the gate, the tile survived the 37.5% see-through blend as a pale sky
-    # colour. It is deeper here, and the band is one tone instead of two, so
-    # what little variation survives the blend is a single wave line.
+    # The base sits deep — (33, 76, 187) — so it survives the 37.5% see-through
+    # blend as a true blue instead of washing toward sky, and the band is one
+    # tone instead of two, so what little variation survives is a single wave.
     band = (y + x // 6) % 8
     tone = n // 2 + (6 if band == 0 else 0)
-    return shade((38, 84, 196), tone)
+    return shade((33, 76, 187), tone)
 
 
 def lava_pixel(x: int, y: int) -> tuple[int, int, int]:
@@ -347,12 +371,13 @@ def ore_pixel(x: int, y: int, ore: tuple[int, int, int], n: int,
     pieces, not lace. Membership is decided on 2-px blocks: a block belongs to
     a nugget when it is inside the seed's reach, and the reach itself wobbles
     per block, so the boundary bites in and out while the body stays solid.
-    The rim is lit on the upper-left and shaded on the lower-right, the single
-    light direction the era's ore texture caught. `salt` separates the ores so
-    they do not share one shape."""
+    Four nuggets sit near the four corners so every ore tile reads at a
+    glance, chunky at 16 px. The rim is lit on the upper-left and shaded on
+    the lower-right, the single light direction the era's ore texture caught.
+    `salt` separates the ores so they do not share one shape."""
 
     def on_nugget(i: int, cx: int, cy: int) -> bool:
-        base_x, base_y = ((1, 1), (6, 2), (2, 6))[i]
+        base_x, base_y = ((1, 1), (6, 2), (2, 6), (6, 6))[i]
         sx = base_x + variation(salt, i * 2 + 1, salt * 31 + 1, 2)
         sy = base_y + variation(salt, i * 2 + 2, salt * 31 + 2, 2)
         reach = 1 + variation(salt, i + 7, salt * 31 + 3, 2)
@@ -360,7 +385,7 @@ def ore_pixel(x: int, y: int, ore: tuple[int, int, int], n: int,
         return dist <= reach + variation(cx, cy, salt * 13 + i, 3) - 1
 
     block_x, block_y = x // 2, y // 2
-    for i in range(3):
+    for i in range(4):
         if not on_nugget(i, block_x, block_y):
             continue
         if (not on_nugget(i, block_x - 1, block_y) or
@@ -453,11 +478,11 @@ def plank_pixel(x: int, y: int, n: int,
     row = y % 4
     tone = (variation(x, y, 7 + salt, 7) - 3) * 4 + n
     if row == 0:
-        tone -= 38                             # seam between boards
+        tone -= 42                             # seam between boards
     elif row == 1:
-        tone += 14                             # lit edge below the seam
+        tone += 16                             # lit edge below the seam
     elif row == 3:
-        tone -= 12                             # shadow above the next seam
+        tone -= 14                             # shadow above the next seam
     if variation(x, row, 8 + salt, 9) == 0:
         tone += 10                             # a grain streak along the rail
     knot_y = 2 + (salt % 4) * 4
@@ -504,7 +529,9 @@ GRASS_DETAIL = 166
 LEAF_DETAIL = {6: 168, 124: 190, 125: 140}
 
 # Soil is not tinted, so it keeps its own colour and this base is absolute.
-DIRT_BASE = (126, 92, 62)
+# Warm Beta earth: the red channel leads slightly so lit texels stay
+# soil-brown instead of going grey or terracotta.
+DIRT_BASE = (132, 95, 62)
 
 
 def neutral(base: int, tone: int) -> tuple[int, int, int]:
@@ -534,17 +561,16 @@ def grass_mottle(x: int, y: int, n: int) -> int:
     Fine speckle, then clumps two texels across, then the occasional single
     blade or shaded gap — clumped rather than per-pixel, because that is what
     the era's grass_top looks like once the multiply takes the colour out of it.
-    The span is deliberately small: measured on the gate, the previous +-30/+-34
-    on a 0.80 base read as static rather than as a surface, and static is what a
-    modern texture looks like. Here the whole range is 0.53..0.75 of white, which
-    is a visible mottle at arm's length and no longer a noise field.
+    The span is Beta-strong: speckle +-9 with +-14 clumps plus a bright blade or
+    a shaded gap, 0.50..0.80 of white over the 166 base — a visible mottle at
+    arm's length that still reads as one surface, the way the era's reads.
     """
     tone = (n - 9)                                  # -9..+9 speckle
-    tone += (variation(x // 2, y // 2, 2, 5) - 2) * 6    # -12..+12 clumps
+    tone += (variation(x // 2, y // 2, 2, 5) - 2) * 7    # -14..+14 clumps
     if variation(x, y, 4, 11) == 0:
-        tone += 12                                  # a bright blade
+        tone += 14                                  # a bright blade
     elif variation(x, y, 6, 13) == 0:
-        tone -= 14                                  # a shaded gap
+        tone -= 16                                  # a shaded gap
     return tone
 
 
@@ -578,7 +604,7 @@ def dirt_pixel(x: int, y: int) -> tuple[int, int, int]:
     if variation(x, y, 13, 7) == 0:
         tone -= 9
     if (x, y) in ((4, 9), (11, 3), (7, 13)):
-        return (92, 63, 40)                         # a dark pebble of soil
+        return (96, 66, 41)                          # a dark pebble of soil
     return (max(0, min(255, DIRT_BASE[0] + tone)),
             max(0, min(255, DIRT_BASE[1] + tone)),
             max(0, min(255, DIRT_BASE[2] + tone)))
@@ -1095,6 +1121,129 @@ def species_pixel(tile: int, x: int, y: int, n: int) -> tuple[int, int, int] | N
     return None
 
 
+# --- Beta tool + smoke sprites ------------------------------------------------
+# Simple diagonal pixel art on a transparent field: a brown handle and a grey
+# head, legible at a glance the way the era's item sprites are. The smoke is a
+# three-tone grey puff. All five reuse dead atlas cells (see TOOL_TILES), so
+# the renderer — which never samples those cells for world faces — is
+# unaffected, and every existing tile index is untouched.
+TOOL_HANDLE = (139, 90, 43)
+TOOL_HANDLE_DARK = (104, 66, 30)
+TOOL_STEEL = (170, 170, 173)
+TOOL_STEEL_LIGHT = (224, 224, 227)
+TOOL_STEEL_DARK = (76, 76, 80)
+SMOKE_OUTER = (158, 158, 164)
+SMOKE_MID = (196, 196, 200)
+SMOKE_INNER = (227, 227, 231)
+
+
+def _tool_handle_x(y: int) -> int:
+    """Left column of the 2-px diagonal handle shared by pickaxe/axe/shovel."""
+    return 3 + (14 - y) * 7 // 8
+
+
+def _tool_shape(tile: int, x: int, y: int) -> tuple[int, int, int] | None:
+    """Opaque texel colour of a tool/smoke sprite, or None when transparent."""
+    if tile == TOOL_PICKAXE_TILE:
+        # Head: a steel bar with a lit top edge, dark tips curving down, the
+        # handle disappearing under its middle.
+        if y == 2 and 5 <= x <= 11:
+            return TOOL_STEEL_LIGHT
+        if y == 2 and x in (4, 12):
+            return TOOL_STEEL_DARK
+        if y == 3 and 4 <= x <= 12:
+            return TOOL_STEEL
+        if y == 4 and 4 <= x <= 12:
+            return TOOL_STEEL_DARK
+        if (x, y) in ((3, 3), (3, 4), (13, 3), (13, 4), (4, 5), (12, 5)):
+            return TOOL_STEEL_DARK
+        if 5 <= y <= 14:
+            hx = _tool_handle_x(y)
+            if x in (hx, hx + 1):
+                return TOOL_HANDLE
+            if x == hx - 1 and y >= 9:
+                return TOOL_HANDLE_DARK
+        return None
+    if tile == TOOL_AXE_TILE:
+        # Head: a steel wedge at the top-right, blade edge on the right.
+        if y == 2 and 9 <= x <= 12:
+            return TOOL_STEEL_DARK
+        if y in (3, 4) and 9 <= x <= 13:
+            if x == 13:
+                return TOOL_STEEL_LIGHT
+            return TOOL_STEEL
+        if y == 5 and 9 <= x <= 12:
+            return TOOL_STEEL_DARK
+        if (x, y) in ((8, 3), (8, 4)):
+            return TOOL_HANDLE_DARK
+        if 5 <= y <= 14:
+            hx = _tool_handle_x(y)
+            if x in (hx, hx + 1):
+                return TOOL_HANDLE
+            if x == hx - 1 and y >= 9:
+                return TOOL_HANDLE_DARK
+        return None
+    if tile == TOOL_SHOVEL_TILE:
+        # Head: a rounded spade, handle socketed into its top.
+        if y == 1 and 8 <= x <= 10:
+            return TOOL_STEEL_DARK if x in (8, 10) else TOOL_STEEL
+        if y in (2, 3) and 7 <= x <= 11:
+            if x in (7, 11):
+                return TOOL_STEEL_DARK
+            if x == 9 and y == 2:
+                return TOOL_STEEL_LIGHT
+            return TOOL_STEEL
+        if y == 4 and 8 <= x <= 10:
+            return TOOL_STEEL_DARK
+        if (x, y) == (9, 5):
+            return TOOL_STEEL_DARK
+        if 4 <= y <= 14:
+            hx = _tool_handle_x(y)
+            if x in (hx, hx + 1) and not (y <= 4 and 8 <= x <= 10):
+                return TOOL_HANDLE
+            if x == hx - 1 and y >= 9:
+                return TOOL_HANDLE_DARK
+        return None
+    if tile == TOOL_SWORD_TILE:
+        # Blade: a lit diagonal fuller with steel sides, point top-right.
+        if 3 <= y <= 11 and 4 <= x <= 13:
+            d = x + y - 16
+            if d == 0:
+                return TOOL_STEEL_LIGHT
+            if d in (-1, 1):
+                return TOOL_STEEL
+        # Guard across the blade with a brown grip and a steel pommel.
+        if y == 11 and 4 <= x <= 8:
+            return TOOL_STEEL_DARK if x in (4, 8) else TOOL_HANDLE_DARK
+        if 12 <= y <= 14 and x in (5, 6):
+            return TOOL_HANDLE
+        if y == 15 and x in (5, 6):
+            return TOOL_STEEL_DARK
+        return None
+    if tile == SMOKE_TILE:
+        # Puff: a ragged three-tone disc, bright core fading to a dark rim.
+        dx = x - 7.5
+        dy = y - 7.5
+        radius = math.sqrt(dx * dx + dy * dy)
+        wobble = variation(x, y, 91, 5) - 2          # -2..+2
+        if radius > 5.0 + wobble * 0.5:
+            return None
+        if radius <= 2.8:
+            return SMOKE_INNER
+        if radius <= 4.2:
+            return SMOKE_MID
+        return SMOKE_OUTER
+    return None
+
+
+def tool_pixel(tile: int, x: int, y: int) -> tuple[tuple[int, int, int], int]:
+    """One texel of a tool/smoke sprite as (rgb, alpha), cutout style."""
+    shape = _tool_shape(tile, x, y)
+    if shape is None:
+        return (0, 0, 0), 0
+    return shape, 255
+
+
 def color_for(tile: int, x: int, y: int) -> tuple[int, int, int]:
     n = variation(x, y, tile + 1, 19)
     if tile in FACE_TILES:
@@ -1197,28 +1346,25 @@ def color_for(tile: int, x: int, y: int) -> tuple[int, int, int]:
         return (0, 0, 0)
 
     if tile == 3:  # Stone: neutral grey with one fissure family and a few flecks
-        # Three changes from the previous version, all of them measured on the
-        # gate: the blue channel used to sit two counts above red and green, so
-        # a "grey" face was faintly cold next to dirt and wood; two fissure
-        # families crossed the tile at 15 and 19, which read as a woven screen
-        # rather than as rock; and the patch amplitude of +-12 on top of the
-        # speckle took the range to +-30, which is a photograph, not a tile.
+        # Beta rock: exactly one diagonal fissure family over broad 2-px patch
+        # contrast, so the tile reads as stone slabs rather than as a woven
+        # screen or a photograph. Neutral grey (no cold blue lead) to sit with
+        # dirt and wood.
         patch = variation(x // 2, y // 2, 3, 5) - 2      # -2..+2
-        tone = (n - 9) + patch * 5                       # -19..+19
+        tone = (n - 9) + patch * 6                       # -21..+21
         if (x + y * 2) % 15 == 0:
-            tone -= 30                                   # one fissure family
+            tone -= 34                                   # one fissure family
         elif (x * 3 + y * 7) % 23 == 0:
-            tone += 14                                   # a lit fleck
+            tone += 16                                   # a lit fleck
         value = max(0, min(255, 126 + tone))
         return (value, value, value)
 
     if tile == 4:  # Wood side (vertical bark): ridges with deep seams
-        # Lifted from (118, 78, 44). Measured against dirt, the old bark came
-        # out darker than the soil it stands in, which is backwards: the era's
-        # oak log is the lighter of the two. The blue channel still trails by
-        # half so the ridges stay warm rather than grey.
-        groove = -30 if (x == 0 or x == 5 or x == 11) else (
-            16 if (x == 2 or x == 7 or x == 13) else 0)
+        # The era's oak log is lighter than the soil it stands in. Deep
+        # grooves part sunlit ridges; the blue channel trails by half so the
+        # ridges stay warm rather than grey.
+        groove = -34 if (x == 0 or x == 5 or x == 11) else (
+            18 if (x == 2 or x == 7 or x == 13) else 0)
         tone = (n - 9) * 2 + groove
         if (y + x * 2) % 9 == 0:
             tone -= 12
@@ -1256,21 +1402,23 @@ def color_for(tile: int, x: int, y: int) -> tuple[int, int, int]:
         return plank_pixel(x, y, n - 9)
 
     if tile == 8:  # Sand: pale, flat, almost speckless — the era's beaches
-        # A shade off white and a shade more olive than before: at (231, 219,
-        # 167) the beach was the brightest surface in the game by a wide margin,
-        # so the grass and the water next to it read as dirty rather than as
-        # darker. This is the era's own sand, within a few counts.
+        # The brightest surface in the game, a touch dimmed so grass and water
+        # beside it read as darker rather than as dirty. Two faint grains of
+        # shell and shadow keep it from going chapado.
         tone = n - 9
         if (x * 7 + y * 11) % 17 == 0:
-            tone += 7
+            tone += 8
         if (x * 13 + y * 5) % 23 == 0:
-            tone -= 7
+            tone -= 8
         return (max(0, min(255, 224 + tone)),
                 max(0, min(255, 212 + tone)),
                 max(0, min(255, 160 + tone)))
 
     if tile == 9:  # Water: stepped wave bands, crisp retro blue
         return water_pixel(x, y, n - 9)
+
+    if tile in TOOL_TILES:  # Beta tool + smoke sprites (dead cells reused)
+        return tool_pixel(tile, x, y)[0]
 
     if tile >= 12:
         species = species_pixel(tile, x, y, n)

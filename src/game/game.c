@@ -367,6 +367,13 @@ _Static_assert(MINENANO_CRAFT_RECIPES[CRAFT_RECIPE_CRAFTING_TABLE].output_id ==
 #define BREAK_PARTICLE_LIFETIME 0.65f
 #define BREAK_PARTICLE_GRAVITY 14.0f
 #define BREAK_PARTICLES_PER_BREAK 8
+/* Torch/lava smoke: cosmetic puffs sampled around the player. The scan runs
+   every TORCH_SMOKE_INTERVAL seconds over a 7x5x7 window (245 cells) and
+   emits at most TORCH_SMOKE_LIMIT puffs with upward velocity. */
+#define TORCH_SMOKE_INTERVAL 0.5f
+#define TORCH_SMOKE_LIMIT 2
+#define TORCH_SMOKE_LIFETIME 1.0f
+#define TORCH_SMOKE_VY 1.2f
 
 static int mining_required_tier(uint8_t block);
 static uint8_t ore_material_amount(const Game *game, uint8_t ore, int x, int y,
@@ -1675,6 +1682,9 @@ int game_alloc(Game *game) {
     game->status_message = STATUS_NONE;
     game->status_timer = 0.0f;
     game->autosave_timer = AUTOSAVE_SECONDS;
+    game->anim_time = 0.0f;
+    game->tick_div = 0;
+    game->smoke_timer = 0.0f;
     game->target_x = -1;
     game->target_y = -1;
     game->target_z = -1;
@@ -1829,6 +1839,9 @@ int game_new_world(Game *game, uint32_t seed) {
     game->held_swing = 0.0f;
     game->nav_repeat_timer = -1.0f;
     game->autosave_timer = AUTOSAVE_SECONDS;
+    game->anim_time = 0.0f;
+    game->tick_div = 0;
+    game->smoke_timer = 0.0f;
     game->menu_confirm = 0;
     game->target_x = -1;
     game->target_y = -1;
@@ -1903,6 +1916,10 @@ static void emit_break_particles(Game *game, uint8_t block_id, int x, int y,
 }
 
 static void break_particles_update(Game *game, float dt) {
+    /* Tolerates dt*3 from the deferred tick: debris uses semi-implicit Euler
+       (age/vy/pos all linear in dt, no stability limit at these steps) and
+       smoke is buoyant with no gravity, so a 3x step only coarsens the arc,
+       which is cosmetic. */
     for (int i = 0; i < BREAK_PARTICLE_LIMIT; ++i) {
         BreakParticle *particle = &game->break_particles[i];
         if (!particle->alive) continue;
@@ -1911,10 +1928,83 @@ static void break_particles_update(Game *game, float dt) {
             particle->alive = 0;
             continue;
         }
+        if (particle->smoke) {
+            /* Smoke puff: buoyant rise, slight drag, no gravity. */
+            particle->vy += 0.6f * dt;
+            if (particle->vy > 2.0f) particle->vy = 2.0f;
+            particle->vx *= (1.0f - 0.4f * dt);
+            particle->vz *= (1.0f - 0.4f * dt);
+            particle->x += particle->vx * dt;
+            particle->y += particle->vy * dt;
+            particle->z += particle->vz * dt;
+            continue;
+        }
         particle->vy -= BREAK_PARTICLE_GRAVITY * dt;
         particle->x += particle->vx * dt;
         particle->y += particle->vy * dt;
         particle->z += particle->vz * dt;
+    }
+}
+
+/* Emits one smoke puff above an emitter cell. block_id carries the source
+   (torch/lava) for tinting; smoke=1 tells the renderer to draw grey
+   translucent instead of atlas-tinted debris. */
+static void emit_smoke_puff(Game *game, uint8_t source_id, int x, int y, int z) {
+    int slot = -1;
+    float oldest = -1.0f;
+    for (int p = 0; p < BREAK_PARTICLE_LIMIT; ++p) {
+        if (!game->break_particles[p].alive) {
+            slot = p;
+            break;
+        }
+        if (oldest < 0.0f || game->break_particles[p].age > oldest) {
+            oldest = game->break_particles[p].age;
+            slot = p;
+        }
+    }
+    if (slot < 0) return;
+    BreakParticle *particle = &game->break_particles[slot];
+    const uint32_t salt = particle_spawn_salt(game, x, y, z, slot + 77);
+    memset(particle, 0, sizeof(*particle));
+    particle->x = (float)x + 0.35f + (float)(salt & 7u) * 0.04f;
+    particle->y = (float)y + 0.85f + (float)((salt >> 3) & 7u) * 0.03f;
+    particle->z = (float)z + 0.35f + (float)((salt >> 6) & 7u) * 0.04f;
+    particle->vx = (float)((int)((salt >> 9) & 7u) - 3) * 0.12f;
+    particle->vy = TORCH_SMOKE_VY + (float)((salt >> 12) & 3u) * 0.2f;
+    particle->vz = (float)((int)((salt >> 14) & 7u) - 3) * 0.12f;
+    particle->age = 0.0f;
+    particle->lifetime = TORCH_SMOKE_LIFETIME *
+                         (0.8f + (float)((salt >> 17) & 3u) * 0.15f);
+    particle->block_id = source_id;
+    particle->alive = 1;
+    particle->smoke = 1;
+}
+
+/* 1 when the block is a smoke emitter: torches and burning lava/furnace. */
+static int smoke_emitter_id(uint8_t id) {
+    return id == BLOCK_TORCH || id == BLOCK_REDSTONE_TORCH_ON ||
+           id == BLOCK_FLOWING_LAVA || id == BLOCK_STATIONARY_LAVA ||
+           id == BLOCK_LIT_FURNACE || id == BLOCK_FIRE;
+}
+
+/* Scans up to 7x5x7 cells around the player for emitters and spawns at most
+   TORCH_SMOKE_LIMIT puffs. Bounded (245 game_block reads, no allocation),
+   cosmetic only. Unloaded cells read as bedrock and never match. */
+static void torch_smoke_update(Game *game) {
+    const int px = minenano_floorf(game->x);
+    const int py = minenano_floorf(game->y);
+    const int pz = minenano_floorf(game->z);
+    int spawned = 0;
+    for (int dy = -2; dy <= 2 && spawned < TORCH_SMOKE_LIMIT; ++dy) {
+        for (int dx = -3; dx <= 3 && spawned < TORCH_SMOKE_LIMIT; ++dx) {
+            for (int dz = -3; dz <= 3 && spawned < TORCH_SMOKE_LIMIT; ++dz) {
+                const uint8_t id =
+                    game_block(game, px + dx, py + dy, pz + dz);
+                if (!smoke_emitter_id(id)) continue;
+                emit_smoke_puff(game, id, px + dx, py + dy, pz + dz);
+                ++spawned;
+            }
+        }
     }
 }
 
@@ -2458,21 +2548,58 @@ static void break_target(Game *game) {
     }
 }
 
-/* Metadata a newly placed block carries. Only stairs and doors are oriented,
-   and both use the convention shapes.c documents: the facing is the horizontal
-   half of the cell the player is looking INTO, counter-clockwise seen from
-   above — 0 = -Z, 1 = +X, 2 = +Z, 3 = -X. A staircase's step therefore lands
-   on the far side from the player, so it can be walked up from where they
-   stand, and a door's hinge edge follows the same rule. Every other block
-   stores 0, which is exactly what every block stored before this existed. */
-static uint8_t placement_meta(const Game *game) {
-    const int kind = shape_kind(game->selected_block);
-    if (kind != SHAPE_KIND_STAIRS && kind != SHAPE_KIND_DOOR) return 0;
+/* Metadata contract for newly placed blocks (renderer reads these bits via
+   shapes.c; this is the single writer).
+     - SLAB (44): bit 0x8 = top half, 0 = bottom half (Beta). Top iff the
+       clicked face is the bottom face (placed cell below hit cell, dy=-1);
+       every other face (top/side) yields the bottom slab.
+     - STAIRS (53 wood, 67 cobble): bits 0..1 = facing, counter-clockwise
+       seen from above: 0 = -Z, 1 = +X, 2 = +Z, 3 = -X (SHAPE_META_STAIRS_FACING).
+       From the player yaw: the half of the cell looked INTO. The step lands on
+       the far side so it can be walked up from where the player stands.
+     - TORCH (50) and REDSTONE_TORCH_ON (76): wall/floor code from the face
+       normal N = placed - hit: N=(0,+1,0) -> 5 (floor post); N=(-1,0,0) -> 1;
+       N=(+1,0,0) -> 2; N=(0,0,-1) -> 3; N=(0,0,+1) -> 4; anything else
+       (ceiling N=(0,-1,0)) falls back to 5. shapes.c draws the same post for
+       every value today; the bits are for the renderer agent.
+     - SNOW_LAYER (78): fresh cell stores 0 (one 1/8 layer). Placing snow onto
+       an existing snow cell stacks instead (see place_target): hit meta+1,
+       capped at 7 (full-block height (meta&7)+1 eighths).
+     - DOOR (64 wood, 71 iron): bits 2..3 = facing (same 0..3 as stairs,
+       SHAPE_META_DOOR_FACING), bit 0x1 = open (always 0 at placement),
+       bit 0x2 = upper half (SHAPE_META_DOOR_UPPER, set only on the y+1 cell).
+       The lower cell stores (facing<<2), the upper (facing<<2)|0x2.
+     - Everything else (wool, sugar cane, cake, ...) stores 0. */
+static int placement_facing(const Game *game) {
     const float dx = sinf(game->yaw);
     const float dz = cosf(game->yaw);
-    const int facing = fabsf(dx) > fabsf(dz) ? (dx > 0.0f ? 1 : 3)
-                                             : (dz > 0.0f ? 2 : 0);
-    return (uint8_t)(kind == SHAPE_KIND_DOOR ? (facing << 2) : facing);
+    return fabsf(dx) > fabsf(dz) ? (dx > 0.0f ? 1 : 3)
+                                 : (dz > 0.0f ? 2 : 0);
+}
+
+static uint8_t placement_meta_for(const Game *game, int hx, int hy, int hz,
+                                   int lx, int ly, int lz) {
+    const uint8_t id = game->selected_block;
+    if (id == BLOCK_SLAB) {
+        /* Top half only when fastened under a block (clicked its underside). */
+        return (ly < hy) ? SHAPE_META_SLAB_TOP : 0;
+    }
+    if (shape_kind(id) == SHAPE_KIND_STAIRS) {
+        return (uint8_t)(placement_facing(game) & (int)SHAPE_META_STAIRS_FACING);
+    }
+    if (id == BLOCK_TORCH || id == BLOCK_REDSTONE_TORCH_ON) {
+        const int dx = lx - hx, dy = ly - hy, dz = lz - hz;
+        if (dy == 1 && dx == 0 && dz == 0) return 5;
+        if (dx == -1 && dy == 0 && dz == 0) return 1;
+        if (dx == 1 && dy == 0 && dz == 0) return 2;
+        if (dz == -1 && dx == 0 && dy == 0) return 3;
+        if (dz == 1 && dx == 0 && dy == 0) return 4;
+        return 5;
+    }
+    if (shape_kind(id) == SHAPE_KIND_DOOR) {
+        return (uint8_t)((placement_facing(game) << 2) & (int)SHAPE_META_DOOR_FACING);
+    }
+    return 0;
 }
 
 /* Returns why the block did not appear, so the caller can say so. */
@@ -2480,6 +2607,33 @@ static InteractResult place_target(Game *game) {
     int hx, hy, hz, lx, ly, lz;
     if (!game_ray_target(game, &hx, &hy, &hz, &lx, &ly, &lz))
         return INTERACT_NO_TARGET;
+    const int creative_place = game->game_mode == GAME_MODE_CREATIVE;
+    /* Snow stacking: snow onto snow thickens the hit cell instead of filling
+       the cell above. Capped at 7; a full cell falls through to a fresh layer
+       on top. */
+    if (game->selected_block == BLOCK_SNOW_LAYER &&
+        game_block(game, hx, hy, hz) == BLOCK_SNOW_LAYER) {
+        uint8_t hit_meta = 0;
+        if (world_get_meta(game->world, hx, hy, hz, &hit_meta) !=
+            WORLD_ACCESS_OK)
+            hit_meta = 0;
+        if ((hit_meta & SHAPE_META_SNOW_MASK) < 7) {
+            if (!creative_place && game->inventory[BLOCK_SNOW_LAYER] == 0)
+                return INTERACT_NO_STOCK;
+            const uint8_t next =
+                (uint8_t)((hit_meta & (uint8_t)~SHAPE_META_SNOW_MASK) |
+                          (((hit_meta & SHAPE_META_SNOW_MASK) + 1u) &
+                           SHAPE_META_SNOW_MASK));
+            if (game_set_meta(game, hx, hy, hz, next) != WORLD_ACCESS_OK)
+                return INTERACT_REFUSED;
+            if (!creative_place && game->inventory[game->selected_block] > 0)
+                game->inventory[game->selected_block]--;
+            game->held_swing = 1.0f;
+            game->changed_blocks++;
+            mark_persistent_change(game);
+            return INTERACT_OK;
+        }
+    }
     const float feet = game->y - PLAYER_EYE_HEIGHT;
     const float head = feet + PLAYER_HEIGHT;
     const int overlaps_player = game->x + PLAYER_RADIUS > (float)lx &&
@@ -2487,7 +2641,6 @@ static InteractResult place_target(Game *game) {
                                 game->z + PLAYER_RADIUS > (float)lz &&
                                 game->z - PLAYER_RADIUS < (float)(lz + 1) &&
                                 head > (float)ly && feet < (float)(ly + 1);
-    const int creative_place = game->game_mode == GAME_MODE_CREATIVE;
     if (overlaps_player) return INTERACT_BLOCKED;
     if (!game_block_is_placeable(game->selected_block))
         return INTERACT_REFUSED;
@@ -2499,7 +2652,7 @@ static InteractResult place_target(Game *game) {
         lz < 0 || lz >= WORLD_DEPTH)
         return INTERACT_REFUSED;
     /* UNLOADED must reject placement: outside bounds already filtered. */
-    const uint8_t meta = placement_meta(game);
+    const uint8_t meta = placement_meta_for(game, hx, hy, hz, lx, ly, lz);
     if (game_set_block(game, lx, ly, lz, game->selected_block) !=
         WORLD_ACCESS_OK)
         return INTERACT_REFUSED;
@@ -2907,13 +3060,33 @@ void game_update(Game *game, uint32_t held, uint32_t pressed, float dt) {
 
     game->day_phase += dt / DAY_CYCLE_SECONDS;
     if (game->day_phase >= 1.0f) game->day_phase -= 1.0f;
-    furnace_tick(game, dt);
-    autosave_update(game, dt);
+    /* Animation clock: play frames only (menus/pause/loading returned above). */
+    game->anim_time += dt;
+    /* Deferred batch every 3rd play frame with dt*3. furnace_tick accumulates
+       dt*20 ticks through a while loop so a 3x step runs up to 3x smelt ticks;
+       autosave_update is a linear countdown so 3x is exact; break particles are
+       cosmetic Euler so 3x only coarsens the arc. Survival, item entities,
+       movement and collision below stay per-frame. The batch runs when
+       tick_div==0 BEFORE advancing, so the first play frame after a load runs
+       it and the long-run average is ceil(n/3)*3*dt ~= n*dt (at most one batch
+       fast, never one batch slow, which is what keeps the 100x0.1s furnace
+       gate green). */
+    if (game->tick_div == 0) {
+        furnace_tick(game, dt * 3.0f);
+        autosave_update(game, dt * 3.0f);
+        /* Debris only ages during play: pause and inventory frames already
+           returned above, matching the item-entity behavior. */
+        break_particles_update(game, dt * 3.0f);
+    }
+    game->tick_div = (uint8_t)((game->tick_div + 1) % 3);
     survival_tick(game, dt);
     item_entities_update(game, dt);
-    /* Debris only ages during play: pause and inventory frames already
-       returned above, matching the item-entity behavior. */
-    break_particles_update(game, dt);
+    /* Torch/lava smoke: cosmetic, ~0.5 s cadence, bounded 7x5x7 scan. */
+    game->smoke_timer -= dt;
+    if (game->smoke_timer <= 0.0f) {
+        game->smoke_timer = TORCH_SMOKE_INTERVAL;
+        torch_smoke_update(game);
+    }
 
     /* Prefetch the window toward the movement direction before the player
        reaches an unloaded column. The window only re-centers when the player

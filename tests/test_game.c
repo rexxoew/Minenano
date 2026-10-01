@@ -1019,6 +1019,325 @@ int main(void) {
         game_free(&game);
     }
 
+    /* --- B0 metadata foundation: placement writes exact bits ------------ */
+    {
+        /* Slab bottom: clicked top face (placed above hit) -> meta 0. */
+        Game game;
+        new_game(&game, TEST_SEED);
+        flat_arena(&game);
+        game.x = 8.5f;
+        game.z = 8.5f;
+        game.y = 5.0f + PLAYER_EYE_HEIGHT;
+        game.yaw = 0.0f;
+        game.pitch = -1.2f;
+        game.selected_block = BLOCK_SLAB;
+        game.inventory[BLOCK_SLAB] = 20;
+        game.place_cooldown = 0.0f;
+        int hx = 0, hy = 0, hz = 0, lx = 0, ly = 0, lz = 0;
+        CHECK(game_ray_target(&game, &hx, &hy, &hz, &lx, &ly, &lz));
+        CHECK(ly == hy + 1);
+        game_update(&game, 0, INPUT_PLACE, 0.016f);
+        CHECK(game_block(&game, lx, ly, lz) == BLOCK_SLAB);
+        {
+            uint8_t meta = 0xff;
+            CHECK(world_get_meta(game.world, lx, ly, lz, &meta) ==
+                  WORLD_ACCESS_OK);
+            CHECK(meta == 0);
+        }
+        game_free(&game);
+    }
+    {
+        /* Slab top: clicked bottom face (placed below hit) -> meta 0x8. */
+        Game game;
+        new_game(&game, TEST_SEED);
+        flat_arena(&game);
+        for (int z = 4; z <= 12; ++z)
+            for (int x = 4; x <= 12; ++x)
+                CHECK(game_set_block(&game, x, 8, z, BLOCK_STONE) ==
+                      WORLD_ACCESS_OK);
+        game.x = 8.5f;
+        game.z = 8.5f;
+        game.y = 5.0f + PLAYER_EYE_HEIGHT;
+        game.yaw = 0.0f;
+        game.pitch = 1.2f;
+        game.selected_block = BLOCK_SLAB;
+        game.inventory[BLOCK_SLAB] = 20;
+        game.place_cooldown = 0.0f;
+        int hx = 0, hy = 0, hz = 0, lx = 0, ly = 0, lz = 0;
+        CHECK(game_ray_target(&game, &hx, &hy, &hz, &lx, &ly, &lz));
+        CHECK(hy == 8 && ly == 7);
+        game_update(&game, 0, INPUT_PLACE, 0.016f);
+        CHECK(game_block(&game, lx, ly, lz) == BLOCK_SLAB);
+        {
+            uint8_t meta = 0;
+            CHECK(world_get_meta(game.world, lx, ly, lz, &meta) ==
+                  WORLD_ACCESS_OK);
+            CHECK(meta == 0x8);
+        }
+        game_free(&game);
+    }
+    {
+        /* Stairs facing from yaw: 0 -> +Z (2), +90deg -> +X (1). */
+        Game game;
+        new_game(&game, TEST_SEED);
+        flat_arena(&game);
+        game.x = 8.5f;
+        game.z = 8.5f;
+        game.y = 5.0f + PLAYER_EYE_HEIGHT;
+        game.yaw = 0.0f;
+        game.pitch = -0.7f;
+        game.selected_block = BLOCK_WOOD_STAIRS;
+        game.inventory[BLOCK_WOOD_STAIRS] = 20;
+        game.place_cooldown = 0.0f;
+        int hx = 0, hy = 0, hz = 0, lx = 0, ly = 0, lz = 0;
+        CHECK(game_ray_target(&game, &hx, &hy, &hz, &lx, &ly, &lz));
+        game_update(&game, 0, INPUT_PLACE, 0.016f);
+        CHECK(game_block(&game, lx, ly, lz) == BLOCK_WOOD_STAIRS);
+        {
+            uint8_t meta = 0xff;
+            CHECK(world_get_meta(game.world, lx, ly, lz, &meta) ==
+                  WORLD_ACCESS_OK);
+            CHECK((meta & 0x3) == 2);
+        }
+        game_free(&game);
+    }
+    {
+        Game game;
+        new_game(&game, TEST_SEED);
+        flat_arena(&game);
+        game.x = 8.5f;
+        game.z = 8.5f;
+        game.y = 5.0f + PLAYER_EYE_HEIGHT;
+        game.yaw = 1.5707963f;
+        game.pitch = -0.7f;
+        game.selected_block = BLOCK_COBBLESTONE_STAIRS;
+        game.inventory[BLOCK_COBBLESTONE_STAIRS] = 20;
+        game.place_cooldown = 0.0f;
+        int hx = 0, hy = 0, hz = 0, lx = 0, ly = 0, lz = 0;
+        CHECK(game_ray_target(&game, &hx, &hy, &hz, &lx, &ly, &lz));
+        game_update(&game, 0, INPUT_PLACE, 0.016f);
+        CHECK(game_block(&game, lx, ly, lz) == BLOCK_COBBLESTONE_STAIRS);
+        {
+            uint8_t meta = 0xff;
+            CHECK(world_get_meta(game.world, lx, ly, lz, &meta) ==
+                  WORLD_ACCESS_OK);
+            CHECK((meta & 0x3) == 1);
+        }
+        game_free(&game);
+    }
+    {
+        /* Torch floor (top face) -> 5; wall (side face) -> 1..4. */
+        Game game;
+        new_game(&game, TEST_SEED);
+        flat_arena(&game);
+        game.x = 8.5f;
+        game.z = 8.5f;
+        game.y = 5.0f + PLAYER_EYE_HEIGHT;
+        game.yaw = 0.0f;
+        game.pitch = -1.2f;
+        game.selected_block = BLOCK_TORCH;
+        game.inventory[BLOCK_TORCH] = 20;
+        game.place_cooldown = 0.0f;
+        int hx = 0, hy = 0, hz = 0, lx = 0, ly = 0, lz = 0;
+        CHECK(game_ray_target(&game, &hx, &hy, &hz, &lx, &ly, &lz));
+        CHECK(ly == hy + 1);
+        game_update(&game, 0, INPUT_PLACE, 0.016f);
+        CHECK(game_block(&game, lx, ly, lz) == BLOCK_TORCH);
+        {
+            uint8_t meta = 0;
+            CHECK(world_get_meta(game.world, lx, ly, lz, &meta) ==
+                  WORLD_ACCESS_OK);
+            CHECK(meta == 5);
+        }
+        /* Wall: stone at eye height ahead, click its side. */
+        CHECK(game_set_block(&game, 8, 6, 10, BLOCK_STONE) ==
+              WORLD_ACCESS_OK);
+        game.x = 8.5f;
+        game.z = 8.5f;
+        game.y = 5.0f + PLAYER_EYE_HEIGHT;
+        game.yaw = 0.0f;
+        game.pitch = 0.0f;
+        game.selected_block = BLOCK_TORCH;
+        game.inventory[BLOCK_TORCH] = 20;
+        game.place_cooldown = 0.0f;
+        CHECK(game_ray_target(&game, &hx, &hy, &hz, &lx, &ly, &lz));
+        CHECK(hx == 8 && hy == 6 && hz == 10);
+        CHECK(lx == 8 && ly == 6 && lz == 9);
+        game_update(&game, 0, INPUT_PLACE, 0.016f);
+        CHECK(game_block(&game, 8, 6, 9) == BLOCK_TORCH);
+        {
+            uint8_t meta = 0;
+            CHECK(world_get_meta(game.world, 8, 6, 9, &meta) ==
+                  WORLD_ACCESS_OK);
+            CHECK(meta >= 1 && meta <= 4);
+        }
+        game_free(&game);
+    }
+    {
+        /* Snow stacking: snow onto snow bumps hit meta+1, cap 7. */
+        Game game;
+        new_game(&game, TEST_SEED);
+        flat_arena(&game);
+        CHECK(game_set_block(&game, 8, 5, 8, BLOCK_SNOW_LAYER) ==
+              WORLD_ACCESS_OK);
+        CHECK(game_set_meta(&game, 8, 5, 8, 0) == WORLD_ACCESS_OK);
+        game.x = 8.5f;
+        game.z = 7.5f;
+        game.y = 5.0f + PLAYER_EYE_HEIGHT;
+        game.yaw = 0.0f;
+        game.pitch = -1.2f;
+        game.selected_block = BLOCK_SNOW_LAYER;
+        game.inventory[BLOCK_SNOW_LAYER] = 20;
+        game.place_cooldown = 0.0f;
+        int hx = 0, hy = 0, hz = 0, lx = 0, ly = 0, lz = 0;
+        CHECK(game_ray_target(&game, &hx, &hy, &hz, &lx, &ly, &lz));
+        CHECK(hx == 8 && hy == 5 && hz == 8);
+        game_update(&game, 0, INPUT_PLACE, 0.016f);
+        {
+            uint8_t meta = 0xff;
+            CHECK(world_get_meta(game.world, 8, 5, 8, &meta) ==
+                  WORLD_ACCESS_OK);
+            CHECK((meta & 0x7) == 1);
+        }
+        CHECK(game_block(&game, lx, ly, lz) == BLOCK_AIR);
+        /* Cap: meta 7 stays 7 and spills a fresh layer on top. From feet 6.0
+           the ray enters from above (last 8,6,8) with no player overlap. */
+        CHECK(game_set_meta(&game, 8, 5, 8, 7) == WORLD_ACCESS_OK);
+        game.y = 6.0f + PLAYER_EYE_HEIGHT;
+        game.place_cooldown = 0.0f;
+        game.inventory[BLOCK_SNOW_LAYER] = 20;
+        CHECK(game_ray_target(&game, &hx, &hy, &hz, &lx, &ly, &lz));
+        CHECK(hx == 8 && hy == 5 && hz == 8);
+        CHECK(lx == 8 && ly == 6 && lz == 8);
+        game_update(&game, 0, INPUT_PLACE, 0.016f);
+        {
+            uint8_t meta = 0;
+            CHECK(world_get_meta(game.world, 8, 5, 8, &meta) ==
+                  WORLD_ACCESS_OK);
+            CHECK((meta & 0x7) == 7);
+        }
+        CHECK(game_block(&game, 8, 6, 8) == BLOCK_SNOW_LAYER);
+        game_free(&game);
+    }
+    {
+        /* Door pair: lower (facing<<2), upper (facing<<2)|0x2. */
+        Game game;
+        new_game(&game, TEST_SEED);
+        flat_arena(&game);
+        game.x = 8.5f;
+        game.z = 8.5f;
+        game.y = 5.0f + PLAYER_EYE_HEIGHT;
+        game.yaw = 0.0f;   /* facing 2 -> lower meta 0x8 */
+        game.pitch = -0.7f;
+        game.selected_block = BLOCK_WOOD_DOOR;
+        game.inventory[BLOCK_WOOD_DOOR] = 20;
+        game.place_cooldown = 0.0f;
+        int hx = 0, hy = 0, hz = 0, lx = 0, ly = 0, lz = 0;
+        CHECK(game_ray_target(&game, &hx, &hy, &hz, &lx, &ly, &lz));
+        game_update(&game, 0, INPUT_PLACE, 0.016f);
+        CHECK(game_block(&game, lx, ly, lz) == BLOCK_WOOD_DOOR);
+        CHECK(game_block(&game, lx, ly + 1, lz) == BLOCK_WOOD_DOOR);
+        {
+            uint8_t lo = 0xff, hi = 0xff;
+            CHECK(world_get_meta(game.world, lx, ly, lz, &lo) ==
+                  WORLD_ACCESS_OK);
+            CHECK(world_get_meta(game.world, lx, ly + 1, lz, &hi) ==
+                  WORLD_ACCESS_OK);
+            CHECK(lo == (uint8_t)(2 << 2));
+            CHECK(hi == (uint8_t)((2 << 2) | 0x2));
+        }
+        /* Wool/cake fresh placement stores 0. */
+        Game wool;
+        new_game(&wool, TEST_SEED);
+        flat_arena(&wool);
+        wool.x = 8.5f;
+        wool.z = 8.5f;
+        wool.y = 5.0f + PLAYER_EYE_HEIGHT;
+        wool.yaw = 0.0f;
+        wool.pitch = -0.7f;
+        wool.selected_block = BLOCK_WOOL;
+        wool.inventory[BLOCK_WOOL] = 20;
+        wool.place_cooldown = 0.0f;
+        CHECK(game_ray_target(&wool, &hx, &hy, &hz, &lx, &ly, &lz));
+        wool.place_cooldown = 0.0f;
+        game_update(&wool, 0, INPUT_PLACE, 0.016f);
+        {
+            uint8_t meta = 0xff;
+            CHECK(world_get_meta(wool.world, lx, ly, lz, &meta) ==
+                  WORLD_ACCESS_OK);
+            CHECK(meta == 0);
+        }
+        game_free(&wool);
+        game_free(&game);
+    }
+
+    /* --- anim_time advances on play frames, frozen on pause ------------- */
+    {
+        Game game;
+        new_game(&game, TEST_SEED);
+        flat_arena(&game);
+        CHECK(game.anim_time == 0.0f);
+        game_update(&game, 0, 0, 0.05f);
+        CHECK(fabsf(game.anim_time - 0.05f) < 0.0001f);
+        game_update(&game, 0, INPUT_MENU, 0.05f);
+        CHECK(game.paused);
+        const float frozen = game.anim_time;
+        game_update(&game, 0, 0, 0.05f);
+        CHECK(game.anim_time == frozen);
+        game_update(&game, 0, INPUT_MENU_CONFIRM, 0.05f);
+        CHECK(!game.paused);
+        game_update(&game, 0, 0, 0.05f);
+        CHECK(game.anim_time > frozen);
+        CHECK(game.tick_div <= 2);
+        game_free(&game);
+    }
+
+    /* --- Deferred tick: furnace still smelts; torch smoke puffs rise ---- */
+    {
+        Game furnace;
+        new_game(&furnace, TEST_SEED);
+        flat_arena(&furnace);
+        (void)game_set_block(&furnace, 8, 5, 12, BLOCK_FURNACE);
+        furnace.furnace_count = 1;
+        memset(&furnace.furnaces[0], 0, sizeof(FurnaceEntity));
+        furnace.furnaces[0].x = 8;
+        furnace.furnaces[0].y = 5;
+        furnace.furnaces[0].z = 12;
+        furnace.furnaces[0].input_id = BLOCK_IRON_ORE;
+        furnace.furnaces[0].input_count = 1;
+        furnace.furnaces[0].fuel_id = ITEM_COAL;
+        furnace.furnaces[0].fuel_count = 1;
+        for (int tick = 0; tick < 120; ++tick)
+            game_update(&furnace, 0, 0, 0.1f);
+        CHECK(furnace.furnaces[0].output_id == ITEM_IRON_INGOT);
+        CHECK(furnace.furnaces[0].output_count == 1);
+        CHECK(game_block(&furnace, 8, 5, 12) == BLOCK_LIT_FURNACE);
+        game_free(&furnace);
+    }
+    {
+        Game game;
+        new_game(&game, TEST_SEED);
+        flat_arena(&game);
+        game.x = 8.5f;
+        game.z = 8.5f;
+        game.y = 5.0f + PLAYER_EYE_HEIGHT;
+        CHECK(game_set_block(&game, 9, 5, 9, BLOCK_TORCH) ==
+              WORLD_ACCESS_OK);
+        CHECK(game_set_meta(&game, 9, 5, 9, 5) == WORLD_ACCESS_OK);
+        for (int step = 0; step < 12; ++step)
+            game_update(&game, 0, 0, 0.1f);
+        int smokes = 0;
+        for (int i = 0; i < BREAK_PARTICLE_LIMIT; ++i) {
+            if (game.break_particles[i].alive &&
+                game.break_particles[i].smoke) {
+                ++smokes;
+                CHECK(game.break_particles[i].vy > 0.0f);
+            }
+        }
+        CHECK(smokes >= 1 && smokes <= 2);
+        game_free(&game);
+    }
+
     (void)puts("all game logic, world and collision checks passed successfully!");
     return 0;
 }

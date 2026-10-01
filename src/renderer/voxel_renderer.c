@@ -18,6 +18,11 @@
 
 typedef struct { uint8_t r, g, b; } Color;
 
+/* Forward: fence connectivity helper defined with the Beta helpers below,
+   used by the early shape path. */
+static int fence_filter_boxes(const Game *game, int bx, int by, int bz,
+                              ShapeBox *boxes, int n);
+
 #define MAX_RENDER 240
 #define DEFAULT_RENDER 240
 #define MIN_RENDER 96
@@ -695,7 +700,8 @@ static const struct {
        so LOD0 retains full crisp 16x16 textures while distant 2x2x2 LOD1 cells
        render with smooth, clean material colors and biome tints under fog,
        eliminating high-frequency texture sparkling and heavy memory bandwidth. */
-    {160, 96.0f, 38.0f, 1}  /* far: 96-block fog horizon with smooth, performant distant LOD1 */
+    {160, 96.0f, 38.0f, 1},  /* far: 96-block fog horizon with smooth, performant distant LOD1 */
+    {12, 6.0f, 6.0f, 1}  /* tiny: 12 steps, 6-block fog/lod for the weakest rung */
 };
 
 /* Profiling hook: when set, the presets stop overwriting the ray budget so a
@@ -788,6 +794,12 @@ static void apply_render_dist(uint8_t mode) {
        the same reason the section skip is preset-gated (PERFORMANCE.md
        Iteration 15). */
     lod0_section_entry_vertical_enabled = render_dist_presets[mode].skip_empty;
+    /* Column-range rides FAR only. The skip simulates every skipped cell (one
+       DDA step per cell), so on SHORT (18/9) and NORMAL (30/24) it is pure
+       added work (+58..+125% / +16..+49% host, interleaved median), while on
+       FAR (160/96) it wins (-0.1..-11%). Bit-exact simulation => 0px, proven
+       by tests/column_range_gate.c (ON vs OFF identical). TINY likewise OFF. */
+    lod0_column_range_skip_enabled = (mode == RENDER_DIST_FAR) ? 1 : 0;
 }
 
 static uint32_t render_buffer[MAX_RENDER * MAX_RENDER];
@@ -997,20 +1009,20 @@ static uint32_t item_tint(uint8_t id) {
 static Color block_color(uint8_t id) {
     switch (id) {
         case BLOCK_GRASS: return (Color){94, 122, 58};
-        case BLOCK_DIRT: return (Color){123, 89, 59};
+        case BLOCK_DIRT: return (Color){130, 93, 60};
         case BLOCK_STONE: return (Color){125, 125, 125};
         case BLOCK_WOOD: return (Color){144, 104, 64};
         case BLOCK_LEAVES: return (Color){79, 114, 31};
         case BLOCK_PLANKS: return (Color){178, 138, 84};
         case BLOCK_SAND: return (Color){223, 211, 159};
         case BLOCK_WATER:
-        case BLOCK_FLOWING_WATER: return (Color){38, 84, 196};
+        case BLOCK_FLOWING_WATER: return (Color){33, 76, 187};
         case BLOCK_STATIONARY_LAVA:
         case BLOCK_FLOWING_LAVA: return (Color){235, 100, 30};
         case BLOCK_BEDROCK: return (Color){52, 56, 62};
         case BLOCK_CACTUS: return (Color){66, 144, 52};
         case BLOCK_COBBLESTONE: return (Color){118, 118, 120};
-        case BLOCK_COAL_ORE: return (Color){116, 116, 118};
+        case BLOCK_COAL_ORE: return (Color){107, 107, 109};
         case BLOCK_IRON_ORE: return (Color){145, 138, 132};
         case BLOCK_GOLD_ORE: return (Color){155, 145, 110};
         case BLOCK_DIAMOND_ORE: return (Color){128, 148, 152};
@@ -1619,7 +1631,7 @@ static const char *const render_size_names[RENDER_SIZE_COUNT] = {
     "AUTO", "240", "200", "176", "160", "144"};
 static const char *const fps_names[FPS_LIMIT_COUNT] = {"30", "60", "OFF"};
 static const char *const render_dist_names[RENDER_DIST_COUNT] = {
-    "SHORT", "NORMAL", "FAR"};
+    "SHORT", "NORMAL", "FAR", "TINY"};
 
 static void menu_value_text(const Game *game, int index, char *out,
                             size_t out_size) {
@@ -2363,7 +2375,12 @@ static int hit_shape_box(const Game *game, uint8_t id, int bx, int by, int bz,
         meta = 0;
     }
     ShapeBox boxes[SHAPE_MAX_BOXES];
-    const int n = shape_boxes(id, meta, boxes, SHAPE_MAX_BOXES);
+    int n = (int)shape_boxes(id, meta, boxes, SHAPE_MAX_BOXES);
+    /* Fence connectivity: side bars only with a fence neighbour. Filtered
+       here too so the UV normalization matches the ray hit (2-4 reads, only
+       on fence hits). */
+    if (id == BLOCK_FENCE && n > 1 && game && game->world)
+        n = fence_filter_boxes(game, bx, by, bz, boxes, n);
     if (n <= 0) return 0;
     const float lx = game->x + rx * distance - (float)bx;
     const float ly = game->y + ry * distance - (float)by;
@@ -3610,13 +3627,32 @@ static int cast_impl(const Game *game, float rx, float ry, float rz,
                             QUAD_TRY(t, hx, hz, 1, ry < 0.0f ? -1 : 1);
                     }
                 } else if (block_is_torch(id)) {
+                    /* Wall torch lean by meta (Beta wall/floor code): 5 (and
+                       legacy 0) vertical; 1-4 incline the quad toward the
+                       supporting wall. Floor is bit-identical to before.
+                       Lean is a shear of the centre quad with height:
+                       X-walls (1/2) shear X, Z-walls (3/4) shear Z, zero at
+                       the base so the foot stays planted. */
+                    const uint8_t tmeta =
+                        (view.meta != NULL) ? view.meta[index] : 0u;
+                    float lean_x = 0.0f, lean_z = 0.0f;
+                    if (id == BLOCK_TORCH ||
+                        id == BLOCK_REDSTONE_TORCH_OFF ||
+                        id == BLOCK_REDSTONE_TORCH_ON) {
+                        if (tmeta == 1) lean_x = 0.30f;
+                        else if (tmeta == 2) lean_x = -0.30f;
+                        else if (tmeta == 3) lean_z = 0.30f;
+                        else if (tmeta == 4) lean_z = -0.30f;
+                    }
                     /* One centre quad, oriented to whichever axis faces the ray. */
                     if (fabsf(rz) >= fabsf(rx)) {
                         if (rz != 0.0f) {
                             const float t = ((float)z + 0.5f - pz) / rz;
-                            const float hx = px + rx * t;
+                            float hx = px + rx * t;
                             const float hy = py + ry * t;
-                            const float hz = pz + rz * t;
+                            float hz = pz + rz * t;
+                            hx += lean_x * (hy - (float)y);
+                            hz += lean_z * (hy - (float)y);
                             if (hx >= (float)x - 0.001f &&
                                 hx <= (float)x + 1.001f &&
                                 hy >= (float)y - 0.001f &&
@@ -3627,9 +3663,11 @@ static int cast_impl(const Game *game, float rx, float ry, float rz,
                         }
                     } else if (rx != 0.0f) {
                         const float t = ((float)x + 0.5f - px) / rx;
-                        const float hx = px + rx * t;
+                        float hx = px + rx * t;
                         const float hy = py + ry * t;
-                        const float hz = pz + rz * t;
+                        float hz = pz + rz * t;
+                        hx += lean_x * (hy - (float)y);
+                        hz += lean_z * (hy - (float)y);
                         if (hx >= (float)x - 0.001f &&
                             hx <= (float)x + 1.001f &&
                             hy >= (float)y - 0.001f &&
@@ -3702,7 +3740,11 @@ static int cast_impl(const Game *game, float rx, float ry, float rz,
             shape_kind(id) != SHAPE_KIND_NONE) {
             ShapeBox boxes[SHAPE_MAX_BOXES];
             const uint8_t smeta = (view.meta != NULL) ? view.meta[index] : 0u;
-            const int nboxes = shape_boxes(id, smeta, boxes, SHAPE_MAX_BOXES);
+            int nboxes = (int)shape_boxes(id, smeta, boxes, SHAPE_MAX_BOXES);
+            /* Fence: side bars only with a fence neighbour (2-4 reads, only
+               on fence hits). Post always stays. */
+            if (id == BLOCK_FENCE && nboxes > 1)
+                nboxes = fence_filter_boxes(game, x, y, z, boxes, nboxes);
             const float shape_exit = tx < ty ? (tx < tz ? tx : tz)
                                              : (ty < tz ? ty : tz);
             float best_t = -1.0f;
@@ -4710,6 +4752,86 @@ static int cast_resume(const Game *game, float rx, float ry, float rz,
 }
 
 /* Shade one solid hit: face light, cheap AO, fog, texture with mining cracks
+   Beta 1.7.3 fidelity helpers (wave 2, renderer-only). */
+static Color wool_color_for(uint8_t meta) {
+    /* Classic Beta 16 wool/dye palette, indexed by meta & 0xF. White (0) is
+       the flat white the untextured path already used, so distant white wool
+       is unchanged. */
+    static const Color table[16] = {
+        {222, 222, 222}, {219, 125, 62}, {180, 81, 189}, {107, 138, 201},
+        {177, 166, 39}, {65, 174, 56}, {208, 132, 153}, {64, 64, 64},
+        {154, 161, 161}, {46, 110, 137}, {126, 61, 181}, {46, 56, 141},
+        {79, 50, 31}, {53, 70, 27}, {150, 52, 48}, {25, 22, 22}
+    };
+    return table[meta & 0xFu];
+}
+
+/* Void fog: darken toward black below y=16, quadratic. Returns 0..1 weight
+   toward black. y>=16 => 0 (no change). */
+static float void_factor(int y) {
+    if (y >= 16) return 0.0f;
+    if (y < 0) y = 0;
+    const float t = (16.0f - (float)y) / 16.0f;
+    return t * t;
+}
+
+/* Animated UV scroll for water/lava/fire/portal, indexed by game->anim_time
+   quantized (never a frame counter, so two draws at the same anim_time are
+   bit-identical as the gates require). At anim_time==0 the offset is 0, so
+   frozen harnesses (memset 0) render the pre-animation frame exactly. */
+static int anim_uv_offset(const Game *game, uint8_t id) {
+    const float t = game ? game->anim_time : 0.0f;
+    if (!(t > 0.0f) && !(t < 0.0f)) return 0;
+    float rate = 0.0f;
+    if (id == BLOCK_WATER || id == BLOCK_FLOWING_WATER) rate = 2.0f;
+    else if (id == BLOCK_FLOWING_LAVA || id == BLOCK_STATIONARY_LAVA) rate = 1.0f;
+    else if (id == BLOCK_FIRE) rate = 4.0f;
+    else if (id == BLOCK_NETHER_PORTAL) rate = 1.5f;
+    else return 0;
+    /* Quantize to whole texels; wrap to 0..15. Negative time floors toward
+       zero via truncation guard: anim_time never goes negative in play. */
+    const int q = (int)(t * rate);
+    int o = q % TILE_SIZE;
+    if (o < 0) o += TILE_SIZE;
+    return o;
+}
+
+/* Fence connectivity: centre post always, X bar only with fence at +-X,
+   Z bar only with fence at +-Z. 2-4 world reads, only on fence hits. */
+static int fence_filter_boxes(const Game *game, int bx, int by, int bz,
+                              ShapeBox *boxes, int n) {
+    if (n <= 1) return n;
+    if (!game || !game->world) return 1;
+    /* Short-circuit per axis: + side first, - side only if + misses.
+       Isolated post => 4 reads; connected on both + sides => 2 reads. */
+    uint8_t nb = 0;
+    int has_x = 0, has_z = 0;
+    if (world_get_block(game->world, bx + 1, by, bz, &nb) == WORLD_ACCESS_OK &&
+        nb == BLOCK_FENCE) {
+        has_x = 1;
+    } else if (world_get_block(game->world, bx - 1, by, bz, &nb) ==
+                   WORLD_ACCESS_OK &&
+               nb == BLOCK_FENCE) {
+        has_x = 1;
+    }
+    if (world_get_block(game->world, bx, by, bz + 1, &nb) == WORLD_ACCESS_OK &&
+        nb == BLOCK_FENCE) {
+        has_z = 1;
+    } else if (world_get_block(game->world, bx, by, bz - 1, &nb) ==
+                   WORLD_ACCESS_OK &&
+               nb == BLOCK_FENCE) {
+        has_z = 1;
+    }
+    /* boxes[0]=post, [1]=X bar, [2]=Z bar per shapes.c. Compact in place. */
+    int out = 1;
+    if (has_x && n >= 2) boxes[out++] = boxes[1];
+    if (has_z && n >= 3) boxes[out++] = boxes[2];
+    /* If neither bar connects, post only. If only one connects, post+that. */
+    if (!has_x && !has_z) return 1;
+    if (has_x && has_z) return n >= 3 ? 3 : n;
+    return 2;
+}
+/* Shade one solid hit: face light, cheap AO, fog, texture with mining cracks
    and the target outline. `distance` is measured from the camera origin. */
 /* Biome-border tint blending. DEFAULT ON (adopted provisionally in the
    exploration pass: interiors byte-identical with it on/off, borders blend
@@ -4907,6 +5029,32 @@ static uint32_t shade_hit(const Game *game, const VoxelSkyFrame *sky,
 #ifdef MINENANO_TESTING
     if (lod_stats_enabled && shade_detail_active) ++lod_stats.sh_detail_n;
 #endif
+    /* A4: fog-saturated early-out. shade(base,light,1,fog)==fog for every
+       base/light (and haze with haze==1 likewise), so AO/tint/fetch cannot
+       change the pixel. Skips resolve/AO/light/tint/texture. 0px by
+       construction; proven by tests/shade_gate.c. Sky (UNLOADED+ry>0) is not
+       fog and must still sample the sky. Void darkens fog below y=16, so it
+       applies on top of the fog colour there. */
+    {
+        const float fog_early = fog_amount(distance);
+        if (fog_early >= 1.0f) {
+            if (id == BLOCK_UNLOADED && ry > 0.0f) {
+                return sky_sample_timed(sky, game->seed, game->x, game->y,
+                                        game->z, rx, ry, rz);
+            }
+            {
+                uint32_t fc = sky->fog_color;
+                const float vf = void_factor(hit_by);
+                if (vf > 0.0f) {
+                    int wgt = (int)(vf * 256.0f);
+                    if (wgt < 0) wgt = 0;
+                    if (wgt > 256) wgt = 256;
+                    fc = lerp_rgb(fc, 0x000000u, wgt);
+                }
+                return fc;
+            }
+        }
+    }
     /* Fixed per-orientation contrast, applied here rather than baked into the
        per-frame table so that nothing about the sky changes: `face_light`
        carries the sun/moon angle and is the only per-frame lighting value the
@@ -5078,6 +5226,15 @@ static uint32_t shade_hit(const Game *game, const VoxelSkyFrame *sky,
         if (lod_stats_enabled && shade_detail_active)
             ++lod_stats.sh_detail_haze;
 #endif
+        {
+            const float vf = void_factor(hit_by);
+            if (vf > 0.0f) {
+                int wgt = (int)(vf * 256.0f);
+                if (wgt < 0) wgt = 0;
+                if (wgt > 256) wgt = 256;
+                haze_color = lerp_rgb(haze_color, 0x000000u, wgt);
+            }
+        }
         return haze_color;
     }
     const int textured = use_texture && distance < ray_lod_distance;
@@ -5098,6 +5255,22 @@ static uint32_t shade_hit(const Game *game, const VoxelSkyFrame *sky,
                         ry, rz, &hit_box, &tx, &ty);
         else
             face_uv(game, rx, ry, rz, face_axis, distance, &tx, &ty);
+        /* Beta water/lava/fire/portal animation: quantized scroll of the UV
+           by anim_time (deterministic between draws; 0 at t==0 so frozen
+           harnesses are identical). */
+        {
+            const int aoff = anim_uv_offset(game, id);
+            if (aoff != 0) {
+                tx += aoff;
+                if (tx >= TILE_SIZE) tx -= TILE_SIZE;
+                /* Lava/fire scroll vertically too for a rising read. */
+                if (id == BLOCK_FLOWING_LAVA ||
+                    id == BLOCK_STATIONARY_LAVA || id == BLOCK_FIRE) {
+                    ty -= aoff % TILE_SIZE;
+                    if (ty < 0) ty += TILE_SIZE;
+                }
+            }
+        }
         const unsigned face_tile = tile_for_block(id, face_axis, face_step);
         base = atlas_sample(face_tile, tx, ty);
         /* Progressive mining cracks: one extra atlas lookup on the
@@ -5122,6 +5295,31 @@ static uint32_t shade_hit(const Game *game, const VoxelSkyFrame *sky,
         SH_TACC(ns_sh_tex);
     } else {
         base = block_color(id);
+        /* Flat wool below the texture cutoff wears its dye colour directly,
+           so distant wool matches the near field. White (meta 0) is the
+           existing flat white. */
+        if (id == BLOCK_WOOL) {
+            uint8_t wmeta = 0;
+            if (game->world &&
+                world_get_meta(game->world, hit_bx, hit_by, hit_bz, &wmeta) ==
+                    WORLD_ACCESS_OK) {
+                base = wool_color_for(wmeta);
+            }
+        }
+    }
+    /* Textured wool: the tile is a near-white weave, so multiply it by the
+       dye colour (same colormap rule as grass/leaves). One meta lookup, only
+       on wool hits. */
+    if (id == BLOCK_WOOL && textured) {
+        uint8_t wmeta = 0;
+        if (game->world &&
+            world_get_meta(game->world, hit_bx, hit_by, hit_bz, &wmeta) ==
+                WORLD_ACCESS_OK) {
+            const Color wc = wool_color_for(wmeta);
+            const uint32_t wtint =
+                ((uint32_t)wc.r << 16) | ((uint32_t)wc.g << 8) | wc.b;
+            base = tint_neutral(base, wtint);
+        }
     }
     LOD_STAT_RAY(sh_tint_eval);
     SH_T0();
@@ -5156,6 +5354,17 @@ static uint32_t shade_hit(const Game *game, const VoxelSkyFrame *sky,
         (tx <= 0 || tx >= TILE_SIZE - 1 || ty <= 0 || ty >= TILE_SIZE - 1)) {
         LOD_STAT_RAY(sh_outline);
         color = lerp_rgb(color, OUTLINE, 141);
+    }
+    /* Void fog: quadratic darkening to black below y=16. Applied last so it
+       darkens fog, tint and outline alike. y>=16 is a no-op (0px above). */
+    {
+        const float vf = void_factor(hit_by);
+        if (vf > 0.0f) {
+            int wgt = (int)(vf * 256.0f);
+            if (wgt < 0) wgt = 0;
+            if (wgt > 256) wgt = 256;
+            color = lerp_rgb(color, 0x000000u, wgt);
+        }
     }
     SH_TACC(ns_sh_core);
     return color;
@@ -5211,6 +5420,34 @@ static void draw_break_particles(uint32_t *target, int w, int h,
                  &bx, &by, &bz) &&
             distance < depth - 0.05f)
             continue;
+
+        /* Smoke puffs (BreakParticle.smoke==1): buoyant grey puff rising
+           with fade, NOT an atlas sample. Cosmetic only. */
+        if (p->smoke) {
+            const float life =
+                p->age / (p->lifetime > 0.0f ? p->lifetime : 1.0f);
+            float lf = life;
+            if (lf < 0.0f) lf = 0.0f;
+            if (lf > 1.0f) lf = 1.0f;
+            /* Grey puff: mid grey, fade out with age (opaque birth). */
+            const Color puff = {170, 170, 172};
+            int wgt = (int)(lf * 256.0f);
+            if (wgt < 0) wgt = 0;
+            if (wgt > 256) wgt = 256;
+            const uint32_t background = target[(size_t)sy * w + sx];
+            const uint32_t color = lerp_rgb(pack(puff), background, wgt);
+            const int size = lf > 0.5f ? 3 : 2;
+            for (int oy = 0; oy < size; ++oy) {
+                const int py = sy + oy - (size / 2);
+                if (py < 0 || py >= h) continue;
+                for (int ox = 0; ox < size; ++ox) {
+                    const int px = sx + ox - (size / 2);
+                    if (px < 0 || px >= w) continue;
+                    target[(size_t)py * w + px] = color;
+                }
+            }
+            continue;
+        }
 
         /* Deterministic texel from the break-time hash so the fragment color
            belongs to the block it came from. */
@@ -5305,10 +5542,36 @@ static void draw_held_cube(uint32_t *target, int w, int h, int x, int y,
 #define HELD_ITEM_MARGIN_Y 26   /* panel pixels: clears the hotbar strip, whose
                                    top border sits at height - 22 */
 
+/* Tool sprites live in atlas cells the world never samples (8x16 grid
+   intact): pickaxe 58, axe 61, shovel 62, sword 86. No scissors sprite, so
+   shears keep the cube fallback. Drawn flat (no cube shading), scaled like
+   the cube, with the same bob/swing. */
+#define TOOL_PICKAXE_TILE 58u
+#define TOOL_AXE_TILE 61u
+#define TOOL_SHOVEL_TILE 62u
+#define TOOL_SWORD_TILE 86u
+
+static void draw_held_tool(uint32_t *target, int w, int h, int x, int y,
+                           int size, unsigned tile) {
+    if (size <= 0 || !atlas_loaded) return;
+    for (int py = 0; py < size; ++py) {
+        const int dy = y + py;
+        if (dy < 0 || dy >= h) continue;
+        const int sy = py * TILE_SIZE / size;
+        uint32_t *const row = target + (size_t)dy * w;
+        for (int px = 0; px < size; ++px) {
+            const int dx = x + px;
+            if (dx < 0 || dx >= w) continue;
+            const int sx = px * TILE_SIZE / size;
+            if (atlas_alpha(tile, sx, sy) < 128) continue;
+            row[dx] = pack(atlas_sample(tile, sx, sy));
+        }
+    }
+}
+
 static void draw_held_item(uint32_t *target, int w, int h, int dw, int dh,
                            const Game *game) {
-    const uint8_t id = game->selected_block;
-    if (!atlas_loaded || id == BLOCK_AIR) return;
+    if (!atlas_loaded) return;
     if (dw <= 0 || dh <= 0) return;
     const int size = HELD_ITEM_PIXELS * w / dw;
     if (size < 8) return;
@@ -5321,6 +5584,24 @@ static void draw_held_item(uint32_t *target, int w, int h, int dw, int dh,
     const int swing_y = (int)(game->held_swing * 9.0f) * h / dh;
     const int x = w - size - HELD_ITEM_MARGIN_X * w / dw + bob_x - swing_x;
     const int y = h - size - HELD_ITEM_MARGIN_Y * h / dh + bob_y + swing_y;
+    /* Equipped tool sprite instead of the cube when a tool is held. Shears
+       have no sprite (SEM tesoura) and keep the cube fallback. */
+    if (game->tool_kind != TOOL_NONE && game->pickaxe_durability > 0) {
+        unsigned tool_tile = 0;
+        switch (game->tool_kind) {
+            case TOOL_PICKAXE: tool_tile = TOOL_PICKAXE_TILE; break;
+            case TOOL_AXE: tool_tile = TOOL_AXE_TILE; break;
+            case TOOL_SHOVEL: tool_tile = TOOL_SHOVEL_TILE; break;
+            case TOOL_SWORD: tool_tile = TOOL_SWORD_TILE; break;
+            default: tool_tile = 0; break;
+        }
+        if (tool_tile != 0) {
+            draw_held_tool(target, w, h, x, y, size, tool_tile);
+            return;
+        }
+    }
+    const uint8_t id = game->selected_block;
+    if (id == BLOCK_AIR) return;
     draw_held_cube(target, w, h, x, y, size, id);
 }
 
@@ -5575,12 +5856,31 @@ void voxel_renderer_draw(Fbdev *fb, const Game *game) {
                     const CastLanding *const resume =
                         (landing.distant || !water_resume_enabled) ? NULL
                                                                    : &landing;
+                    /* A5: if the back surface sits past the fog, its shade is
+                       the fog colour by construction (A4), so skip the second
+                       shade (AO/resolve/tint/fetch) and compose with haze
+                       directly. Climbing UNLOADED is sky, not fog, and must
+                       still shade. 0px; derrubar se blend_ab diferir. */
                     if (cast_resume(game, rx, ry, rz, resume, &back_id,
                                     &back_axis, &back_step, &back_dist, &bx, &by,
                                     &bz)) {
-                        back = shade_hit(game, &sky, use_texture, back_id,
-                                         back_axis, back_step, back_dist,
-                                         bx, by, bz, rx, ry, rz);
+                        if (fog_amount(back_dist) >= 1.0f &&
+                            !(back_id == BLOCK_UNLOADED && ry > 0.0f)) {
+                            back = sky.fog_color;
+                            {
+                                const float vf = void_factor(by);
+                                if (vf > 0.0f) {
+                                    int wgt = (int)(vf * 256.0f);
+                                    if (wgt < 0) wgt = 0;
+                                    if (wgt > 256) wgt = 256;
+                                    back = lerp_rgb(back, 0x000000u, wgt);
+                                }
+                            }
+                        } else {
+                            back = shade_hit(game, &sky, use_texture, back_id,
+                                             back_axis, back_step, back_dist,
+                                             bx, by, bz, rx, ry, rz);
+                        }
 #ifdef MINENANO_TESTING
                         back_found = 1;
 #endif
