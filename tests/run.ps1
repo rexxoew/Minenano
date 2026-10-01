@@ -59,8 +59,8 @@ $gameSources = @('shapes', 'game', 'save', 'world', 'region_store', 'worldgen',
     ForEach-Object { Join-Path $root "src\game\$_.c" }
 $rendererSources = @('sky', 'voxel_renderer') |
     ForEach-Object { Join-Path $root "src\renderer\$_.c" }
-# The input tests link these two; they are self-contained (their own headers
-# plus string.h) and read no MINENANO_TESTING, so they share the game-side
+# The input tests link these; they are self-contained (their own headers plus
+# string.h/stdio.h) and read no MINENANO_TESTING, so they share the game-side
 # objects in both archive variants.
 $platformSources = @('input_map', 'input_events') |
     ForEach-Object { Join-Path $root "src\platform\rg_nano\$_.c" }
@@ -132,6 +132,17 @@ Step 'shared objects and archives'
 # the real home directory. Only $HOME is set here — the tests that need a
 # specific save directory (cave lighting, the playtest) set their own.
 $env:HOME = $testDir
+# Hermetic run: renderer/scene harnesses share the default save directory,
+# and staged scenes write resident edits that the streamer flushes to the
+# region store keyed by (seed, generator version). Without isolation, one
+# capture's edits shadow the next harness's generation with the same key
+# (a sea camera was found standing inside grass written by an older grass
+# capture). Every run starts from an empty suite directory; tests that pin
+# their own directory are unaffected.
+$suiteSave = Join-Path $testDir 'suite-save'
+Remove-Item -Recurse -Force $suiteSave -ErrorAction SilentlyContinue
+New-Item -ItemType Directory -Force -Path $suiteSave | Out-Null
+$env:MINENANO_SAVE_DIR = $suiteSave
 
 $shapesExe = Join-Path $testDir 'test_shapes.exe'
 & $zig.Source cc -target x86_64-windows-gnu -O2 -Wall -Wextra `
@@ -305,6 +316,20 @@ if ($LASTEXITCODE -ne 0) { throw 'LOD test build failed.' }
 & $lodExe
 if ($LASTEXITCODE -ne 0) { throw "LOD checks failed (exit $LASTEXITCODE)." }
 
+# Chunk slicing equivalence: one binary, A = one slice per chunk (the monolithic
+# policy) and B = 4/8/16 slices, run interleaved on the same seeds and windows.
+# Hashes every chunk's bytes and section flags through the public views and
+# requires B to be byte-identical to A, so a slicing change can never alter the
+# distant world. Fast enough for the gate; the hitch numbers live in the report.
+$sliceEquivExe = Join-Path $testDir 'slice_equiv.exe'
+& $zig.Source cc -target x86_64-windows-gnu -O2 -Wall -Wextra `
+    -I (Join-Path $root 'src\game') -I (Join-Path $root 'src\renderer') `
+    (Join-Path $root 'tests\slice_equiv.c') `
+    -L $testDir -lminenano -lm -o $sliceEquivExe
+if ($LASTEXITCODE -ne 0) { throw 'Slice-equivalence build failed.' }
+& $sliceEquivExe (Join-Path $testDir 'slice_equiv.csv')
+if ($LASTEXITCODE -ne 0) { throw "Slice equivalence failed (exit $LASTEXITCODE)." }
+
 # test_worldgen_integrity shares the LOD-worldgen build line: it needs the
 # generator, the world cache and the LOD1 derivation, and nothing else. It
 # proves what the phase asks for and the existing pair do not: coordinate math
@@ -429,8 +454,16 @@ $shadeGateExe = Join-Path $testDir 'shade_gate.exe'
     (Join-Path $root 'tests\preview_scenes.c') `
     -L $testDir -lminenano_testing -lm -o $shadeGateExe
 if ($LASTEXITCODE -ne 0) { throw 'Shade-gate build failed.' }
+# Hermetic gate: staged scenes write resident edits that the streamer flushes
+# to the region store keyed by (seed, generator version). A shared directory
+# lets one run's edits shadow the next run's generation.
+$shadeSave = Join-Path $testDir 'shade-save'
+Remove-Item -Recurse -Force $shadeSave -ErrorAction SilentlyContinue
+New-Item -ItemType Directory -Force -Path $shadeSave | Out-Null
+$env:MINENANO_SAVE_DIR = $shadeSave
 & $shadeGateExe (Join-Path $root 'assets\minenano-atlas.ppm')
 if ($LASTEXITCODE -ne 0) { throw 'Shade-gate checks failed.' }
+Remove-Item Env:MINENANO_SAVE_DIR -ErrorAction SilentlyContinue
 # BETA173 lighting report: the mean luminance received per face orientation,
 # with the fog pinned off so the blend cannot mask the shading being measured.
 # `diff` mode draws each pose twice in one process, once with each factor set,

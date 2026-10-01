@@ -214,11 +214,23 @@ void world_request_window(World *world, int center_chunk_x,
     }
     /* A shift recycles every slot, so it must not evict a column whose edits
        are still only in RAM: that would silently drop the player's changes.
-       Keep the current window resident and let the incremental flush finish;
-       the caller retries on a later frame once the dirty count reaches zero. */
+       But blocking on ANY dirty column freezes exploration after every edit,
+       even when the dirty columns stay inside the new window (slot reuse
+       carries their RAM data along untouched). So block only when a dirty
+       column would actually leave the window: anything staying inside shifts
+       with its edits intact, and only a truly evicted edit waits for the
+       incremental flush. The caller retries on a later frame once the dirty
+       count reaches zero (test_world.c's eviction test covers the blocked
+       path: its dirty column sits outside the requested window). */
     if (world->window_x >= 0) {
-        for (int i = 0; i < WORLD_CACHE_COLUMNS; ++i)
-            if (world->columns[i].dirty) return;
+        for (int i = 0; i < WORLD_CACHE_COLUMNS; ++i) {
+            const WorldChunkColumn *column = &world->columns[i];
+            if (!column->dirty) continue;
+            if (column->state == WORLD_CHUNK_EMPTY) continue;
+            if (column->chunk_x < ox || column->chunk_x >= ox + WORLD_CACHE_SIDE ||
+                column->chunk_z < oz || column->chunk_z >= oz + WORLD_CACHE_SIDE)
+                return;
+        }
     }
     world->window_x = ox;
     world->window_z = oz;

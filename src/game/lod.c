@@ -10,10 +10,19 @@
    full 128-block column, so a chunk never needs vertical neighbours. */
 typedef struct {
     int32_t chunk_x, chunk_z;   /* LOD1 chunk coordinates (32-block units) */
-    uint8_t state;              /* 0 = needs generation, 1 = resident */
+    uint8_t state;              /* LOD1_CHUNK_REQUESTED / _GENERATING /
+                                   _COMPLETE (see lod.h) */
     uint8_t *cells;             /* [cell_y][cell_z][cell_x] */
     uint8_t section_empty[LOD1_SECTIONS_Y];   /* 1 = the whole 16^3-cell
                                    section is air, so a ray may jump across */
+    /* Slice progress. A chunk is generated in `slice_count` equal groups of
+       contiguous (cx, cz) columns, one group per lod_stream_step. `slice_next`
+       is the column index the next slice starts at: 0 before the first slice,
+       256 (LOD1_CHUNK_COLUMNS) once the last slice has run. Only meaningful
+       while state == GENERATING; it is the entire intermediate state the
+       slicing needs, so partial chunks cost 2 bytes over a whole chunk. */
+    uint16_t slice_next;        /* next column index, 0..LOD1_CHUNK_COLUMNS */
+    uint8_t slice_count;        /* slices this chunk is being cut into */
 } LodChunk;
 
 /* One recorded correction: the cell's low corner and the value the live world
@@ -29,6 +38,7 @@ struct Lod {
     int window_x, window_z;     /* window origin in LOD1 chunk coordinates */
     int want_x, want_z;         /* requested centre, for nearest-first order */
     int window_valid;
+    uint8_t slice_count;        /* column groups a chunk is cut into */
     LodEdit edits[LOD1_EDIT_LIMIT];
     int edit_count;
     int edit_ring;              /* replacement cursor once the table is full */
@@ -185,6 +195,11 @@ int lod_create(const LodConfig *config, Lod **out) {
     lod->config = *config;
     lod->window_x = -1;
     lod->window_z = -1;
+    /* Pin the creation policy in code, rather than relying on zero-init: a
+       cache must never accidentally default back to monolithic generation.
+       Sixteen slices keeps each streaming unit at 16 columns, so exploration
+       never pays a full-chunk hitch on the Nano's Cortex-A7. */
+    lod->slice_count = LOD1_SLICE_DEFAULT;
     for (int i = 0; i < LOD1_CACHE_CHUNKS; ++i) {
         lod->chunks[i].cells = (uint8_t *)malloc(LOD1_CHUNK_BYTES);
         if (!lod->chunks[i].cells) {
@@ -193,7 +208,9 @@ int lod_create(const LodConfig *config, Lod **out) {
         }
         lod->chunks[i].chunk_x = -1;
         lod->chunks[i].chunk_z = -1;
-        lod->chunks[i].state = 0;
+        lod->chunks[i].state = LOD1_CHUNK_REQUESTED;
+        lod->chunks[i].slice_next = 0;
+        lod->chunks[i].slice_count = 0;
     }
     *out = lod;
     return 1;
@@ -211,13 +228,18 @@ void lod_set_seed(Lod *lod, uint32_t seed) {
     lod->window_valid = 0;
     lod->window_x = -1;
     lod->window_z = -1;
-    /* A new seed means new terrain: corrections to the old terrain are void. */
+    /* A new seed means new terrain: corrections to the old terrain are void,
+       and any chunk that was mid-flight is now meaningless — the cursor is
+       reset with the state so a partial chunk cannot resume against the wrong
+       seed. */
     lod->edit_count = 0;
     lod->edit_ring = 0;
     for (int i = 0; i < LOD1_CACHE_CHUNKS; ++i) {
         lod->chunks[i].chunk_x = -1;
         lod->chunks[i].chunk_z = -1;
-        lod->chunks[i].state = 0;
+        lod->chunks[i].state = LOD1_CHUNK_REQUESTED;
+        lod->chunks[i].slice_next = 0;
+        lod->chunks[i].slice_count = 0;
     }
 }
 
@@ -266,14 +288,21 @@ void lod_request_window(Lod *lod, int center_block_x, int center_block_z) {
        origin), so kept chunks move to their new positional slot and only
        uncovered coordinates go stale. A shift re-generates the entering
        edge instead of all 49 chunks. The edit overlay is keyed by global
-       cell coordinates and re-applies on generation either way. */
+       cell coordinates and re-applies on generation either way.
+
+       A chunk mid-flight must be handled explicitly: its cursor names columns
+       of ITS coordinates, so a slot that keeps its coordinates may carry the
+       cursor along (the struct copy below moves both together), but a slot
+       whose coordinates change must drop the partial - those columns were
+       derived for terrain that is no longer where the slot points, and
+       finishing them would publish the wrong chunk. It restarts cleanly. */
     for (int dz = 0; dz < LOD1_CACHE_SIDE; ++dz) {
         for (int dx = 0; dx < LOD1_CACHE_SIDE; ++dx) {
             const int target = dz * LOD1_CACHE_SIDE + dx;
             const int want_x = wx + dx, want_z = wz + dz;
             int found = -1;
             for (int s = 0; s < LOD1_CACHE_CHUNKS; ++s) {
-                if (lod->chunks[s].state == 1 &&
+                if (lod->chunks[s].state != LOD1_CHUNK_REQUESTED &&
                     lod->chunks[s].chunk_x == want_x &&
                     lod->chunks[s].chunk_z == want_z) {
                     found = s;
@@ -289,7 +318,9 @@ void lod_request_window(Lod *lod, int center_block_x, int center_block_z) {
             } else {
                 lod->chunks[target].chunk_x = want_x;
                 lod->chunks[target].chunk_z = want_z;
-                lod->chunks[target].state = 0;
+                lod->chunks[target].state = LOD1_CHUNK_REQUESTED;
+                lod->chunks[target].slice_next = 0;
+                lod->chunks[target].slice_count = 0;
             }
         }
     }
@@ -297,62 +328,58 @@ void lod_request_window(Lod *lod, int center_block_x, int center_block_z) {
         for (int dx = 0; dx < LOD1_CACHE_SIDE; ++dx) {
             const int slot = dz * LOD1_CACHE_SIDE + dx;
             LodChunk *chunk = &lod->chunks[slot];
-            if (chunk->state == 1 &&
+            if (chunk->state != LOD1_CHUNK_REQUESTED &&
                 (chunk->chunk_x != wx + dx || chunk->chunk_z != wz + dz)) {
                 chunk->chunk_x = wx + dx;
                 chunk->chunk_z = wz + dz;
-                chunk->state = 0;
+                chunk->state = LOD1_CHUNK_REQUESTED;
+                chunk->slice_next = 0;
+                chunk->slice_count = 0;
             }
         }
     }
 }
 
-static void generate_chunk(Lod *lod, LodChunk *chunk) {
+/* Derives one column's 64 stacked cells into the chunk, and folds the
+   non-air test into the section flags. The four surface heights are computed
+   here, once, for the column - exactly as the monolithic loop did, and exactly
+   as often: a column belongs to one slice, so no height is ever recomputed.
+   Returns nothing; the caller has already decided the column is this slice's.
+
+   The index arithmetic and the branch order are the ones generate_chunk always
+   used, so the bytes written are the same bytes in the same slots. */
+static void generate_column(Lod *lod, LodChunk *chunk, int cx, int cz) {
     const int base_x = chunk->chunk_x * LOD1_CHUNK_BLOCKS;
     const int base_z = chunk->chunk_z * LOD1_CHUNK_BLOCKS;
     const uint32_t seed = lod->config.seed;
     const uint32_t version = lod->config.generator_version;
-    memset(chunk->section_empty, 1, sizeof(chunk->section_empty));
-    /* (x, z) outside, y inside. The four surface heights the derivation needs
-       depend only on (x, z), so with y on the outside of the loop they were
-       recomputed for all 64 stacked cells of every column: 16 x 16 x 64 x 4 =
-       65,536 worldgen_surface_height calls per chunk where the derivation
-       actually needs 16 x 16 x 4 = 1,024. Hoisting them to the (x, z) loop
-       removes 64,512 calls per chunk — measured at roughly half the cost of a
-       whole LOD1 window fill, and a window fill is the burst that stalls the
-       frame every time the player walks far enough to shift the horizon.
-       Every cell still lands in the same slot with the same value, so the
-       chunk bytes are unchanged; only the order the slots are written moves. */
-    for (int cz = 0; cz < LOD1_CHUNK_CELLS_Z; ++cz) {
-        for (int cx = 0; cx < LOD1_CHUNK_CELLS_X; ++cx) {
-            const int block_x = base_x + cx * LOD1_CELL;
-            const int block_z = base_z + cz * LOD1_CELL;
-            const int h00 =
-                worldgen_surface_height(seed, version, block_x, block_z);
-            const int h10 =
-                worldgen_surface_height(seed, version, block_x + 1, block_z);
-            const int h01 =
-                worldgen_surface_height(seed, version, block_x, block_z + 1);
-            const int h11 =
-                worldgen_surface_height(seed, version, block_x + 1,
-                                        block_z + 1);
-            for (int cy = 0; cy < LOD1_CHUNK_CELLS_Y; ++cy) {
-                const int block_y = cy * LOD1_CELL;
-                const size_t index =
-                    (size_t)cy * (LOD1_CHUNK_CELLS_X * LOD1_CHUNK_CELLS_Z) +
-                    (size_t)cz * LOD1_CHUNK_CELLS_X + (size_t)cx;
-                const uint8_t value = derive_cell_from_heights(
-                    seed, version, block_x, block_y, block_z, h00, h10, h01,
-                    h11);
-                chunk->cells[index] = value;
-                if (value != BLOCK_AIR)
-                    chunk->section_empty[cy / LOD1_SECTION_CELLS] = 0;
-            }
-        }
+    const int block_x = base_x + cx * LOD1_CELL;
+    const int block_z = base_z + cz * LOD1_CELL;
+    const int h00 = worldgen_surface_height(seed, version, block_x, block_z);
+    const int h10 =
+        worldgen_surface_height(seed, version, block_x + 1, block_z);
+    const int h01 =
+        worldgen_surface_height(seed, version, block_x, block_z + 1);
+    const int h11 =
+        worldgen_surface_height(seed, version, block_x + 1, block_z + 1);
+    for (int cy = 0; cy < LOD1_CHUNK_CELLS_Y; ++cy) {
+        const int block_y = cy * LOD1_CELL;
+        const size_t index =
+            (size_t)cy * (LOD1_CHUNK_CELLS_X * LOD1_CHUNK_CELLS_Z) +
+            (size_t)cz * LOD1_CHUNK_CELLS_X + (size_t)cx;
+        const uint8_t value = derive_cell_from_heights(
+            seed, version, block_x, block_y, block_z, h00, h10, h01, h11);
+        chunk->cells[index] = value;
+        if (value != BLOCK_AIR)
+            chunk->section_empty[cy / LOD1_SECTION_CELLS] = 0;
     }
-    /* Re-apply recorded corrections. A window shift regenerates every slot from
-       the seed, so without this a player's edit near the window edge would be
-       silently reverted the next time the window moved. */
+}
+
+/* Re-applies the recorded corrections for this chunk's coordinates. Runs once,
+   on the last slice, after every column has been derived — the same position
+   in the sequence the monolithic generate_chunk applied them, so the final
+   bytes cannot depend on how the columns were split. */
+static void apply_chunk_edits(Lod *lod, LodChunk *chunk) {
     for (int i = 0; i < lod->edit_count; ++i) {
         const LodEdit *edit = &lod->edits[i];
         if (edit->cell_x / LOD1_CHUNK_CELLS_X != chunk->chunk_x ||
@@ -367,16 +394,72 @@ static void generate_chunk(Lod *lod, LodChunk *chunk) {
         if (edit->value != BLOCK_AIR)
             chunk->section_empty[edit->cell_y / LOD1_SECTION_CELLS] = 0;
     }
-    chunk->state = 1;
+}
+
+/* Starts generating a chunk: clears the occupancy flags and the cursor, and
+   moves it to GENERATING. No cell is touched here - the whole point is that
+   the first slice is cheap. section_empty starts all-air and each column only
+   ever clears a bit, so the flags are correct the moment the last slice has
+   run; a chunk is never published before that. */
+static void begin_chunk(Lod *lod, LodChunk *chunk) {
+    memset(chunk->section_empty, 1, sizeof(chunk->section_empty));
+    chunk->slice_next = 0;
+    chunk->slice_count = lod->slice_count;
+    chunk->state = LOD1_CHUNK_GENERATING;
+}
+
+/* Advances one chunk by exactly one slice, and returns it to COMPLETE when the
+   last slice has run. Deterministic: the slice owns the contiguous column
+   range [slice_next, slice_next + per_slice) regardless of the clock, so the
+   same seed and the same request order always produce the same bytes. */
+static void advance_chunk(Lod *lod, LodChunk *chunk) {
+    const int slices = chunk->slice_count ? chunk->slice_count : 1;
+    const int per_slice = LOD1_CHUNK_COLUMNS / slices;
+    const int end = chunk->slice_next + per_slice;
+    /* Columns are numbered cz * LOD1_CHUNK_CELLS_X + cx, so a contiguous range
+       of the ordinal is a contiguous band of rows - which keeps both the
+       height hoist and the memory stride local to the slice. */
+    for (int ordinal = chunk->slice_next; ordinal < end; ++ordinal) {
+        const int cz = ordinal / LOD1_CHUNK_CELLS_X;
+        const int cx = ordinal % LOD1_CHUNK_CELLS_X;
+        generate_column(lod, chunk, cx, cz);
+    }
+    chunk->slice_next = (uint16_t)end;
+    if (chunk->slice_next >= LOD1_CHUNK_COLUMNS) {
+        apply_chunk_edits(lod, chunk);
+        chunk->state = LOD1_CHUNK_COMPLETE;
+    }
 }
 
 int lod_stream_step(Lod *lod) {
     if (!lod || !lod->window_valid) return 0;
+
+    /* Priority 1: finish the chunk that is already mid-flight. Resuming it
+       keeps at most one partial alive, bounds the extra memory, and stops a
+       costly chunk from being started and abandoned repeatedly (which would
+       redo the slices already done - exactly the re-work the task forbids). */
     int best = -1;
+    for (int i = 0; i < LOD1_CACHE_CHUNKS; ++i) {
+        if (lod->chunks[i].state == LOD1_CHUNK_GENERATING) {
+            best = i;
+            break;
+        }
+    }
+    if (best >= 0) {
+        advance_chunk(lod, &lod->chunks[best]);
+        return 1;
+    }
+
+    /* Priority 2: start the nearest chunk that has not begun. Selection is
+       unchanged from the monolithic policy - nearest to want by squared
+       distance, first slot on a tie - so the order chunks become COMPLETE in
+       is a superset-consistent refinement of the old order: a chunk that used
+       to be picked first is still picked first, it just now takes several
+       calls to finish. */
     int best_distance = 1 << 30;
     for (int i = 0; i < LOD1_CACHE_CHUNKS; ++i) {
         const LodChunk *chunk = &lod->chunks[i];
-        if (chunk->state != 0) continue;
+        if (chunk->state != LOD1_CHUNK_REQUESTED) continue;
         const int dx = chunk->chunk_x - lod->want_x;
         const int dz = chunk->chunk_z - lod->want_z;
         const int distance = dx * dx + dz * dz;
@@ -386,8 +469,33 @@ int lod_stream_step(Lod *lod) {
         }
     }
     if (best < 0) return 0;
-    generate_chunk(lod, &lod->chunks[best]);
+    begin_chunk(lod, &lod->chunks[best]);
+    advance_chunk(lod, &lod->chunks[best]);
     return 1;
+}
+
+int lod_set_slice_count(Lod *lod, int slice_count) {
+    if (!lod) return 0;
+    if (slice_count < LOD1_SLICE_MIN) slice_count = LOD1_SLICE_MIN;
+    if (slice_count > LOD1_SLICE_MAX) slice_count = LOD1_SLICE_MAX;
+    /* Only powers of two divide 256 evenly, and an uneven split would give the
+       last slice more columns (and more work) than the rest. Snap down to the
+       largest power of two not exceeding the request, so the division is
+       always exact. */
+    int snapped = 1;
+    while (snapped * 2 <= slice_count) snapped *= 2;
+    lod->slice_count = (uint8_t)snapped;
+    return snapped;
+}
+
+int lod_slice_count(const Lod *lod) { return lod ? lod->slice_count : 0; }
+
+int lod_generating_chunks(const Lod *lod) {
+    if (!lod) return 0;
+    int generating = 0;
+    for (int i = 0; i < LOD1_CACHE_CHUNKS; ++i)
+        if (lod->chunks[i].state == LOD1_CHUNK_GENERATING) ++generating;
+    return generating;
 }
 
 uint8_t lod1_probe(const Lod *lod, int cell_x, int cell_y, int cell_z,
@@ -403,7 +511,12 @@ uint8_t lod1_probe(const Lod *lod, int cell_x, int cell_y, int cell_z,
     if (dx < 0 || dx >= LOD1_CACHE_SIDE || dz < 0 || dz >= LOD1_CACHE_SIDE)
         return LOD1_UNKNOWN;
     const LodChunk *chunk = &lod->chunks[dz * LOD1_CACHE_SIDE + dx];
-    if (chunk->state != 1) return LOD1_UNKNOWN;
+    /* Only a COMPLETE chunk is published. A chunk that is merely GENERATING
+       has part of its cell array unwritten (it is still all-zero from the
+       caller's point of view, or holds columns from a previous occupant), so
+       answering from it would invent air over terrain - the hole the task
+       forbids. It reads as haze until the last slice lands. */
+    if (chunk->state != LOD1_CHUNK_COMPLETE) return LOD1_UNKNOWN;
     if (section_empty) {
         const int section = cell_y / LOD1_SECTION_CELLS;
         *section_empty = section < LOD1_SECTIONS_Y
@@ -432,7 +545,7 @@ const uint8_t *lod1_chunk_view(const Lod *lod, int chunk_x, int chunk_z,
     if (dx < 0 || dx >= LOD1_CACHE_SIDE || dz < 0 || dz >= LOD1_CACHE_SIDE)
         return NULL;
     const LodChunk *chunk = &lod->chunks[dz * LOD1_CACHE_SIDE + dx];
-    if (chunk->state != 1) return NULL;
+    if (chunk->state != LOD1_CHUNK_COMPLETE) return NULL;
     if (sections_out) *sections_out = chunk->section_empty;
     return chunk->cells;
 }
@@ -504,7 +617,11 @@ static void store_cell(Lod *lod, int cell_x, int cell_y, int cell_z,
     if (dx < 0 || dx >= LOD1_CACHE_SIDE || dz < 0 || dz >= LOD1_CACHE_SIDE)
         return;
     LodChunk *chunk = &lod->chunks[dz * LOD1_CACHE_SIDE + dx];
-    if (chunk->state != 1) return;
+    /* A mid-flight chunk must not take an edit either: its own last slice runs
+       apply_chunk_edits over the overlay, so it will pick the correction up
+       there. Writing it now would land in a column that the remaining slices
+       do not touch, and the overlay pass would re-write it anyway. */
+    if (chunk->state != LOD1_CHUNK_COMPLETE) return;
     const int lx = cell_x % LOD1_CHUNK_CELLS_X;
     const int lz = cell_z % LOD1_CHUNK_CELLS_Z;
     const int ly = cell_y % LOD1_CHUNK_CELLS_Y;
@@ -569,19 +686,25 @@ int lod_ready_chunks(const Lod *lod) {
     if (!lod) return 0;
     int ready = 0;
     for (int i = 0; i < LOD1_CACHE_CHUNKS; ++i)
-        if (lod->chunks[i].state == 1) ++ready;
+        if (lod->chunks[i].state == LOD1_CHUNK_COMPLETE) ++ready;
     return ready;
 }
 
 int lod_pending_chunks(const Lod *lod) {
     if (!lod) return 0;
-    /* "Wanted but not generated". Before the first window request nothing is
+    /* "Wanted but not complete". Before the first window request nothing is
        wanted, so this is 0 even though every slot is ungenerated — otherwise it
        would report 49 pending chunks while `lod_stream_step` correctly did
-       nothing, and the two would disagree about the same state. */
+       nothing, and the two would disagree about the same state.
+
+       A chunk that is mid-flight counts as pending: it is wanted and it is not
+       published yet, and a caller draining on this count must keep stepping
+       until its last slice lands. Counting only REQUESTED would let a caller
+       stop with a chunk half-written, which is the one state that must never
+       be treated as done. */
     if (!lod->window_valid) return 0;
     int pending = 0;
     for (int i = 0; i < LOD1_CACHE_CHUNKS; ++i)
-        if (lod->chunks[i].state == 0) ++pending;
+        if (lod->chunks[i].state != LOD1_CHUNK_COMPLETE) ++pending;
     return pending;
 }

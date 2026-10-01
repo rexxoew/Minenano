@@ -43,6 +43,51 @@
 #define LOD1_CACHE_SIDE 7
 #define LOD1_CACHE_CHUNKS (LOD1_CACHE_SIDE * LOD1_CACHE_SIDE)
 
+/* ------------------------------------------------------------------------- */
+/* Incremental generation (chunk slicing)                                    */
+/* ------------------------------------------------------------------------- */
+/* A whole LOD1 chunk is one unit of work today, and one unit is expensive:
+ * the straddle branch (1.8% of the cells) calls the generator oracle and eats
+ * 98% of the cost, so a single chunk measures 16-70 ms host and 4-13x that on
+ * the Nano (docs/LOD1_STREAM_AUDIT.md). Delivered up to 5 chunks per frame
+ * (MAX_SUBSTEPS), that is the periodic freeze felt while walking.
+ *
+ * Slicing divides a chunk into SLICE_COUNT fixed, equal groups of (cx, cz)
+ * columns, one group per call. The unit is chosen from measurement, not taste:
+ * per-column straddle counts are 5-6 in every chunk sampled across four
+ * terrain types (max/mean 1.16-1.18x), and the four `worldgen_surface_height`
+ * calls the derivation hoists per column are already charged once per column -
+ * so a contiguous column group divides the real cost evenly (4 slices 1.03x,
+ * 8 slices 1.04x, 16 slices 1.09x worst/mean) and re-processes nothing.
+ *
+ * The work is FIXED per slice, never a time budget: a slice always covers the
+ * same 256/SLICE_COUNT columns regardless of the clock, so the result is
+ * deterministic and reproducible (§8 of the task: start fixed, do not adapt).
+ *
+ * Memory: the cells array is already preallocated per slot in lod_create, and
+ * a slice writes into it in place; the only added state is one cursor in the
+ * chunk. No allocation, no copy, no growth with the slice count.
+ *
+ * Contract: a partially generated chunk is NEVER visible. State goes
+ * REQUESTED -> GENERATING -> COMPLETE, and only COMPLETE (state 1) is
+ * published - lod1_probe / lod1_cell / lod1_chunk_view answer LOD1_UNKNOWN
+ * (haze, never air) for a chunk that is merely GENERATING. */
+#define LOD1_CHUNK_REQUESTED 0u    /* window wants it, no work done yet */
+#define LOD1_CHUNK_GENERATING 2u   /* mid-flight: cursor in 1..slice_count */
+#define LOD1_CHUNK_COMPLETE 1u     /* resident; the only publishable state */
+
+/* Columns per chunk (16 x 16), and the slice count the default policy uses.
+   SLICE_COUNT must divide the column count evenly so every slice carries the
+   same number of columns. Sixteen is the exploration-smoothness choice: each
+   slice covers 16 columns (~1/16 of the oracle cost), so walking never pays a
+   full-chunk hitch; a chunk takes twice as many calls to publish as with 8,
+   at ~1.09x total work (measured worst/mean), which the window prefetch
+   hides while the per-frame hitch is what the player feels. */
+#define LOD1_CHUNK_COLUMNS (LOD1_CHUNK_CELLS_X * LOD1_CHUNK_CELLS_Z)  /* 256 */
+#define LOD1_SLICE_DEFAULT 16
+#define LOD1_SLICE_MAX 16
+#define LOD1_SLICE_MIN 1
+
 /* Bounded work per distant ray, in 2-block cells. A DDA step crosses one cell
    face, so a ray that cuts straight through the 112-cell cache box can need up
    to 3*112 = 336 steps; 384 therefore lets every ray that stays inside the
@@ -68,9 +113,26 @@ void lod_set_seed(Lod *lod, uint32_t seed);
    chunks nearest-first. */
 void lod_request_window(Lod *lod, int center_block_x, int center_block_z);
 
-/* One bounded unit of work: generates at most one LOD1 chunk. Never sleeps,
-   never blocks on I/O. Returns 1 when it did work, 0 when idle. */
+/* One bounded unit of work: advances one slice of the nearest pending chunk,
+   and generates at most one whole chunk across the calls it takes to finish
+   it. Never sleeps, never blocks on I/O. Returns 1 when it did work, 0 when
+   idle (nothing wanted and nothing mid-flight). A caller that wants the whole
+   window filled simply loops until this returns 0 - it just takes
+   SLICE_COUNT times as many calls as before, at 1/SLICE_COUNT the cost each. */
 int lod_stream_step(Lod *lod);
+
+/* Slice count used by the next chunks: how many equal column groups a chunk is
+   cut into. Values outside [1, 16] are clamped. A change applies to chunks
+   that start generating afterwards; a chunk already mid-flight finishes on the
+   plan it started with, so a torn slice plan can never leave a chunk with
+   part of its columns unwritten. Returns the count actually stored. */
+int lod_set_slice_count(Lod *lod, int slice_count);
+/* The slice count in force; for the report and the A/B harness. */
+int lod_slice_count(const Lod *lod);
+/* Chunks currently mid-flight (GENERATING). At most one with the default
+   one-chunk-at-a-time policy, but reported rather than assumed so a future
+   policy cannot silently multiply the memory cost of partials. */
+int lod_generating_chunks(const Lod *lod);
 
 /* Aggregated block id of a 2x2x2 cell, or LOD1_UNKNOWN when the containing
    chunk is not resident yet. */

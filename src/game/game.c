@@ -1139,12 +1139,11 @@ WorldAccess game_set_meta(Game *game, int x, int y, int z, uint8_t value) {
 /* Advances the distant LOD queue by one bounded unit. Deliberately separate
    from the world result: a slow horizon fill must never gate gameplay, it just
    fills in over the following frames.
-   FAR perf fix: one chunk per call, not three. game_load_progress runs once
-   per simulation substep (up to 5x per frame), so 3x per call was up to 15
-   LOD1 chunks per frame — each 38 ms host worst 133 ms, 4-13x worse on the
-   Nano's Cortex-A7. That is the periodic ~130 ms+ freeze felt when walking.
-   One chunk per call still fills the 49-chunk window in ~49 frames (~0.8 s at
-   60 FPS) but spreads the cost instead of bursting it. */
+   Slices (not chunks) are the unit: one lod_stream_step advances a single
+   16-column slice (LOD1_SLICE_DEFAULT 16 per chunk), so the worst per-call
+   cost is ~1/16 of a chunk — the periodic freeze felt when walking was up to
+   5 full chunks per frame before slicing existed. game_load_progress calls
+   this at most once per streaming call, world-first once gameplay is live. */
 static void game_step_lod(Game *game) {
     if (game && game->lod) {
         (void)lod_stream_step(game->lod);
@@ -1217,16 +1216,40 @@ static void settle_pose_after_window(Game *game) {
 }
 
 /* Gameplay may resume only when the requested window is resident and the
-   deferred pose decision has run against real terrain. */
+   deferred pose decision has run against real terrain.
+   Streaming priority: the detailed world is load-bearing (movement blocks on
+   it, unloaded reads as bedrock), the distant LOD is visual-only (a missing
+   chunk reads as haze). So the world always goes first and the LOD only steps
+   when the world had nothing to do this call — at most one heavy unit per
+   call instead of two. During exploration this halves the per-call streaming
+   hitch; when standing still the world is idle and the LOD fills at the same
+   rate as before. */
 WorldStepResult game_load_progress(Game *game) {
     if (!game || !game->world) return WORLD_STEP_ERROR;
-    game_step_lod(game);
+    /* While the window is still loading (!world_ready) the loading screen owns
+       the frame, so fill both caches aggressively like before (one world unit
+       plus one distant slice per call): the hitch is invisible and the horizon
+       is already partly up when gameplay resumes. Once live, the world goes
+       first and the LOD only steps when the world was idle — at most one heavy
+       unit per call, so walking into new chunks never pays world + LOD burst
+       in the same frame. */
+    if (!game->world_ready) {
+        game_step_lod(game);
+        WorldStepResult result = world_stream_step(game->world);
+        if (result == WORLD_STEP_PENDING) return WORLD_STEP_PENDING;
+        if (result == WORLD_STEP_ERROR) return WORLD_STEP_ERROR;
+        if (game->needs_spawn_search || game->needs_pose_recovery)
+            settle_pose_after_window(game);
+        game->world_ready = 1;   /* gameplay may resume */
+        return WORLD_STEP_READY;
+    }
     WorldStepResult result = world_stream_step(game->world);
     if (result == WORLD_STEP_PENDING) return WORLD_STEP_PENDING;
     if (result == WORLD_STEP_ERROR) return WORLD_STEP_ERROR;
+    /* World idle: spend this call's budget on one distant slice. */
+    game_step_lod(game);
     if (game->needs_spawn_search || game->needs_pose_recovery)
         settle_pose_after_window(game);
-    game->world_ready = 1;   /* gameplay may resume */
     return WORLD_STEP_READY;
 }
 
@@ -1674,9 +1697,10 @@ int game_alloc(Game *game) {
 /* LOD2 cache policy. The renderer is what decides whether anything samples
    LOD2 (`voxel_renderer_lod2_enabled`), and the program hands that decision
    here rather than the game layer guessing it.
-   Why it matters: running the cache is expensive. `game_step_lod` is called
-   once per simulation substep — up to five times per rendered frame at low FPS
-   — and one `lod2_generate_chunk` is 16x32x16 = 8192 cells, each costing eight
+    Why it matters: running the cache is expensive. `game_step_lod` runs once
+    per streaming call — up to five times per frame behind the loading screen,
+    exactly once per frame once gameplay is live (see main.c) — and one
+    `lod2_generate_chunk` is 16x32x16 = 8192 cells, each costing eight
    `lod1_derive_cell` calls, i.e. 65,536 worldgen derivations per chunk. With
    the renderer's LOD2 off, all of it was generated for a cache no ray reads.
    With the flag off the cache is not created, so `game->lod2` stays NULL and

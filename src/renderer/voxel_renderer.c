@@ -664,11 +664,15 @@ static const struct {
     float lod;
     int skip_empty;
 } render_dist_presets[RENDER_DIST_COUNT] = {
-    /* Empty-section skipping is a net loss on a short budget: the section-exit
-       divisions cost more than the handful of cells they save. Measured, it
-       only wins from about 45 steps up, so it is enabled where it pays.
-       See PERFORMANCE.md, "Iteration 15". */
-    {18, 9.0f, 9.0f, 0},    /* short */
+    /* Empty-section skipping on the RG Nano (Cortex-A7): one jump costs ~240 ns
+       against ~28 ns per DDA cell, so any skip longer than ~9 cells wins — and
+       an empty 16^3 section skips up to 16+ cells at once. The old "net loss
+       below 45 steps" was a host-only measurement (out-of-order desktop core);
+       on the device the skip saves ~19 ms (27% of the frame) even on the idle
+       scene (docs/NANO_PERFORMANCE_PROFILE.md 2.4), which is exactly the
+       NORMAL/SHORT exploration hitch. The frame is byte-identical either way
+       (tests/test_renderer.c), so it ships on everywhere. */
+    {18, 9.0f, 9.0f, 1},    /* short */
     /* Normal. The fog end moved 15 -> 24 and the ray budget deliberately did
        NOT move with it. Measured (docs/BETA173_FOG_DISTANCE_COST_REPORT.md):
        the detailed walk has no fog stop — it ends on a solid hit, the world
@@ -684,7 +688,7 @@ static const struct {
        The 2x convention this entry used to follow came from a 15-block fog and
        is not a requirement: 30 steps still covers 24 blocks at >= 1 block per
        step, which is what keeps the fog hiding the budget stop. */
-    {30, 24.0f, 24.0f, 0},  /* normal */
+    {30, 24.0f, 24.0f, 1},  /* normal: skip ON (device win, 0 px diff) */
     /* With the empty-section skip on, the ray budget is no longer the cost
        driver: 160 steps covers the 5x5 resident window plus empty sections
        comfortably. ray_lod_distance is set to 38.0f (the resident window border)
@@ -1714,11 +1718,10 @@ static void draw_menu(Fbdev *fb, const Game *game) {
     draw_panel(fb, left, top, panel_width, panel_height);
     draw_text(fb, left + 10, top + 8, "PAUSED", TEXT_GOLD, scale);
     if (game->status_message != STATUS_NONE) {
-        const uint32_t color = game->status_message == STATUS_SAVE_FAILED ||
-                               game->status_message == STATUS_LOAD_FAILED ||
-                               game->status_message == STATUS_INVENTORY_FULL ||
-                               game->status_message == STATUS_NEED_MATERIALS ||
-                               game->status_message == STATUS_NO_WORLD
+        /* game_status_is_bad, not a private list: this header used to carry
+           its own shorter copy, so a refusal added to the shared table would
+           have painted as success here. */
+        const uint32_t color = game_status_is_bad(game->status_message)
                                    ? TEXT_BAD : TEXT_GOOD;
         draw_text(fb, left + 10 + text_width("PAUSED", scale) + 8, top + 8,
                   game_status_text(game->status_message), color, scale);
@@ -1808,11 +1811,13 @@ static void draw_main_menu(Fbdev *fb, const Game *game) {
         }
     }
     if (game->status_message != STATUS_NONE) {
-        draw_text_centered(fb, fb->height - 30,
-                           game_status_text(game->status_message),
-                           game_status_is_bad(game->status_message) ? TEXT_BAD
-                                                                    : TEXT_GOOD,
-                           1);
+        /* Notifications can arrive before a world is visible (including save
+           probe failures). Keep the transient line on a backing bar just like
+           the in-game toast, so it reads as deliberate feedback rather than
+           stray letters over the title screen. */
+        draw_text_bar_centered(
+            fb, fb->height - 30, game_status_text(game->status_message),
+            game_status_is_bad(game->status_message) ? TEXT_BAD : TEXT_GOOD, 1);
     }
     draw_text_centered(fb, fb->height - 16, "A SELECT   B BACK", 0x9fb0ba, 1);
 }

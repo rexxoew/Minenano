@@ -21,3 +21,10 @@ The stock RG Nano OS, FunKey OS, DrUm78 builds and other custom firmware may
 ship different kernels, launchers and runtime libraries. This bootstrap avoids
 SDL and dynamically linked libraries, but still needs runtime validation on
 each target image.
+
+## CPU clock
+
+The game does not change CPU frequency, governor, or power policy. The system
+firmware remains responsible for clock management; all performance observations
+must be measured on the device and are not inferred from the processor's rated
+maximum.

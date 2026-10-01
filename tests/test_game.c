@@ -113,6 +113,37 @@ static void new_game(Game *game, uint32_t seed) {
     drain_window(game);
 }
 
+static uint32_t settings_test_checksum(const uint8_t *data, size_t length) {
+    uint32_t hash = 2166136261u;
+    for (size_t i = 0; i < length; ++i)
+        hash = (hash ^ data[i]) * 16777619u;
+    return hash;
+}
+
+/* Writes the v4 settings shape from the removed CPU FREQ release. The final
+   byte is deliberately nonzero so loading it proves the old preference is
+   accepted as data but has no surviving setting to restore or apply. */
+static int write_v4_settings_fixture(const uint8_t payload[8]) {
+    char path[512];
+    const int path_length = snprintf(path, sizeof(path), "%s/minenano.cfg",
+                                     game_save_dir());
+    if (path_length < 0 || (size_t)path_length >= sizeof(path)) return 0;
+    FILE *file = fopen(path, "wb");
+    if (!file) return 0;
+    static const char magic[8] = {'M','N','C','F','G','S','E','T'};
+    const uint32_t hash = settings_test_checksum(payload, 8);
+    const uint8_t version[4] = {4, 0, 0, 0};
+    const uint8_t hash_bytes[4] = {(uint8_t)hash, (uint8_t)(hash >> 8),
+                                   (uint8_t)(hash >> 16),
+                                   (uint8_t)(hash >> 24)};
+    const int ok = fwrite(magic, 1, sizeof(magic), file) == sizeof(magic) &&
+                   fwrite(version, 1, sizeof(version), file) == sizeof(version) &&
+                   fwrite(payload, 1, 8, file) == 8 &&
+                   fwrite(hash_bytes, 1, sizeof(hash_bytes), file) ==
+                       sizeof(hash_bytes);
+    return fclose(file) == 0 && ok;
+}
+
 /* A legacy v12 marker byte sequence, kept untouched by MNR2 first-run. */
 static int write_legacy_marker(const char *path) {
     FILE *file = fopen(path, "wb");
@@ -714,20 +745,54 @@ int main(void) {
         game_free(&game);
     }
 
-    /* --- Settings persistence -------------------------------------------- */
+    /* --- Settings persistence and v4 compatibility ---------------------- */
     {
         Game game;
         new_game(&game, TEST_SEED);
         game.settings.invert_pitch = 1;
         game.settings.render_size = RENDER_200;
         CHECK(game_save_settings(&game));
+
+        /* The current writer emits v5 with the seven still-supported fields. */
+        char settings_path[512];
+        const int path_length = snprintf(settings_path, sizeof(settings_path),
+                                         "%s/minenano.cfg", game_save_dir());
+        CHECK(path_length > 0 && (size_t)path_length < sizeof(settings_path));
+        FILE *settings_file = fopen(settings_path, "rb");
+        CHECK(settings_file != NULL);
+        CHECK(fseek(settings_file, 0, SEEK_END) == 0);
+        CHECK(ftell(settings_file) == 23L);
+        CHECK(fseek(settings_file, 8, SEEK_SET) == 0);
+        uint8_t version_bytes[4];
+        CHECK(fread(version_bytes, 1, sizeof(version_bytes), settings_file) ==
+              sizeof(version_bytes));
+        CHECK(fclose(settings_file) == 0);
+        CHECK(version_bytes[0] == 5 && version_bytes[1] == 0 &&
+              version_bytes[2] == 0 && version_bytes[3] == 0);
+
         Game reloaded;
         new_game(&reloaded, TEST_SEED);
         CHECK(game_load_settings(&reloaded));
         CHECK(reloaded.settings.invert_pitch == 1);
         CHECK(reloaded.settings.render_size == RENDER_200);
+
+        /* Existing v4 files had an eighth byte for CPU FREQ. It must remain
+           readable, while that obsolete preference is ignored completely. */
+        const uint8_t old_v4_payload[8] = {
+            1, 1, SENS_HIGH, RENDER_176, FPS_60, RENDER_DIST_FAR, 0, 4};
+        CHECK(write_v4_settings_fixture(old_v4_payload));
+        CHECK(game_load_settings(&reloaded));
+        CHECK(reloaded.settings.invert_pitch == 1);
+        CHECK(reloaded.settings.invert_x == 1);
+        CHECK(reloaded.settings.sensitivity == SENS_HIGH);
+        CHECK(reloaded.settings.render_size == RENDER_176);
+        CHECK(reloaded.settings.fps_limit == FPS_60);
+        CHECK(reloaded.settings.render_dist == RENDER_DIST_FAR);
+        CHECK(reloaded.settings.lighting == 0);
+
         game_new_world(&reloaded, 999u);
         CHECK(reloaded.settings.invert_pitch == 1);
+        CHECK(game_save_settings(&reloaded));
         drain_window(&reloaded);
         game_free(&game);
         game_free(&reloaded);

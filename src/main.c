@@ -301,7 +301,14 @@ int main(int argc, char **argv) {
                        &pressed);
         if (pressed & INPUT_EXIT) done = 1;
 
-        /* Fixed-step simulation: a heavy frame loses frames, never physics. */
+        /* Fixed-step simulation: a heavy frame loses frames, never physics.
+           Streaming budget: while the window is still loading (!world_ready)
+           every substep streams aggressively behind the loading screen; once
+           gameplay is live exactly ONE streaming unit runs per frame (a world
+           section OR a distant slice, world first — see game_load_progress).
+           The old policy streamed once per substep (up to 5 world sections +
+           5 LOD slices per frame), which is the periodic multi-hundred-ms
+           freeze felt when walking into new chunks on the Nano. */
         uint32_t edge = pressed;
         int substeps = 0;
         accumulator += frame_dt;
@@ -310,10 +317,10 @@ int main(int argc, char **argv) {
             edge = 0;
             accumulator -= FIXED_STEP;
             ++substeps;
-            /* One bounded streaming unit per simulation step: a section
-               generation, read, or write — never a whole ring. */
-            if (game_load_progress(&game) == WORLD_STEP_ERROR)
-                game_notify(&game, STATUS_LOAD_FAILED);
+            if (!game.world_ready) {
+                if (game_load_progress(&game) == WORLD_STEP_ERROR)
+                    game_notify(&game, STATUS_LOAD_FAILED);
+            }
             if (game.exit_requested) break;
         }
         if (substeps == 0 && !game.exit_requested) {
@@ -322,9 +329,19 @@ int main(int argc, char **argv) {
             const float step = accumulator;
             accumulator = 0.0f;
             game_update(&game, held, edge, step);
-            (void)game_load_progress(&game);
         } else if (substeps >= MAX_SUBSTEPS) {
             accumulator = 0.0f;
+        }
+        if (!game.exit_requested) {
+            if (game.world_ready) {
+                if (game_load_progress(&game) == WORLD_STEP_ERROR)
+                    game_notify(&game, STATUS_LOAD_FAILED);
+            } else if (substeps == 0) {
+                /* Loading but faster than the fixed step: no substep ran, so
+                   nothing streamed yet this frame. */
+                if (game_load_progress(&game) == WORLD_STEP_ERROR)
+                    game_notify(&game, STATUS_LOAD_FAILED);
+            }
         }
 
         /* Performance overlay sample. `substeps` hitting the cap means the

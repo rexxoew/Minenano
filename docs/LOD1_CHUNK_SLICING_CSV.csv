@@ -1,0 +1,41 @@
+﻿record_type,slices,run_count,component,p50_ms,p95_ms,p99_ms,max_ms,total_ms,chunks,steps,order,arm,note
+summary,1,5,work_frame,14.747,171.639,199.621,222.094,,,,,,median of each percentile across five A runs; 480 fixed work-frames/run
+summary,1,5,simulation,0.001,0.002,0.003,0.012,,,,,,game_update
+summary,1,5,window_request,0.000,0.001,0.001,0.006,,,,,,world_request_window + lod_request_window
+summary,1,5,streaming,0.001,156.680,183.536,207.502,,,,,,game_load_progress: LOD1 + LOD2 + world stream
+summary,1,5,renderer,14.646,16.162,19.596,24.343,,,,,,host 240x240 render; no input wait or framebuffer present
+summary,1,5,other,0.000,0.001,0.001,0.001,,,,,,frame residual
+summary,1,5,stream_call,0.001,156.680,183.536,207.502,,,,,,480 calls
+summary,4,1,work_frame,15.523,63.395,66.642,75.367,,,,,,one 480-frame run
+summary,4,1,simulation,0.001,0.002,0.003,0.009,,,,,,game_update
+summary,4,1,window_request,0.000,0.001,0.001,0.004,,,,,,window request phase
+summary,4,1,streaming,0.178,48.604,51.872,56.965,,,,,,game_load_progress
+summary,4,1,renderer,14.669,16.355,17.743,18.914,,,,,,host 240x240 render
+summary,4,1,other,0.000,0.001,0.001,0.001,,,,,,frame residual
+summary,4,1,stream_call,0.178,48.604,51.872,56.965,,,,,,480 calls
+summary,8,2,work_frame,33.518,46.591,51.749,58.161,,,,,,medians of two 480-frame runs
+summary,8,2,simulation,0.001,0.003,0.003,0.018,,,,,,game_update
+summary,8,2,window_request,0.001,0.001,0.001,0.005,,,,,,window request phase
+summary,8,2,streaming,18.044,28.378,32.449,35.741,,,,,,game_load_progress
+summary,8,2,renderer,14.961,19.377,22.118,41.825,,,,,,one renderer outlier affects the two-run median
+summary,8,2,other,0.000,0.001,0.001,0.005,,,,,,frame residual
+summary,8,2,stream_call,18.044,28.378,32.449,35.741,,,,,,480 calls
+summary,16,2,work_frame,22.764,28.442,30.667,33.460,,,,,,medians of two 480-frame runs; A/B/B/A order
+summary,16,2,simulation,0.001,0.002,0.003,0.012,,,,,,game_update
+summary,16,2,window_request,0.000,0.001,0.001,0.005,,,,,,window request phase
+summary,16,2,streaming,8.339,12.607,13.752,16.563,,,,,,game_load_progress
+summary,16,2,renderer,14.655,16.385,19.283,23.210,,,,,,host 240x240 render
+summary,16,2,other,0.000,0.001,0.001,0.002,,,,,,frame residual
+summary,16,2,stream_call,8.339,12.607,13.752,16.563,,,,,,480 calls
+fill_ab_raw,1,5,full_49_chunk_LOD1,,,,,7486.063,49,49,0,A,seed 51ed2701; one binary
+fill_ab_raw,16,5,full_49_chunk_LOD1,,,,,7864.337,49,784,1,B,seed 51ed2701; one binary
+fill_ab_raw,16,5,full_49_chunk_LOD1,,,,,8456.916,49,784,2,B,seed 51ed2701; one binary
+fill_ab_raw,1,5,full_49_chunk_LOD1,,,,,10449.522,49,49,3,A,seed 51ed2701; one binary
+fill_ab_raw,1,5,full_49_chunk_LOD1,,,,,8876.136,49,49,4,A,seed 51ed2701; one binary
+fill_ab_raw,16,5,full_49_chunk_LOD1,,,,,9465.412,49,784,5,B,seed 51ed2701; one binary
+fill_ab_raw,16,5,full_49_chunk_LOD1,,,,,8327.636,49,784,6,B,seed 51ed2701; one binary
+fill_ab_raw,1,5,full_49_chunk_LOD1,,,,,9721.782,49,49,7,A,seed 51ed2701; one binary
+fill_ab_raw,1,5,full_49_chunk_LOD1,,,,,9104.777,49,49,8,A,seed 51ed2701; one binary
+fill_ab_raw,16,5,full_49_chunk_LOD1,,,,,9436.992,49,784,9,B,seed 51ed2701; one binary
+fill_summary,1,5,full_49_chunk_LOD1,,,,,9104.777,49,49,,,median elapsed 9.105 s
+fill_summary,16,5,full_49_chunk_LOD1,,,,,8456.916,49,784,,,-7.12% vs A; high spread; no material CPU-saving claim

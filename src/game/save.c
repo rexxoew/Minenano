@@ -762,7 +762,7 @@ int game_save_settings(const Game *game) {
     const char magic[8] = {'M','N','C','F','G','S','E','T'};
     const uint32_t hash = checksum(payload, sizeof(payload));
     const int ok = write_bytes(file, magic, sizeof(magic)) &&
-        write_u32(file, 3) && write_bytes(file, payload, sizeof(payload)) &&
+        write_u32(file, 5) && write_bytes(file, payload, sizeof(payload)) &&
         write_u32(file, hash) && sync_file(file);
     if (fclose(file) != 0 || !ok) {
         (void)remove(temp);
@@ -795,7 +795,7 @@ int game_load_settings(Game *game) {
     }
     char magic[8];
     uint32_t version = 0, hash = 0;
-    uint8_t payload[7];
+    uint8_t payload[8];
     memset(payload, 0, sizeof(payload));
     if (!read_bytes(file, magic, sizeof(magic)) ||
         !read_u32(file, &version)) {
@@ -804,10 +804,14 @@ int game_load_settings(Game *game) {
         return 0;
     }
     /* v1 = 5-byte payload (no render distance), v2 adds render_dist, v3 adds
-       the lighting toggle. Missing tail fields keep their defaults. */
+       lighting, v4 adds an obsolete CPU clock preference, and v5 removes it.
+       A v4 payload is still checksummed/read as eight bytes, but its final byte
+       is deliberately ignored; writing v5 keeps the seven supported fields. */
     const size_t payload_size = version == 1 ? 5u
                                 : version == 2 ? 6u
-                                : version == 3 ? sizeof(payload) : 0u;
+                                : version == 3 ? 7u
+                                : version == 4 ? sizeof(payload)
+                                : version == 5 ? 7u : 0u;
     const int ok = payload_size != 0 &&
         read_bytes(file, payload, payload_size) &&
         read_u32(file, &hash);

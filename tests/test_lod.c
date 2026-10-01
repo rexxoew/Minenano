@@ -114,6 +114,7 @@ int main(void) {
         config.generator_version = VERSION;
         Lod *lod = NULL;
         CHECK(lod_create(&config, &lod));
+        CHECK(lod_slice_count(lod) == LOD1_SLICE_DEFAULT);
 
         /* Nothing is generated yet: the horizon must read UNKNOWN (haze),
            never air, or the distant view would open holes. */
