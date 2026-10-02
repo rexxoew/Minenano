@@ -387,7 +387,7 @@ static void emit_break_particles(Game *game, uint8_t block_id, int x, int y,
 static void mark_persistent_change(Game *game);
 
 static const int render_size_table[RENDER_SIZE_COUNT] = {0, 240, 200, 176, 160,
-                                                         144};
+                                                         144, 120};
 static const float frame_seconds_table[FPS_LIMIT_COUNT] = {1.0f / 30.0f,
                                                            1.0f / 60.0f,
                                                            0.0f};
@@ -1251,6 +1251,17 @@ WorldStepResult game_load_progress(Game *game) {
         game->moving = 0;        /* drains never travel: fill from a clean flag */
         return WORLD_STEP_READY;
     }
+    /* Relights are visual-only (lighting converges with no gameplay effect),
+       so while translating with nothing load-bearing left, skip them the way
+       motion frames skip the distant fill: every fresh column queues 2 plus
+       a cascade onto 4 neighbours, and a walking player would spend the
+       whole budget re-lighting ground it already left behind. The queue
+       drains when the player stops. Lighting off (or any load/dirty work)
+       takes the normal path below. */
+    if (game->moving && world_light_pending(game->world) > 0 &&
+        world_dirty_count(game->world) == 0 &&
+        world_ready_count(game->world) == WORLD_CACHE_COLUMNS)
+        return WORLD_STEP_READY;
     WorldStepResult result = world_stream_step(game->world);
     if (result == WORLD_STEP_PENDING) return WORLD_STEP_PENDING;
     if (result == WORLD_STEP_ERROR) return WORLD_STEP_ERROR;

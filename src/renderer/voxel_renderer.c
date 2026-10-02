@@ -1628,7 +1628,7 @@ static const char *game_mode_name(uint8_t mode) {
 
 static const char *const sensitivity_names[SENS_COUNT] = {"LOW", "NORMAL", "HIGH"};
 static const char *const render_size_names[RENDER_SIZE_COUNT] = {
-    "AUTO", "240", "200", "176", "160", "144"};
+    "AUTO", "240", "200", "176", "160", "144", "120"};
 static const char *const fps_names[FPS_LIMIT_COUNT] = {"30", "60", "OFF"};
 static const char *const render_dist_names[RENDER_DIST_COUNT] = {
     "SHORT", "NORMAL", "FAR", "TINY"};

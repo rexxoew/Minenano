@@ -757,6 +757,53 @@ int main(void) {
         game_free(&game);
     }
 
+    /* --- Relight queue pauses while translating -------------------------- */
+    {
+        Game game;
+        new_game(&game, TEST_SEED);
+        drain_window(&game);
+        CHECK(world_set_lighting_enabled(game.world, 1) == 1);
+        /* Drain the enablement cascade with no input (still). */
+        for (int i = 0; i < 100000; ++i) {
+            game_update(&game, 0, 0, 0.05f);
+            if (game_load_progress(&game) != WORLD_STEP_PENDING) break;
+        }
+        CHECK(world_light_pending(game.world) == 0);
+        CHECK(world_dirty_count(game.world) == 0);
+        /* Pin the window on the player column so the edit below always
+           lands resident. */
+        world_request_window(game.world, ((int)game.x) >> 4,
+                             ((int)game.z) >> 4);
+        drain_window(&game);
+        /* One edit: flush it (dirty work is load-bearing and never gated),
+           which re-queues this column plus its neighbours for relight. */
+        const int bx = ((int)game.x & ~15) + 8, bz = ((int)game.z & ~15) + 8;
+        CHECK(game_set_block(&game, bx, 70, bz, BLOCK_STONE) ==
+              WORLD_ACCESS_OK);
+        for (int i = 0; i < 100; ++i) {
+            game_update(&game, INPUT_FORWARD, INPUT_FORWARD, 0.05f);
+            if (world_dirty_count(game.world) == 0) break;
+            CHECK(game_load_progress(&game) != WORLD_STEP_ERROR);
+        }
+        CHECK(world_dirty_count(game.world) == 0);
+        const int pending = world_light_pending(game.world);
+        CHECK(pending > 0);
+        /* Keep translating: the relight queue must not move. */
+        for (int i = 0; i < 6; ++i) {
+            game_update(&game, INPUT_FORWARD, INPUT_FORWARD, 0.05f);
+            CHECK(game.moving == 1);
+            CHECK(game_load_progress(&game) != WORLD_STEP_ERROR);
+        }
+        CHECK(world_light_pending(game.world) == pending);
+        /* Hands off: the same calls drain it. */
+        for (int i = 0; i < 100000; ++i) {
+            game_update(&game, 0, 0, 0.05f);
+            if (game_load_progress(&game) != WORLD_STEP_PENDING) break;
+        }
+        CHECK(world_light_pending(game.world) == 0);
+        game_free(&game);
+    }
+
     /* --- MNR2 first-run policy keeps legacy files untouched -------------- */
     {
         const char *home = getenv("HOME");

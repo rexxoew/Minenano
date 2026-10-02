@@ -122,6 +122,45 @@ int main(void) {
         region_store_close(store);
     }
 
+    /* --- Abandoned partial write heals on next begin ------------------- */
+    {
+        RegionStore *store = NULL;
+        CHECK(region_store_open(root, 2, 2, &store) == REGION_OK);
+        uint8_t blocks[8][4096], meta[8][4096];
+        uint8_t rb[4096], rm[4096];
+        fill_pattern(blocks, meta);
+
+        /* A column write dropped mid-way (window shift or new world with a
+           flush in flight): 3 sections, no furnaces, no commit. */
+        CHECK(region_store_begin_write_column(store, 0, 0) == REGION_OK);
+        for (int sy = 0; sy < 3; ++sy)
+            CHECK(region_store_write_section(store, sy, blocks[sy],
+                                             meta[sy]) == REGION_OK);
+        /* The next begin must heal (abandon the orphan) instead of refusing:
+           the refusal wedged every later begin and stuck the stream in
+           ERROR for the session. */
+        CHECK(region_store_begin_write_column(store, 1, 1) == REGION_OK);
+        for (int sy = 0; sy < 8; ++sy)
+            CHECK(region_store_write_section(store, sy, blocks[sy],
+                                             meta[sy]) == REGION_OK);
+        CHECK(region_store_write_furnaces(store, NULL, 0) == REGION_OK);
+        CHECK(region_store_commit_write_column(store) == REGION_OK);
+        CHECK(verify_column(store, 1, 1, blocks, meta) == 0);
+        /* The dropped column was never published. */
+        CHECK(region_store_read_section(store, 0, 0, 0, rb, rm) ==
+              REGION_MISSING);
+
+        /* Explicit abandon is idempotent and also heals. */
+        CHECK(region_store_begin_write_column(store, 2, 2) == REGION_OK);
+        CHECK(region_store_write_section(store, 0, blocks[0], meta[0]) ==
+              REGION_OK);
+        region_store_abandon_write_column(store);
+        region_store_abandon_write_column(store);
+        CHECK(write_column(store, 2, 2, blocks, meta) == 0);
+        CHECK(verify_column(store, 2, 2, blocks, meta) == 0);
+        region_store_close(store);
+    }
+
     /* --- Newest slot wins after reopen --------------------------------- */
     {
         RegionStore *store = NULL;

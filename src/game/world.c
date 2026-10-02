@@ -212,13 +212,11 @@ void world_request_window(World *world, int center_chunk_x,
         world->window_valid = 1;
         return;
     }
-    /* Never strand an in-flight column WRITE: the region store has no abort
-       (its write.active clears only at commit), so dropping the shift's
-       active_column here would wedge every later begin and stick the stream
-       in ERROR for the session. Loads may abort freely (sections_ready
-       resumes them where they stopped). A write finishes in at most 8 calls,
-       so the shift waits a few frames and the caller retries. */
-    if (world->active_column >= 0 && world->active_mode == 1) return;
+    /* In-flight work restarts on a shift (at most one section lost): loads
+       resume via sections_ready, and an aborted column write self-heals
+       because the next begin abandons the orphaned partial record (the data
+       still lives in RAM, so the retry regenerates it). Only a dirty column
+       that would actually LEAVE the window blocks, below. */
     /* A shift recycles every slot, so it must not evict a column whose edits
        are still only in RAM: that would silently drop the player's changes.
        But blocking on ANY dirty column freezes exploration after every edit,
@@ -317,8 +315,16 @@ void world_request_window(World *world, int center_chunk_x,
     }
 }
 
-/* Picks the nearest not-ready column in the window, biased toward the center. */
-static int pick_next_column(World *world) {
+/* Picks the nearest not-ready column in the window, biased toward the center.
+   Load-bearing work goes first: phase 0 serves section loads and dirty
+   flushes (without which the player walks into unloadeds or loses edits);
+   relights wait for phase 1, when nothing load-bearing remains. A relight is
+   visual-only — lighting converges a few frames later with no gameplay
+   effect — while with lighting on every fresh column queues 2 relights plus
+   a cascade onto 4 neighbours, enough to eat the whole streaming budget the
+   loads need while exploring. Starvation is impossible: loads and flushes
+   are finite, so phase 1 always drains. */
+static int pick_phase(World *world, int phase) {
     int best = -1;
     int best_distance = 1 << 30;
     const int cx = world->want_x, cz = world->want_z;
@@ -328,6 +334,9 @@ static int pick_next_column(World *world) {
             column->light_dirty == 0) continue;
         if (column->state == WORLD_CHUNK_LOADING && column->sections_ready >=
             WORLD_SECTIONS_PER_COLUMN) continue;
+        if (phase == 0 && column->state == WORLD_CHUNK_READY &&
+            !column->dirty)
+            continue;   /* pure relight: phase 1 */
         const int distance = (column->chunk_x - cx) * (column->chunk_x - cx) +
                              (column->chunk_z - cz) * (column->chunk_z - cz);
         if (distance < best_distance) {
@@ -336,6 +345,12 @@ static int pick_next_column(World *world) {
         }
     }
     return best;
+}
+
+static int pick_next_column(World *world) {
+    const int best = pick_phase(world, 0);
+    if (best >= 0) return best;
+    return pick_phase(world, 1);
 }
 
 /* Rebuilds a column's derived biome mask from the configured classifier.

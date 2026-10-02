@@ -365,6 +365,10 @@ enum {
        below it. Appending keeps every persisted render_size value meaning
        exactly what it meant before. */
     RENDER_144,
+    /* Exact 2x integer scale to the 240x240 panel (unlike 144/160/176/200,
+       which shimmer on non-integer mapping), and 30% fewer pixels than 144.
+       Same append-only rule as above. */
+    RENDER_120,
     RENDER_SIZE_COUNT
 };
 

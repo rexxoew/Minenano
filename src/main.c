@@ -30,7 +30,7 @@ _Static_assert(MAX_INPUTS == RG_NANO_MAX_INPUTS,
 #define ADAPT_DOWN_SECONDS 0.017
 #define ADAPT_INTERVAL 30
 #define ADAPT_REFERENCE_FPS (1.0 / 30.0)
-static const int adapt_ladder[] = {240, 200, 176, 160, 144};
+static const int adapt_ladder[] = {240, 200, 176, 160, 144, 120};
 #define ADAPT_STEPS ((int)(sizeof(adapt_ladder) / sizeof(adapt_ladder[0])))
 
 _Static_assert(KEY_MAX == RG_NANO_INPUT_KEY_MAX,

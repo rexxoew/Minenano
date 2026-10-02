@@ -297,7 +297,7 @@ int main(void) {
         world_destroy(world);
     }
 
-    /* --- A shift never strands an in-flight column write ----------------- */
+    /* --- A shift mid-flush heals instead of wedging ---------------------- */
     {
         StoreFixture store;
         memset(&store, 0, sizeof(store));
@@ -309,28 +309,64 @@ int main(void) {
         CHECK(world_set_block(world, 40, 17, 40, 3) == WORLD_ACCESS_OK);
         CHECK(world_dirty_count(world) == 1);
         /* Start the flush (pick + first section) so a column write is in
-           flight, then ask for a shift that would recycle its slot. */
+           flight, then shift: the slot recycles and the partial record is
+           orphaned. */
         CHECK(world_stream_step(world) == WORLD_STEP_PENDING);
         CHECK(world_stream_step(world) == WORLD_STEP_PENDING);
         CHECK(world_dirty_count(world) == 1);
         world_request_window(world, 3, 2);
-        /* Deferred: the region store has no write abort, so dropping the
-           in-flight column here would wedge every later begin and stick the
-           stream in ERROR. The shift waits a few frames instead. */
         int ox = -1, oz = -1;
         world_window_origin(world, &ox, &oz);
-        CHECK(ox == 0 && oz == 0);
+        CHECK(ox == 1 && oz == 0);
+        /* The retry must heal (next begin abandons the orphan) instead of
+           erroring: drain to clean with no sticky ERROR. */
         drain(world);
         CHECK(world_dirty_count(world) == 0);
-        /* Now that the write committed, the same request is honoured and the
-           stream is healthy (no wedged store, no sticky error). */
-        world_request_window(world, 3, 2);
-        world_window_origin(world, &ox, &oz);
-        CHECK(ox == 1 && oz == 0);
-        drain(world);
+        /* Edit intact in RAM and persisted to storage through the shift. */
         uint8_t value = 0;
         CHECK(world_get_block(world, 40, 17, 40, &value) == WORLD_ACCESS_OK &&
               value == 3);
+        const int edited_slot = fixture_slot(0, 0, 2, 2);
+        CHECK(store.sections[edited_slot] != NULL);
+        CHECK(store.sections[edited_slot][(size_t)1 * 4096 + 392] == 3);
+        world_destroy(world);
+    }
+
+    /* --- Section loads and flushes precede relights --------------------- */
+    {
+        StoreFixture store;
+        memset(&store, 0, sizeof(store));
+        int calls = 0;
+        World *world = make_world(&store, &calls);
+        CHECK(world != NULL);
+        world_request_window(world, 27, 27);
+        drain(world);
+        /* Lighting on marks every ready column for relight. */
+        CHECK(world_set_lighting_enabled(world, 1) == 1);
+        /* One stream step to let the enablement settle, then drain the
+           relight queue it created so the window is fully clean. */
+        drain(world);
+        CHECK(world_light_pending(world) == 0);
+        CHECK(world_dirty_count(world) == 0);
+        /* Dirty a corner column far from the center: the next step must
+           serve the load-bearing flush, not a nearer relight. Re-dirty one
+           column first (the drain above flushed nothing, lighting marks
+           relight, not dirty) — then dirty the corner for real. */
+        CHECK(world_set_block(world, 25 * 16 + 2, 17, 25 * 16 + 2, 3) ==
+              WORLD_ACCESS_OK);
+        CHECK(world_dirty_count(world) == 1);
+        /* Queue relights everywhere again without touching the dirty flag:
+           toggling lighting off and on re-marks every ready column. */
+        CHECK(world_set_lighting_enabled(world, 0) == 1);
+        CHECK(world_set_lighting_enabled(world, 1) == 1);
+        CHECK(world_dirty_count(world) == 1);
+        const int pending_before = world_light_pending(world);
+        CHECK(pending_before == WORLD_CACHE_COLUMNS);
+        CHECK(world_stream_step(world) == WORLD_STEP_PENDING);
+        /* The flush started (dirty still set, write in flight); no relight
+           was consumed first. */
+        CHECK(world_dirty_count(world) == 1);
+        CHECK(world_light_pending(world) == pending_before);
         world_destroy(world);
     }
 

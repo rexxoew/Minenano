@@ -679,9 +679,16 @@ RegionStatus region_store_read_furnaces(RegionStore *store, int local_x,
 
 RegionStatus region_store_begin_write_column(RegionStore *store, int local_x,
                                              int local_z) {
-    if (!store || !store->file || store->write.active ||
-        !entry_coords_valid(local_x, local_z))
+    if (!store || !store->file || !entry_coords_valid(local_x, local_z))
         return REGION_INVALID;
+    /* A begin always starts a fresh column record: if a previous write never
+       committed (window shift, new world or I/O error dropped it mid-column),
+       its orphaned prefix/section bytes were never indexed and are simply
+       abandoned here — the column data still lives in RAM, so the retry
+       regenerates it correctly. Without this, one stranded write wedged
+       every later begin and stuck the stream in ERROR for the session. */
+    if (store->write.active)
+        region_store_abandon_write_column(store);
     long size = 0;
     if (!file_size(store->file, &size)) return REGION_IO_ERROR;
     if (fseek(store->file, 0, SEEK_END) != 0) return REGION_IO_ERROR;
