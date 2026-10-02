@@ -4968,7 +4968,11 @@ static int face_light_level(const Game *game, const WorldColumnView *view,
    panel. The old single-scale form multiplied everything by the night
    ambient, which flattened a torch-lit wall to 40% grey at midnight. */
 #define LIGHT_AMBIENT_MIN 0.10f
-#define LIGHT_NIGHT_FLOOR 0.26f
+/* Moonlight readability: the level scale clamped here only when daylight is
+   below it (night and deep twilight), so noon/sunrise/sunset frames cannot
+   move. 0.26 left night terrain near-black on the handheld; 0.32 keeps it
+   clearly night while restoring shape readability. */
+#define LIGHT_NIGHT_FLOOR 0.32f
 
 static float sky_light_scale(int sky, float daylight) {
     if (daylight < LIGHT_NIGHT_FLOOR) daylight = LIGHT_NIGHT_FLOOR;

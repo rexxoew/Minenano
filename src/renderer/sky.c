@@ -165,9 +165,15 @@ void voxel_sky_prepare(float day_phase, VoxelSkyFrame *frame) {
                 frame->sun_direction[axis] * normal_component);
             const float direct_moon = fmaxf(0.0f,
                 frame->moon_direction[axis] * normal_component);
+            /* Moonlight readability (night model): the moon is the only
+               directional source once the sun is down, and at 0.30 a
+               moonlit top face read as flat black on the handheld panel.
+               0.50 keeps the shape (tops gain, sides keep ambient) and is
+               multiplied by moon_weight, which is 0 whenever the sun is up,
+               so daylight frames cannot move. */
             frame->face_light[axis][step + 1] =
                 ambient + direct * 0.34f * frame->daylight +
-                direct_moon * 0.30f * moon_weight;
+                direct_moon * 0.50f * moon_weight;
         }
     }
 }
