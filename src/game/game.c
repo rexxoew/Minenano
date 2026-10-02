@@ -1251,14 +1251,16 @@ WorldStepResult game_load_progress(Game *game) {
         game->moving = 0;        /* drains never travel: fill from a clean flag */
         return WORLD_STEP_READY;
     }
-    /* Relights are visual-only (lighting converges with no gameplay effect),
-       so while translating with nothing load-bearing left, skip them the way
-       motion frames skip the distant fill: every fresh column queues 2 plus
-       a cascade onto 4 neighbours, and a walking player would spend the
-       whole budget re-lighting ground it already left behind. The queue
-       drains when the player stops. Lighting off (or any load/dirty work)
-       takes the normal path below. */
-    if (game->moving && world_light_pending(game->world) > 0 &&
+    /* Discretionary work is skipped when only it remains, and only on late
+       frames (stream_conserve): relights are visual-only and a lone distant
+       slice fills a haze horizon, so both wait for budget. Loads and dirty
+       flushes always take the normal path below — on a perpetually late
+       device, skipping load-bearing work would starve forward progress
+       instead of saving the frame. Translation (moving) gates only the LOD
+       slice further down: relights keep draining on time, otherwise a moving
+       player with a queued backlog would freeze both the distant fill and
+       the lighting forever (dark, hazy frontier that never converges). */
+    if (game->stream_conserve &&
         world_dirty_count(game->world) == 0 &&
         world_ready_count(game->world) == WORLD_CACHE_COLUMNS)
         return WORLD_STEP_READY;
@@ -1266,10 +1268,11 @@ WorldStepResult game_load_progress(Game *game) {
     if (result == WORLD_STEP_PENDING) return WORLD_STEP_PENDING;
     if (result == WORLD_STEP_ERROR) return WORLD_STEP_ERROR;
     /* World idle: spend this call's budget on one distant slice — unless the
-       player is translating. A walking player outruns the fill (a slice costs
-       up to ~21 ms host, far more on the handheld), so motion frames skip it
-       and it resumes when they stop. Camera rotation never sets `moving`. */
-    if (!game->moving) game_step_lod(game);
+       player is translating or the frame is over budget. A walking player
+       outruns the fill (a slice costs up to ~21 ms host, far more on the
+       handheld), so motion frames skip it and it resumes when they stop.
+       Camera rotation never sets `moving`. */
+    if (!game->moving && !game->stream_conserve) game_step_lod(game);
     if (game->needs_spawn_search || game->needs_pose_recovery)
         settle_pose_after_window(game);
     return WORLD_STEP_READY;

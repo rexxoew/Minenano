@@ -683,14 +683,19 @@ static void light_block_pass(World *world, WorldChunkColumn *column) {
 /* Rebuilds one column's light from scratch: sky, then block light. The result
    depends only on the column's blocks and its neighbours' current light, so
    repeated passes converge, and a pass that changes nothing stops the
-   neighbour cascade. */
-static void relight_column(World *world, WorldChunkColumn *column) {
-    if (!column->light) return;
+   neighbour cascade. Returns nonzero when the volume changed. A stable pass
+   clears the column outright instead of counting down: the pass just proved
+   consistency with the current neighbours, so further passes could only
+   repeat the same bytes — this bounds the drain to one pass per change
+   event instead of one per accumulated bump. */
+static int relight_column(World *world, WorldChunkColumn *column) {
+    if (!column->light) return 0;
     const uint32_t before = light_fingerprint(column->light);
     light_sky_pass(world, column);
     light_block_pass(world, column);
-    if (light_fingerprint(column->light) != before)
-        mark_light_neighbours(world, column);
+    if (light_fingerprint(column->light) == before) return 0;
+    mark_light_neighbours(world, column);
+    return 1;
 }
 
 int world_set_lighting_enabled(World *world, int enabled) {
@@ -815,8 +820,8 @@ WorldStepResult world_stream_step(World *world) {
         /* One bounded unit of work, like every other streaming stage: a whole
            column relight in one step. 32 KiB of sky pass plus a small torch
            BFS is well inside a frame. */
-        relight_column(world, column);
-        --column->light_dirty;
+        if (!relight_column(world, column)) column->light_dirty = 0;
+        else --column->light_dirty;
         return WORLD_STEP_PENDING;
     }
     if (column->state == WORLD_CHUNK_EMPTY) {

@@ -649,6 +649,13 @@ typedef struct Game {
        already converges to) and motion frames pay no derivation cost. Loads,
        menus and drains leave it clear, so boot and harnesses fill normally. */
     uint8_t moving;
+    /* Transient budget flag, driven per frame by main.c from the previous
+       render time and never serialized: while set, discretionary work (the
+       distant LOD slice and column relights) is skipped and only
+       load-bearing world sections stream. Unset (0) is full streaming, so
+       every memset-constructed harness and drain fills normally without
+       opting in. */
+    uint8_t stream_conserve;
     uint8_t head_in_water;
     uint8_t in_water;
     uint8_t menu_index;

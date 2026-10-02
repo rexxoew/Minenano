@@ -757,7 +757,7 @@ int main(void) {
         game_free(&game);
     }
 
-    /* --- Relight queue pauses while translating -------------------------- */
+    /* --- Relight queue: big backlogs pause while translating ----------- */
     {
         Game game;
         new_game(&game, TEST_SEED);
@@ -770,37 +770,75 @@ int main(void) {
         }
         CHECK(world_light_pending(game.world) == 0);
         CHECK(world_dirty_count(game.world) == 0);
-        /* Pin the window on the player column so the edit below always
-           lands resident. */
-        world_request_window(game.world, ((int)game.x) >> 4,
-                             ((int)game.z) >> 4);
-        drain_window(&game);
-        /* One edit: flush it (dirty work is load-bearing and never gated),
-           which re-queues this column plus its neighbours for relight. */
-        const int bx = ((int)game.x & ~15) + 8, bz = ((int)game.z & ~15) + 8;
-        CHECK(game_set_block(&game, bx, 70, bz, BLOCK_STONE) ==
-              WORLD_ACCESS_OK);
-        for (int i = 0; i < 100; ++i) {
-            game_update(&game, INPUT_FORWARD, INPUT_FORWARD, 0.05f);
-            if (world_dirty_count(game.world) == 0) break;
-            CHECK(game_load_progress(&game) != WORLD_STEP_ERROR);
-        }
-        CHECK(world_dirty_count(game.world) == 0);
-        const int pending = world_light_pending(game.world);
-        CHECK(pending > 0);
-        /* Keep translating: the relight queue must not move. */
+        /* Re-queue the whole window without touching dirty: toggling
+           lighting re-marks every ready column (25 pending, big backlog). */
+        CHECK(world_set_lighting_enabled(game.world, 0) == 1);
+        CHECK(world_set_lighting_enabled(game.world, 1) == 1);
+        CHECK(world_light_pending(game.world) == WORLD_CACHE_COLUMNS);
+        /* Over budget (as on late device frames): a big backlog must not
+           move, whether translating or not. */
+        game.stream_conserve = 1;
         for (int i = 0; i < 6; ++i) {
             game_update(&game, INPUT_FORWARD, INPUT_FORWARD, 0.05f);
             CHECK(game.moving == 1);
             CHECK(game_load_progress(&game) != WORLD_STEP_ERROR);
         }
-        CHECK(world_light_pending(game.world) == pending);
-        /* Hands off: the same calls drain it. */
+        CHECK(world_light_pending(game.world) == WORLD_CACHE_COLUMNS);
+        /* Back on budget: the same calls drain it, still or translating
+           (relights are gated by budget, not by motion). */
+        game.stream_conserve = 0;
+        for (int i = 0; i < 6; ++i) {
+            game_update(&game, INPUT_FORWARD, INPUT_FORWARD, 0.05f);
+            CHECK(game_load_progress(&game) != WORLD_STEP_ERROR);
+        }
+        CHECK(world_light_pending(game.world) < WORLD_CACHE_COLUMNS);
         for (int i = 0; i < 100000; ++i) {
             game_update(&game, 0, 0, 0.05f);
             if (game_load_progress(&game) != WORLD_STEP_PENDING) break;
         }
         CHECK(world_light_pending(game.world) == 0);
+        game_free(&game);
+    }
+
+    /* --- A mined block still flushes and re-lights once stopped --------- */
+    {
+        Game game;
+        new_game(&game, TEST_SEED);
+        drain_window(&game);
+        CHECK(world_set_lighting_enabled(game.world, 1) == 1);
+        for (int i = 0; i < 100000; ++i) {
+            game_update(&game, 0, 0, 0.05f);
+            if (game_load_progress(&game) != WORLD_STEP_PENDING) break;
+        }
+        CHECK(world_light_pending(game.world) == 0);
+        /* Pin the window on the player column so the edit below always
+           lands resident. */
+        world_request_window(game.world, ((int)game.x) >> 4,
+                             ((int)game.z) >> 4);
+        drain_window(&game);
+        /* One edit while translating: the flush is load-bearing (never
+           gated) and completes; the relight queue it leaves behind waits
+           for the player to stop, then drains. */
+        const int bx = ((int)game.x & ~15) + 8, bz = ((int)game.z & ~15) + 8;
+        CHECK(game_set_block(&game, bx, 70, bz, BLOCK_STONE) ==
+              WORLD_ACCESS_OK);
+        for (int i = 0; i < 200; ++i) {
+            game_update(&game, INPUT_FORWARD, INPUT_FORWARD, 0.05f);
+            CHECK(game_load_progress(&game) != WORLD_STEP_ERROR);
+            if (world_dirty_count(game.world) == 0) break;
+        }
+        CHECK(world_dirty_count(game.world) == 0);
+        CHECK(world_light_pending(game.world) > 0);
+        uint8_t value = 0;
+        CHECK(world_get_block(game.world, bx, 70, bz, &value) ==
+              WORLD_ACCESS_OK && value == BLOCK_STONE);
+        for (int i = 0; i < 100000; ++i) {
+            game_update(&game, 0, 0, 0.05f);
+            if (game_load_progress(&game) != WORLD_STEP_PENDING) break;
+        }
+        CHECK(world_light_pending(game.world) == 0);
+        CHECK(world_get_block(game.world, bx, 70, bz, &value) ==
+              WORLD_ACCESS_OK && value == BLOCK_STONE);
         game_free(&game);
     }
 

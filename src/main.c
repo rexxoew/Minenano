@@ -280,12 +280,16 @@ int main(int argc, char **argv) {
         }
         /* Budget policy: when the previous render overran its budget
            (render_seconds > frame_budget, or >33ms when uncapped, which has
-           no budget), this frame is LATE and per-frame streaming is skipped,
-           except every 4th consecutive late frame (force-stream) so the
-           streaming window never starves. Physics is deliberately NOT capped:
-           game_update costs ~0.01% of a frame, so capping it saves nothing
-           and turns low FPS into slow motion (dropped simulation time makes
-           the whole world run slow instead of merely choppy). */
+           no budget), this frame is LATE and only load-bearing world
+           sections stream; the discretionary distant fill (LOD slices,
+           column relights) runs on time, plus every 4th consecutive late
+           frame so the horizon and the lighting still converge instead of
+           freezing. Skipping world sections on a perpetually late device
+           would starve forward progress (the loading wall) instead of
+           saving the frame, while the render itself is what is late.
+           Physics is deliberately NOT capped: game_update costs ~0.01% of
+           a frame, so capping it saves nothing and turns low FPS into slow
+           motion. */
         int frame_late = 0;
         if (frame_budget > 0.0) {
             frame_late = (prev_render_seconds > frame_budget);
@@ -297,9 +301,9 @@ int main(int argc, char **argv) {
         } else {
             late_streak = 0;
         }
-        /* The common path always streams; a late streak only streams when
-           late_streak hits 4, 8, 12... */
-        const int allow_stream = (!frame_late) || (late_streak % 4 == 0);
+        /* The common path streams everything; a late streak conserves the
+           distant work except when late_streak hits 4, 8, 12... */
+        game.stream_conserve = (frame_late && (late_streak % 4 != 0)) ? 1 : 0;
         const double frame_start = now_seconds();
         const double elapsed = frame_start - previous;
         double timeout = 0.016;
@@ -346,7 +350,7 @@ int main(int argc, char **argv) {
             edge = 0;
             accumulator -= FIXED_STEP;
             ++substeps;
-            if (!game.world_ready && allow_stream) {
+            if (!game.world_ready) {
                 if (game_load_progress(&game) == WORLD_STEP_ERROR)
                     game_notify(&game, STATUS_LOAD_FAILED);
             }
@@ -361,7 +365,7 @@ int main(int argc, char **argv) {
         } else if (substeps >= MAX_SUBSTEPS) {
             accumulator = 0.0f;
         }
-        if (!game.exit_requested && allow_stream) {
+        if (!game.exit_requested) {
             if (game.world_ready) {
                 if (game_load_progress(&game) == WORLD_STEP_ERROR)
                     game_notify(&game, STATUS_LOAD_FAILED);
