@@ -332,11 +332,12 @@ int main(int argc, char **argv) {
         /* Fixed-step simulation: a heavy frame loses frames, never physics.
            Streaming budget: while the window is still loading (!world_ready)
            every substep streams aggressively behind the loading screen; once
-           gameplay is live exactly ONE streaming unit runs per frame (a world
-           section OR a distant slice, world first — see game_load_progress).
-           The old policy streamed once per substep (up to 5 world sections +
-           5 LOD slices per frame), which is the periodic multi-hundred-ms
-           freeze felt when walking into new chunks on the Nano. */
+           gameplay is live one unit runs per frame (a world section OR a
+           distant slice, world first — see game_load_progress), plus up to
+           2 extra world sections while translating (the distant fill is
+           already paused then, so the saved budget keeps a walking player
+           ahead of the 40-section window shift instead of hitting the
+           loading wall). Standing still keeps the single unit. */
         uint32_t edge = pressed;
         int substeps = 0;
         accumulator += frame_dt;
@@ -364,6 +365,23 @@ int main(int argc, char **argv) {
             if (game.world_ready) {
                 if (game_load_progress(&game) == WORLD_STEP_ERROR)
                     game_notify(&game, STATUS_LOAD_FAILED);
+                /* Catch-up while translating: the distant fill is already
+                   paused by game->moving, so spend the saved budget on the
+                   world (up to 2 extra sections here, 3 total per frame). A
+                   one-column shift needs 40 sections; at 1/frame a walking
+                   player falls a full shift behind and hits the loading wall,
+                   while standing still keeps the single unit (world or one
+                   distant slice). world_window_progress is a cheap 25-column
+                   scan with no I/O. */
+                for (int catchup = 0;
+                     catchup < 2 && game.moving &&
+                     world_window_progress(game.world) == WORLD_STEP_PENDING;
+                     ++catchup) {
+                    if (game_load_progress(&game) == WORLD_STEP_ERROR) {
+                        game_notify(&game, STATUS_LOAD_FAILED);
+                        break;
+                    }
+                }
             } else if (substeps == 0) {
                 /* Loading but faster than the fixed step: no substep ran, so
                    nothing streamed yet this frame. */
