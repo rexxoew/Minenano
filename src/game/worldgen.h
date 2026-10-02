@@ -17,10 +17,19 @@
    Version 6 is the "full country" generator over version 5's coast: three
    Beta-flavoured biomes (shrubland steppe, seasonal forest, ice plains),
    each with its own surface/trees/cover/tint rules, plus three small
-   deterministic structures (stone circle, desert dead tree, ice spike).
+   deterministic structures (stone circle, dead tree, ice spike).
    Older worlds are refused, as agreed, because their region records hold
-   terrain this build cannot reproduce. */
-#define MINENANO_WORLDGEN_VERSION 6u
+   terrain this build cannot reproduce.
+
+   Version 7 keeps version 6's terrain and fixes two decoration-ground
+   mismatches at the rules (no post-erase): clay blobs stay submerged
+   (sugar cane anchored on shore sand no longer stands on stamped clay),
+   and the lake stone/gravel rim yields to a claimed plant anchor.
+   Placement hashes ignore the version (WORLDGEN_LAYOUT_VERSION, frozen
+   at 6), so no tower, tree or pyramid moves with the bump — only the two
+   rules above change bytes. A full reseed of existing saves is still the
+   price, as with every terrain change. */
+#define MINENANO_WORLDGEN_VERSION 7u
 
 #define WORLDGEN_OK 0
 #define WORLDGEN_UNSUPPORTED_VERSION (-1)

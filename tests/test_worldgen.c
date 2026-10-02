@@ -437,6 +437,85 @@ int main(void) {
         }
     }
 
+    /* --- Decoration ground compatibility (no bleed) ----------------------
+       Every plant stands on Beta-compatible ground: cane on sand/dirt/
+       grass, cactus on sand, soft cover on grass/dirt (desert bush on
+       sand), and snow ground only in cold biomes. The rules that stamp a
+       different surface over an anchor (clay blobs, lake rims) are the
+       classic source; the census below pins all of them at once. */
+    {
+        int cane = 0, cactus = 0, snow_warm = 0;
+        for (int gz = 0; gz < WORLD_DEPTH; gz += 7) {
+            for (int gx = 0; gx < WORLD_WIDTH; gx += 7) {
+                const int surface = worldgen_surface_height(
+                    TEST_SEED, TEST_VERSION, gx, gz);
+                if (surface < 0) continue;
+                const uint8_t biome =
+                    worldgen_biome_at(TEST_SEED, TEST_VERSION, gx, gz);
+                /* Snow ground itself: cold biomes (or high mountains) only. */
+                {
+                    uint8_t top_cell = BLOCK_AIR;
+                    CHECK(worldgen_block_at(TEST_SEED, TEST_VERSION, gx,
+                                            surface, gz,
+                                            &top_cell) == WORLDGEN_OK);
+                    if (top_cell == BLOCK_SNOW_BLOCK &&
+                        biome != BIOME_TAIGA && biome != BIOME_TUNDRA &&
+                        biome != BIOME_ICE_PLAINS &&
+                        biome != BIOME_MOUNTAINS)
+                        ++snow_warm;
+                }
+                /* Lowest decoration cell above the surface and the solid
+                   ground right under its stack. */
+                uint8_t deco = BLOCK_AIR;
+                int deco_y = -1;
+                for (int gy = surface + 1;
+                     gy <= surface + 4 && gy < WORLD_HEIGHT; ++gy) {
+                    uint8_t cell = BLOCK_AIR;
+                    CHECK(worldgen_block_at(TEST_SEED, TEST_VERSION, gx, gy,
+                                            gz, &cell) == WORLDGEN_OK);
+                    if (cell == BLOCK_AIR) continue;
+                    if (cell == BLOCK_CACTUS ||
+                        cell == BLOCK_SUGAR_CANE ||
+                        cell == BLOCK_TALL_GRASS ||
+                        cell == BLOCK_DANDELION || cell == BLOCK_ROSE ||
+                        cell == BLOCK_DEAD_BUSH ||
+                        cell == BLOCK_BROWN_MUSHROOM ||
+                        cell == BLOCK_RED_MUSHROOM ||
+                        cell == BLOCK_SNOW_LAYER) {
+                        if (deco == BLOCK_AIR) {
+                            deco = cell;
+                            deco_y = gy;
+                        }
+                        continue;
+                    }
+                    break; /* solid above ground: not a plant stack */
+                }
+                if (deco == BLOCK_AIR) continue;
+                uint8_t ground = BLOCK_AIR;
+                CHECK(worldgen_block_at(TEST_SEED, TEST_VERSION, gx, deco_y - 1,
+                                        gz, &ground) == WORLDGEN_OK);
+                if (deco == BLOCK_SUGAR_CANE) {
+                    ++cane;
+                    CHECK(ground == BLOCK_SAND || ground == BLOCK_DIRT ||
+                          ground == BLOCK_GRASS);
+                } else if (deco == BLOCK_CACTUS) {
+                    ++cactus;
+                    CHECK(ground == BLOCK_SAND);
+                } else if (deco == BLOCK_DEAD_BUSH) {
+                    CHECK(ground == BLOCK_GRASS || ground == BLOCK_DIRT ||
+                          ground == BLOCK_SAND);
+                } else {
+                    CHECK(ground == BLOCK_GRASS || ground == BLOCK_DIRT);
+                }
+            }
+        }
+        (void)printf("deco ground: cane %d cactus %d snow-warm %d\n", cane,
+                     cactus, snow_warm);
+        CHECK(cane > 0);
+        CHECK(cactus > 0);
+        CHECK(snow_warm == 0);
+    }
+
     /* --- Generator structures: every type appears somewhere ------------ */
     {
         int types[6];

@@ -1,5 +1,21 @@
 # Changelog
 
+## Night readability + decoration grounds v7 (2026-10-02)
+
+Noite legível sem tocar no dia: lua direcional 0.30 → 0.50 e piso
+noturno 0.26 → 0.32 (ambos inativos com sol a pino por construção);
+grama-meia-noite 66 → 84 de luminância, céu cravado, dia 0 px em 4
+cenas × 3 fases (detalhes e gates em `docs/NIGHT_READABILITY_PASS.md`).
+
+Bleed de decoração corrigido na regra (`worldgen` v6 → v7): argila só
+submersa (cana na areia da praia não nasce mais sobre argila carimbada)
+e anel de pedra/cascalho do lago cede à âncora de planta; censo amplo
+46 → 0 violações, teste de compatibilidade em `test_worldgen.c`.
+Layout de árvores/estruturas congelado no hash v6
+(`WORLDGEN_LAYOUT_VERSION`): bump algum nunca mais reloca conteúdo —
+sem isso o v7 zerava pirâmides e movia uma dead tree para cima do
+próprio teste de invasão. Saves antigos regeneram pela chave de versão.
+
 ## Iteration 54 — desempenho em exploração + fidelidade Beta 1.7.3 (2026-10-01)
 
 Desempenho (frame loop e streaming): o loop só streamea quando o render do

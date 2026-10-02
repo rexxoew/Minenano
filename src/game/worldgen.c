@@ -344,6 +344,16 @@ int wg_probe_index(const char *name) {
 
 #define WORLDGEN_WG(v) ((v) == MINENANO_WORLDGEN_VERSION)
 
+/* Layout freeze: tree and structure placement hashes ignore the generator
+   version and always roll as version 6 did, so a terrain-rule bump never
+   relocates a single tower, tree or pyramid (the v6 bonus-layer comment
+   promises exactly this, but version-in-hash broke it on every bump: v7
+   silently moved every structure and zeroed pyramids on typical seeds).
+   Rules may evolve (clay, rims); positions do not, unless this constant
+   moves deliberately with a documented reason. Record/save invalidation
+   still keys on the real version, so old stored terrain regenerates. */
+#define WORLDGEN_LAYOUT_VERSION 6u
+
 /* ------------------------------------------------------------------------- */
 /* Hash / noise helpers (integers only, deterministic across devices)         */
 /* ------------------------------------------------------------------------- */
@@ -818,13 +828,15 @@ static void terrain_cell(int gx, int gy, int gz, int height, uint8_t biome,
         *out = BLOCK_BEDROCK;
         return;
     }
-    /* Clay blobs: one 4x4-block cell in eight, on sandy shores and shallows,
-       top two cells. The era drops clay discs where water meets sand; this is
-       the oracle-pure version — no neighbour reads, one hash per candidate
+    /* Clay blobs: one 4x4-block cell in eight, on sandy shallows, top two
+       cells. The era drops clay discs where water meets sand, always
+       submerged — never capping an exposed shore, or a plant anchored on
+       the computed sand would stand on stamped clay. This is the
+       oracle-pure version — no neighbour reads, one hash per candidate
        cell, and it runs before the carve/ore rules it cannot overlap. */
     if ((surface_block == BLOCK_SAND || surface_block == BLOCK_SANDSTONE) &&
         gy >= height - 1 && gy <= height &&
-        height >= WORLD_SEA_LEVEL - 3 && height <= WORLD_SEA_LEVEL + 1) {
+        height >= WORLD_SEA_LEVEL - 3 && height <= WORLD_SEA_LEVEL) {
         const int bx = gx / 4, bz = gz / 4;
         if (hash3(bx, 0, bz, ore_salt ^ 0xc1au) % 8u == 0u) {
             *out = BLOCK_CLAY;
@@ -901,6 +913,18 @@ typedef struct {
     uint8_t lava;
 } LakeDisc;
 
+/* Forward: ground-cover anchor, defined with the other cover rules below.
+   The lake rim consults it so a stone/gravel lip never stamps over the
+   ground a plant was anchored on (same call both paths make later). */
+typedef struct {
+    uint8_t block;   /* BLOCK_* of the plant, or BLOCK_AIR for "nothing". */
+    uint8_t count;   /* Stacked blocks above the surface (1..3). */
+} PlantAnchor;
+
+static int plant_for_column(uint32_t seed, uint32_t version, int gx, int gz,
+                            int surface, uint8_t surface_block, uint8_t biome,
+                            PlantAnchor *out);
+
 static int lake_for_chunk(uint32_t seed, uint32_t version, int cx, int cz,
                           LakeDisc *out) {
     if (!out || cx < 0 || cx >= WORLD_CHUNKS_X || cz < 0 || cz >= WORLD_CHUNKS_Z)
@@ -930,9 +954,13 @@ static int lake_for_chunk(uint32_t seed, uint32_t version, int cx, int cz,
 }
 
 /* The shared core: 1 + filled cell, 0 = untouched. `height` is this column's
-   terrain surface, `cur` what the earlier layers left here. */
+   terrain surface, `cur` what the earlier layers left here. The stone/gravel
+   rim ring consults the ground-cover anchor first: stamping rock over the
+   ground a plant was anchored on would strand it on incompatible material,
+   so a claimed column keeps its computed surface instead. */
 static int lake_disc_cell(uint32_t seed, uint32_t version, const LakeDisc *d,
-                          int gx, int gy, int gz, int height, uint8_t cur,
+                          int gx, int gy, int gz, int height,
+                          uint8_t surface_block, uint8_t biome, uint8_t cur,
                           uint8_t *out) {
     const int dx = gx - d->ox, dz = gz - d->oz, dy = gy - d->cy;
     if (dx < -d->rx - 1 || dx > d->rx + 1 || dz < -d->rz - 1 ||
@@ -960,6 +988,10 @@ static int lake_disc_cell(uint32_t seed, uint32_t version, const LakeDisc *d,
         return 1;
     }
     if (q < 1.44f && gy == height && height > WORLD_SEA_LEVEL) {
+        PlantAnchor claimed;
+        if (plant_for_column(seed, version, gx, gz, height, surface_block,
+                             biome, &claimed))
+            return 0;
         if (d->lava) {
             *out = BLOCK_STONE;
             return 1;
@@ -1281,7 +1313,7 @@ static int trees_for_chunk(uint32_t seed, uint32_t version, int cx, int cz,
     for (int s_idx = 0; s_idx < 4 && produced < max_out; ++s_idx) {
         const int qx = s_idx & 1;
         const int qz = (s_idx >> 1) & 1;
-        const uint32_t h = hash4(cx * 4 + s_idx, 0, cz * 4 + s_idx, version, seed ^ 0x7f4a7c15u);
+        const uint32_t h = hash4(cx * 4 + s_idx, 0, cz * 4 + s_idx, WORLDGEN_LAYOUT_VERSION, seed ^ 0x7f4a7c15u);
         const int gx = cx * 16 + qx * 8 + 2 + (int)((h >> 8) % 5u);
         const int gz = cz * 16 + qz * 8 + 2 + (int)((h >> 16) % 5u);
         if (gx < 0 || gx >= WORLD_WIDTH || gz < 0 || gz >= WORLD_DEPTH) continue;
@@ -1313,7 +1345,7 @@ static int trees_for_chunk(uint32_t seed, uint32_t version, int cx, int cz,
         WG_END(WG_TREE_BLOCKED);
         if (wg_blk_) { WG_EARLY(WG_TREE_BLOCKED); continue; }
 
-        const uint32_t s = hash4(cx * 4 + s_idx, 7, cz * 4 + s_idx, version, seed ^ 0x2c9277b5u);
+        const uint32_t s = hash4(cx * 4 + s_idx, 7, cz * 4 + s_idx, WORLDGEN_LAYOUT_VERSION, seed ^ 0x2c9277b5u);
         const unsigned pick = s % 100u;
         uint8_t kind;
         switch (biome) {
@@ -1432,11 +1464,6 @@ static void tree_bounds(const TreeAnchor *tree, int *min_x, int *max_x,
 /* ------------------------------------------------------------------------- */
 /* Ground cover                                                              */
 /* ------------------------------------------------------------------------- */
-
-typedef struct {
-    uint8_t block;   /* BLOCK_* of the plant, or BLOCK_AIR for "nothing". */
-    uint8_t count;   /* Stacked blocks above the surface (1..3). */
-} PlantAnchor;
 
 /* Per-biome cover weights out of 1000 columns. Tall grass dominates; flowers,
    mushrooms and dead bushes tint the biome without hiding the ground. */
@@ -1761,7 +1788,7 @@ static int bonus_structure(uint8_t biome, uint8_t *type, unsigned *chance) {
    function of (seed, version, cell) and never depends on load order. */
 static int feature_for_cell(uint32_t seed, uint32_t version, int ax, int az,
                             WorldFeature *out) {
-    const uint32_t h = hash4(ax, 0, az, version, seed ^ 0x5a17c0deu);
+    const uint32_t h = hash4(ax, 0, az, WORLDGEN_LAYOUT_VERSION, seed ^ 0x5a17c0deu);
     const int centre_x = ax * FEATURE_CELL_SIZE + FEATURE_CELL_SIZE / 2;
     const int centre_z = az * FEATURE_CELL_SIZE + FEATURE_CELL_SIZE / 2;
     if (centre_x < 0 || centre_x >= WORLD_WIDTH || centre_z < 0 ||
@@ -1773,7 +1800,7 @@ static int feature_for_cell(uint32_t seed, uint32_t version, int ax, int az,
     {
         uint8_t bonus = FEATURE_NONE;
         unsigned chance = 0;
-        const uint32_t hb = hash4(ax, 7, az, version, seed ^ 0xb06a5u);
+        const uint32_t hb = hash4(ax, 7, az, WORLDGEN_LAYOUT_VERSION, seed ^ 0xb06a5u);
         if (bonus_structure(biome, &bonus, &chance) &&
             (hb % 100u) < chance) {
             type = bonus;
@@ -2732,7 +2759,7 @@ int worldgen_block_at(uint32_t seed, uint32_t version, int x, int y, int z,
                         continue;
                     uint8_t fill = BLOCK_AIR;
                     if (lake_disc_cell(seed, version, &lake, x, y, z, height,
-                                       value, &fill))
+                                       surface_block, biome, value, &fill))
                         value = fill;
                 }
             }
@@ -2964,7 +2991,9 @@ int worldgen_generate_section(uint32_t seed, uint32_t version, int chunk_x,
                                          (size_t)(gx - base_x);
                         uint8_t fill = BLOCK_AIR;
                         if (lake_disc_cell(seed, version, &lake, gx, gy, gz,
-                                           h, blocks[i], &fill))
+                                           h, surfaces[gz - base_z][gx - base_x],
+                                           biomes[gz - base_z][gx - base_x],
+                                           blocks[i], &fill))
                             blocks[i] = fill;
                     }
                 }
