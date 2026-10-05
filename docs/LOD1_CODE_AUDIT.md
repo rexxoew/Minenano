@@ -27,7 +27,7 @@ before the next change.**
 | 10 | holes in the handoff? | no | `handoff_distant` is the single exit | `test_lod_complete` (no-gap sweep), `test_lod_transition` | PASS |
 | 11 | overlaps LOD0? | no | enters at the exit cell, does not re-walk | `test_lod_transition` (0 hits inside the window) | PASS |
 | 12 | temporal popping? | **unknown** | nothing measures frame-to-frame change | none | **NOT PROVEN** |
-| 13 | duplicated work? | not in traversal; cache and shading, yes | handoff entry cell; 5×5 of the 7×7 cache unreachable | `test_lod_transition` (210 943 px, 0 changed) | **PASS with measured waste** |
+| 13 | duplicated work? | not in traversal; cache and shading, yes | handoff entry cell; 2×2 of the 7×7 cache unreachable (census: 4/49, 0 inside-probes over 152 positions) — pruned, see below | `test_lod_transition` (210 943 px, 0 changed), `tests/lod1_prune_gate.c` | **PASS, waste removed** |
 
 Rows 8 and 12 are the two that must become tests before the optimisation lands:
 row 8 because a representation change is exactly the kind of change that turns a
@@ -154,15 +154,22 @@ pixels is the evidence that the detailed band is untouched by the distant level.
 
 **Yes in two places that are measurable:**
 
-* the ±32-block resident window is *inside* the ±112-block LOD1 cache, so the
-  LOD1 chunks covering the resident window are generated and kept although no ray
-  can ever reach them — at FAR that is 5×5 of the 7×7 chunks, **51% of the cache
-  memory and generation work** for zero horizon;
+* the 80-block resident window is *inside* the 224-block LOD1 cache, so the
+  LOD1 chunks lying entirely inside the resident window are generated and
+  kept although no ray can ever reach them — measured
+  (`docs/LOD1_REACH_CENSUS.md`): exactly 2×2 of the 7×7 chunks, **8.2% of the
+  cache chunk bytes and generation work** (not the 5×5 / 51% this audit used
+  to claim), for zero horizon;
 * shading re-casts one ray for translucent water (`shade_hit`'s `pass_water`
   path), which is per-pixel work at both levels.
 
 The first one is the concrete, bounded optimisation target this audit produces,
 and it is a *memory and generation* saving rather than a traversal one.
+**Adopted 2026-10-05** (E.1): the streamer suppresses the fully-inside 2×2 —
+never generated, cells released (45 resident typical), regenerated on demand —
+with zero image change, gated by `tests/lod1_prune_gate.c` (OFF-vs-ON
+byte-identical rays, exact 65,536-byte drop, shift regenerates) and guarded
+permanently by `tests/lod1_reach_census.c`.
 
 ---
 

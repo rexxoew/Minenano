@@ -370,6 +370,44 @@ int main(void) {
         world_destroy(world);
     }
 
+    /* --- Read preemption: loads cut in front of an in-flight flush ---- */
+    {
+        StoreFixture store;
+        memset(&store, 0, sizeof(store));
+        int calls = 0;
+        World *world = make_world(&store, &calls);
+        CHECK(world != NULL);
+        world_request_window(world, 27, 27);
+        drain(world);
+        CHECK(world_set_block(world, 27 * 16 + 2, 17, 27 * 16 + 2, 3) ==
+              WORLD_ACCESS_OK);
+        CHECK(world_dirty_count(world) == 1);
+        /* Start the flush, then shift east: new loads arrive while the
+           write is in flight. The phased scheduler abandons the partial
+           write for the loads and retries it afterwards. */
+        CHECK(world_stream_step(world) == WORLD_STEP_PENDING);
+        CHECK(world_stream_step(world) == WORLD_STEP_PENDING);
+        world_request_window(world, 29, 27);
+        int ox = -1, oz = -1;
+        world_window_origin(world, &ox, &oz);
+        CHECK(ox == 27 && oz == 25);
+        /* Liveness: finite loads, then the flush still completes — no
+           ping-pong livelock, no sticky error, no lost edit. */
+        for (int i = 0; i < 200000; ++i) {
+            const WorldStepResult r = world_stream_step(world);
+            if (r == WORLD_STEP_ERROR) break;
+            if (r == WORLD_STEP_READY && world_dirty_count(world) == 0)
+                break;
+        }
+        CHECK(world_dirty_count(world) == 0);
+        CHECK(world_ready_count(world) == WORLD_CACHE_COLUMNS);
+        uint8_t value = 0;
+        CHECK(world_get_block(world, 27 * 16 + 2, 17, 27 * 16 + 2, &value) ==
+                  WORLD_ACCESS_OK &&
+              value == 3);
+        world_destroy(world);
+    }
+
     /* --- Occupancy flags drive the raycaster's empty-section skip ------- */
     {
         StoreFixture store;

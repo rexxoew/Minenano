@@ -304,3 +304,61 @@ zig cc -target x86_64-windows-gnu -O2 -Wall -Wextra -DMINENANO_TESTING \
 The profile is `profile_version 2`, so `entry_test_ns` and `water_blend_ns` are
 absent and the benchmark reports those two terms as missing rather than as zero.
 That is expected and does not affect the traversal share above.
+
+---
+
+## Update 2026-10-04 — o estado de cada alavanca (rodada de avaliação)
+
+Relido contra os relatórios que chegaram depois deste documento. As linhas
+acima não foram editadas; o status de cada alavanca hoje:
+
+| Alavanca | Status hoje | Evidência |
+|---|---|---|
+| A. Resolução de render | embarcada (escada AUTO) | `src/main.c`; §1 acima |
+| B. Teste de ocupação condicional | **ADOTADO** (aqui constava "never tried") | `docs/OCCUPANCY_CACHE_REPORT.md` — adotado, com gate `tests/occ_cache_gate.c` e bench intercalado |
+| C. Salto de ar do topo de coluna | **superseded pela medição** | o salto de *intervalo* por coluna (column-range) foi adotado (−55,7% do walk, 0 px) e re-gateado a FAR; `docs/DDA_POST_COLUMN_RANGE_PROFILE.md`:99,3% do ar restante é "outband tails" de1 célula — não há mais pool para um salto novo |
+| D. Aritmética por célula | rejeitada (inalterado) | §3 acima |
+| E. Nível distante | 2 mecanismos embarcados; item1 com número desatualizado — ver nota | `docs/LOD1_OPTIMIZATION.md` §6 |
+| F. Caminho do céu | **MEDIDO, rejeitado como prioridade** | `docs/SKY_PIXEL_PROFILE.md`:0–8,9% do draw (mediana2,15%),0,4–1,3 ms de cena — "voltar ao DDA" |
+| G. Tempo de frame fora do render | **MEDIDO** | `docs/FULL_FRAME_PROFILE.md` §11 (2026-10-04): sim≈0, stream≈0 em jogo estável; só refill events movem a agulha |
+
+**Nota sobre E.1 (podar chunks LOD1 inalcançáveis).** A cifra "5×5 de7×7 =
+51% de `lod_bytes`" não reproduz contra a estrutura atual:
+`LOD1_CHUNK_BLOCKS = 32` (`lod.h`), então o cache7×7 cobre224 blocos e a
+janela residente é de80 blocos (`WORLD_CACHE_SIDE 5`); no máximo **2×2 =4
+de49 chunks (≤8%)** cabem inteiramente dentro dela. Antes de abrir essa
+fase, re-medir o conjunto alcançável — a conta de51% não vale para o
+tamanho de chunk atual, e o alvo real pode ser ~6× menor do que o documento
+anuncia.
+
+**Remedição concluída (2026-10-05, `docs/LOD1_REACH_CENSUS.md`).**
+Instrumentado só em árvore de censo (`build/lod1-reach/`, `src/` intacto):
+152 posições (grade interior + bordas com clamp + 4 fases de chunk) × cap
+de fog ON/OFF, ~2,56 M de raios no preset FAR com janelas cheias
+(mundo 25/25, LOD 49/49 COMPLETE, 0 pendente em todas). Resultado: **4
+interiores em todas as 152 posições (mín=máx=4) e 0 probes neles em ambos
+os modos** — alvo de poda **4/49 = 8,2% dos bytes de chunk (~64 KiB)**,
+nunca 25/49 (51%). `LOD1_OPTIMIZATION.md` §6 e `LOD1_CODE_AUDIT.md` fileira
+13/§13 atualizados; continua sendo ganho de memória/geração, não de FPS.
+
+**Adotado (2026-10-05).** O streamer suprime o 2×2 interior (nunca gera,
+libera as células, regenera sob demanda com edits reaplicados) atrás de
+`lod_set_prune_enabled` (default ON). Gate `tests/lod1_prune_gate.c` no tier
+rápido (0 raios diferentes OFF-vs-ON, −65.536 bytes exatos, shift regenera)
+e `tests/lod1_reach_census.c` no tier Deep re-medindo o invariante. Continua
+ganho de memória/geração, não de FPS.
+
+**Conclusão, agora datada:** na host não resta alavanca desta lista que não
+fuja medida, adotada ou rejeitada por medição. As alavancas abertas são de
+aparelho — `RENDER SIZE`/`RENDER DIST` no RG Nano, LOD2 (default OFF até
+evidência de RAM/frame) e a remedição do AUTO no dispositivo.
+
+**Pós-atribuição (mesma data, mais tarde).** O A/B intercalado contra a
+árvore baseline reconstruída pinada (`fc29f7e`) resolveu os "+17…48%": as
+linhas short/normal eram artefato de baseline (hoje é mais rápido ali).
+Sobraram **duas regressões reais e medidas na host** — o custo extra de
+amostragem LOD1 no preset far (degrau em `bc5ea30`, +10–16%) e o termo de
+refill (`recenter` stream ×2,1–2,5: derivação do worldgen v6 menos o memo
+de `b6db6f1`) — ambas candidatas a alavanca, ambas exigindo medição
+dedicada antes de qualquer política. Método e números em
+`docs/FRAME_PROFILE_AB_INVESTIGATION.md` e `FULL_FRAME_PROFILE` §11.

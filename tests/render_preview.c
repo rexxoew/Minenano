@@ -56,6 +56,12 @@ int main(int argc, char **argv) {
             UI overlays stay in this file. */
     if (argc < 3 || argc > 22) return 2;
     if (!voxel_renderer_load_atlas(argv[2])) return 3;
+    const char *visual_catalog = getenv("MINENANO_VISUAL_CATALOG");
+    if (visual_catalog && visual_catalog[0] &&
+        !voxel_renderer_enable_visual_catalog(visual_catalog)) {
+        (void)fprintf(stderr, "invalid MINENANO_VISUAL_CATALOG path\n");
+        return 3;
+    }
     if (argc > 13) {
         const int pixels = atoi(argv[13]);
         if (pixels > 0) voxel_renderer_set_size(pixels, pixels);
@@ -378,6 +384,9 @@ int main(int argc, char **argv) {
                       ok ? lv & 0x0f : -1);
     }
     voxel_renderer_draw(&fb, &game);
+    if (visual_catalog && visual_catalog[0])
+        (void)fprintf(stderr, "visual_catalog_loaded_bytes=%u\n",
+                      voxel_renderer_visual_catalog_bytes());
     FILE *output = fopen(argv[1], "wb");
     if (!output) { free(fb.pixels); return 5; }
     (void)fprintf(output, "P6\n%d %d\n255\n", fb.width, fb.height);

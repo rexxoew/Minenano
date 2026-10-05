@@ -731,21 +731,27 @@ int main(void) {
         new_game(&game, TEST_SEED);
         drain_window(&game);
         /* Restart the distant cache from empty with the window centred: every
-           chunk is wanted and none is resident. */
+           exterior chunk is wanted and none is resident. The window request
+           re-syncs the world origin by itself, so the prune is already
+           armed here: the 2x2 interior is suppressed, not pending. */
         lod_set_seed(game.lod, TEST_SEED);
         lod_request_window(game.lod, (int)game.x, (int)game.z);
-        CHECK(lod_pending_chunks(game.lod) == LOD1_CACHE_CHUNKS);
+        CHECK(lod_pruned_chunks(game.lod) == 4);
+        CHECK(lod_pending_chunks(game.lod) == LOD1_CACHE_CHUNKS - 4);
         /* One step of forward input raises the travel flag ... */
         game_update(&game, INPUT_FORWARD, INPUT_FORWARD, 0.05f);
         CHECK(game.moving == 1);
         /* ... and while it is raised, streaming serves the world only: the
            distant pending count must not move even though the world is idle
-           and the LOD has work to do. */
+           and the LOD has work to do. The update also re-ran the window sync,
+           so the prune is active again: the 2x2 interior is suppressed, not
+           pending, and the count holds at 49 - 4. */
         for (int i = 0; i < 4; ++i) {
             CHECK(game_load_progress(&game) != WORLD_STEP_ERROR);
             CHECK(game.moving == 1);
         }
-        CHECK(lod_pending_chunks(game.lod) == LOD1_CACHE_CHUNKS);
+        CHECK(lod_pruned_chunks(game.lod) == 4);
+        CHECK(lod_pending_chunks(game.lod) == LOD1_CACHE_CHUNKS - 4);
         /* Hands off the keys: the flag clears and the same calls fill. One
            call is one 16-column slice, so twenty calls complete the first
            chunk (16 slices) and start the second. */

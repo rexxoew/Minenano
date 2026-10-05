@@ -658,10 +658,13 @@ int main(int argc, char **argv) {
                         ++lod_hits;
                         if (block == BLOCK_AIR) continue;
 
-                        /* No cell may be skipped: a fine sweep must find the
-                           first solid cell at the very distance the DDA
-                           reported (one sweep step of slack). */
+                        /* No opaque cell may be skipped: a fine sweep must
+                           find the first solid texel at the DDA's hit (one
+                           sweep step of slack). Alpha-zero cutout texels are
+                           transparent and the production LOD1 DDA must walk
+                           through them just as the detailed DDA does. */
                         float first = -1.0f;
+                        int last_cx = -1, last_cy = -1, last_cz = -1;
                         for (float t = 0.0f; t <= d + SWEEP_STEP;
                              t += SWEEP_STEP) {
                             const int cx =
@@ -670,9 +673,19 @@ int main(int argc, char **argv) {
                                 (int)floorf((game.y + ry * t) / LOD1_CELL);
                             const int cz =
                                 (int)floorf((game.z + rz * t) / LOD1_CELL);
+                            if (cx == last_cx && cy == last_cy &&
+                                cz == last_cz)
+                                continue;
+                            last_cx = cx;
+                            last_cy = cy;
+                            last_cz = cz;
                             const uint8_t cell =
                                 lod1_cell(game.lod, cx, cy, cz);
-                            if (cell != BLOCK_AIR && cell != LOD1_UNKNOWN) {
+                            if (cell != BLOCK_AIR && cell != LOD1_UNKNOWN &&
+                                voxel_renderer_debug_lod1_cell_opaque(
+                                    &game, cell, rx, ry, rz,
+                                    cx * LOD1_CELL, cy * LOD1_CELL,
+                                    cz * LOD1_CELL)) {
                                 first = t;
                                 break;
                             }
@@ -685,7 +698,9 @@ int main(int argc, char **argv) {
                                 lod1_cell(game.lod, bx / LOD1_CELL,
                                           by / LOD1_CELL, bz / LOD1_CELL);
                             if (landing != BLOCK_AIR &&
-                                landing != LOD1_UNKNOWN)
+                                landing != LOD1_UNKNOWN &&
+                                voxel_renderer_debug_lod1_cell_opaque(
+                                    &game, landing, rx, ry, rz, bx, by, bz))
                                 first = d;
                         }
                         if (first < 0.0f) {

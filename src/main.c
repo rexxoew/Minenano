@@ -187,6 +187,28 @@ int main(int argc, char **argv) {
         (void)fprintf(stderr, "minenano: could not load %s\n", ATLAS_NAME);
         return 1;
     }
+    /* The separate Beta-era catalog stays opt-in until its real RG Nano
+       memory/frame cost is measured. Its UI/font/item sheets load lazily; an
+       invalid or absent sheet keeps the long-established rendering path. */
+    const char *catalog_opt_in = getenv("MINENANO_ENABLE_VISUAL_CATALOG");
+    if (catalog_opt_in && catalog_opt_in[0] &&
+        strcmp(catalog_opt_in, "0") != 0) {
+        char directory[512];
+        const char *slash = strrchr(program, '/');
+        if (slash && (size_t)(slash - program) +
+                         sizeof("/visual_catalog") <= sizeof(directory)) {
+            const size_t prefix = (size_t)(slash - program);
+            memcpy(directory, program, prefix);
+            memcpy(directory + prefix, "/visual_catalog",
+                   sizeof("/visual_catalog"));
+        } else {
+            (void)snprintf(directory, sizeof(directory),
+                           "assets/visual_catalog");
+        }
+        if (!voxel_renderer_enable_visual_catalog(directory))
+            (void)fprintf(stderr,
+                          "minenano: visual catalog opt-in path is invalid\n");
+    }
     Fbdev fb;
     if (fbdev_open(&fb, "/dev/fb0") != 0) {
         (void)fprintf(stderr, "minenano: could not open /dev/fb0: %s\n",

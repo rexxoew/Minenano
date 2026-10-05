@@ -689,9 +689,26 @@ typedef struct Game {
     uint32_t perf_rss_kib;
     float perf_accum_seconds;
     int perf_accum_frames;
-    /* Frames dropped by the fixed-step loop because a frame overran
+    /* Frames dropped by the fixed-step loop because one overran
        MAX_SUBSTEPS: a stall counter the average FPS hides. */
     uint32_t perf_stall_frames;
+    /* I/O window for the overlay (see game_io_stats): milliseconds and op
+       counts of microSD traffic since the last refresh, plus the session's
+       worst single operation. Same lifetime rules as the rest of perf_. */
+    float perf_io_read_ms;
+    float perf_io_write_ms;
+    float perf_io_fsync_ms;
+    int perf_io_reads;
+    int perf_io_writes;
+    int perf_io_fsyncs;
+    float perf_io_max_ms;
+    int perf_io_max_kind;
+    uint64_t perf_io_last_read_ns;
+    uint64_t perf_io_last_write_ns;
+    uint64_t perf_io_last_fsync_ns;
+    uint64_t perf_io_last_reads;
+    uint64_t perf_io_last_writes;
+    uint64_t perf_io_last_fsyncs;
     /* int16_t: a 128-wide world would overflow the old int8_t and wrap the
        block highlight onto the wrong cell. */
     int16_t target_x, target_y, target_z;
@@ -770,6 +787,25 @@ GameSaveProbe game_probe_save(void);
 /* 1 when a legacy v12 minenano-save.dat is present (never imported). */
 int game_legacy_save_exists(void);
 int game_save(Game *game);
+/* Session microSD I/O totals for the SD scheduler phase
+   (docs/SD_IO_SCHEDULER). Queue depths are sampled at poll time.
+   `max_stall_kind`: 0=read, 1=write, 2=fsync, 3=open. */
+typedef struct {
+    uint64_t read_ns;
+    uint64_t write_ns;
+    uint64_t fsync_ns;
+    uint64_t open_ns;
+    uint64_t reads;
+    uint64_t writes;
+    uint64_t fsyncs;
+    uint64_t opens;
+    uint64_t max_stall_ns;
+    int max_stall_kind;
+    int queue_read;
+    int queue_write;
+} GameIoStats;
+void game_io_stats(Game *game, GameIoStats *out);
+const char *game_io_op_name(int kind);
 int game_load(Game *game);
 SaveProgress game_save_progress(const Game *game);
 int game_save_settings(const Game *game);

@@ -38,6 +38,17 @@ struct Lod {
     int window_x, window_z;     /* window origin in LOD1 chunk coordinates */
     int want_x, want_z;         /* requested centre, for nearest-first order */
     int window_valid;
+    /* Detailed world's resident window, in 16-block column units (see
+       lod_set_world_window): what the interior prune is measured against. */
+    int world_ox, world_oz;
+    int world_window_valid;
+    /* The world itself, for self-sync: every stream step and window request
+       re-reads its origin, so suppression always tracks the window the
+       renderer walks even on paths that never call the setter. NULL unless
+       attached (direct-Lod harnesses), which keeps the prune inactive. */
+    struct World *world;
+    /* Interior-chunk prune (E.1). ON unless a harness turns it off for A/B. */
+    int prune_enabled;
     uint8_t slice_count;        /* column groups a chunk is cut into */
     LodEdit edits[LOD1_EDIT_LIMIT];
     int edit_count;
@@ -195,6 +206,11 @@ int lod_create(const LodConfig *config, Lod **out) {
     lod->config = *config;
     lod->window_x = -1;
     lod->window_z = -1;
+    lod->world_ox = -1;
+    lod->world_oz = -1;
+    lod->world_window_valid = 0;
+    lod->world = NULL;
+    lod->prune_enabled = 1;
     /* Pin the creation policy in code, rather than relying on zero-init: a
        cache must never accidentally default back to monolithic generation.
        Sixteen slices keeps each streaming unit at 16 columns, so exploration
@@ -228,6 +244,12 @@ void lod_set_seed(Lod *lod, uint32_t seed) {
     lod->window_valid = 0;
     lod->window_x = -1;
     lod->window_z = -1;
+    /* A new seed re-keys everything, including the prune's frame of
+       reference: the game re-requests both windows and re-syncs the origin
+       afterwards, and until then no chunk may be treated as interior. */
+    lod->world_window_valid = 0;
+    lod->world_ox = -1;
+    lod->world_oz = -1;
     /* A new seed means new terrain: corrections to the old terrain are void,
        and any chunk that was mid-flight is now meaningless — the cursor is
        reset with the state so a partial chunk cannot resume against the wrong
@@ -251,8 +273,117 @@ static int clamp_origin(int origin, int chunks_total) {
     return origin;
 }
 
+/* Interior test for the E.1 prune: the chunk's whole 32x32-block footprint
+   inside the detailed world's 80x80-block resident window. Inactive until the
+   game syncs the world origin (and while a harness holds the switch off), so
+   direct-Lod users see exactly the old behaviour. */
+static int chunk_pruned(const Lod *lod, int32_t chunk_x, int32_t chunk_z) {
+    if (!lod || !lod->prune_enabled || !lod->world_window_valid) return 0;
+    const int x0 = chunk_x * LOD1_CHUNK_BLOCKS;
+    const int z0 = chunk_z * LOD1_CHUNK_BLOCKS;
+    const int x1 = x0 + LOD1_CHUNK_BLOCKS - 1;
+    const int z1 = z0 + LOD1_CHUNK_BLOCKS - 1;
+    const int rx0 = lod->world_ox * WORLD_CHUNK_SIZE;
+    const int rz0 = lod->world_oz * WORLD_CHUNK_SIZE;
+    const int rx1 = rx0 + WORLD_CACHE_SIDE * WORLD_CHUNK_SIZE - 1;
+    const int rz1 = rz0 + WORLD_CACHE_SIDE * WORLD_CHUNK_SIZE - 1;
+    return x0 >= rx0 && x1 <= rx1 && z0 >= rz0 && z1 <= rz1;
+}
+
+/* Drops every non-pending chunk the current windows suppress back to
+   REQUESTED and releases its cells. Only ever called with the prune armed
+   (the callers check), so a direct-Lod harness without a synced world window
+   never loses a byte here. Regeneration is on demand: the next stream step
+   re-queues whatever is exterior again, edits included. */
+static void demote_pruned_chunks(Lod *lod) {
+    for (int i = 0; i < LOD1_CACHE_CHUNKS; ++i) {
+        LodChunk *chunk = &lod->chunks[i];
+        if (chunk->state != LOD1_CHUNK_REQUESTED &&
+            chunk_pruned(lod, chunk->chunk_x, chunk->chunk_z)) {
+            chunk->state = LOD1_CHUNK_REQUESTED;
+            chunk->slice_next = 0;
+            chunk->slice_count = 0;
+            free(chunk->cells);
+            chunk->cells = NULL;
+        }
+    }
+}
+
+void lod_set_world_window(Lod *lod, int origin_chunk_x, int origin_chunk_z) {
+    if (!lod) return;
+    /* A negative origin is "no window" (a fresh world reports -1 until its
+       first request): it invalidates the prune frame instead of suppressing
+       against it, so a request that precedes any world request can never
+       prune. Real origins are always >= 0 (clamped). */
+    if (origin_chunk_x < 0 || origin_chunk_z < 0) {
+        lod->world_window_valid = 0;
+        return;
+    }
+    if (lod->world_window_valid && lod->world_ox == origin_chunk_x &&
+        lod->world_oz == origin_chunk_z)
+        return;
+    lod->world_ox = origin_chunk_x;
+    lod->world_oz = origin_chunk_z;
+    lod->world_window_valid = 1;
+    if (lod->prune_enabled) demote_pruned_chunks(lod);
+}
+
+void lod_attach_world(Lod *lod, struct World *world) {
+    if (!lod) return;
+    lod->world = world;
+    /* Sync immediately so the very next step already suppresses against the
+       live window instead of waiting for it to move first. */
+    if (world) {
+        int ox = 0, oz = 0;
+        world_window_origin(world, &ox, &oz);
+        lod_set_world_window(lod, ox, oz);
+    }
+}
+
+/* Re-reads the attached world's window origin (no-op until it moves). Keeps
+   suppression tracking the window the renderer walks on every path that
+   streams — including harness recenters that never call the setter. */
+static void sync_world_window(Lod *lod) {
+    if (!lod || !lod->world) return;
+    int ox = 0, oz = 0;
+    world_window_origin(lod->world, &ox, &oz);
+    lod_set_world_window(lod, ox, oz);
+}
+
+void lod_window_origin(const Lod *lod, int *origin_x, int *origin_z) {
+    if (origin_x) *origin_x = lod ? lod->window_x : -1;
+    if (origin_z) *origin_z = lod ? lod->window_z : -1;
+}
+
+void lod_set_prune_enabled(Lod *lod, int enabled) {
+    if (!lod) return;
+    lod->prune_enabled = enabled != 0;
+    if (lod->prune_enabled) demote_pruned_chunks(lod);
+}
+
+int lod_prune_enabled(const Lod *lod) {
+    return lod ? lod->prune_enabled != 0 : 0;
+}
+
+int lod_pruned_chunks(const Lod *lod) {
+    if (!lod) return 0;
+    int pruned = 0;
+    for (int i = 0; i < LOD1_CACHE_CHUNKS; ++i) {
+        if (lod->chunks[i].chunk_x >= 0 &&
+            chunk_pruned(lod, lod->chunks[i].chunk_x, lod->chunks[i].chunk_z))
+            ++pruned;
+    }
+    return pruned;
+}
+
 void lod_request_window(Lod *lod, int center_block_x, int center_block_z) {
     if (!lod) return;
+    /* The prune frame follows the world, not the call sequence: re-read the
+       attached world's origin on every request, so a recentred LOD window
+       suppresses its own interior from the first step even on paths that
+       never call the setter. A no-op until the world window actually moves
+       (or no world is attached at all). */
+    sync_world_window(lod);
     const int chunks_x = WORLD_WIDTH / LOD1_CHUNK_BLOCKS;
     const int chunks_z = WORLD_DEPTH / LOD1_CHUNK_BLOCKS;
     int cx = center_block_x / LOD1_CHUNK_BLOCKS;
@@ -400,12 +531,20 @@ static void apply_chunk_edits(Lod *lod, LodChunk *chunk) {
    moves it to GENERATING. No cell is touched here - the whole point is that
    the first slice is cheap. section_empty starts all-air and each column only
    ever clears a bit, so the flags are correct the moment the last slice has
-   run; a chunk is never published before that. */
-static void begin_chunk(Lod *lod, LodChunk *chunk) {
+   run; a chunk is never published before that.
+   Re-allocates the cell array when the prune released it. On allocation
+   failure the chunk stays REQUESTED and a later step retries: probes read it
+   as haze meanwhile, exactly like any other ungenerated chunk. */
+static int begin_chunk(Lod *lod, LodChunk *chunk) {
+    if (!chunk->cells) {
+        chunk->cells = (uint8_t *)malloc(LOD1_CHUNK_BYTES);
+        if (!chunk->cells) return 0;
+    }
     memset(chunk->section_empty, 1, sizeof(chunk->section_empty));
     chunk->slice_next = 0;
     chunk->slice_count = lod->slice_count;
     chunk->state = LOD1_CHUNK_GENERATING;
+    return 1;
 }
 
 /* Advances one chunk by exactly one slice, and returns it to COMPLETE when the
@@ -433,33 +572,46 @@ static void advance_chunk(Lod *lod, LodChunk *chunk) {
 
 int lod_stream_step(Lod *lod) {
     if (!lod || !lod->window_valid) return 0;
+    /* Same self-sync as the window request: suppression always tracks the
+       window the renderer walks, on every path that streams. */
+    sync_world_window(lod);
 
     /* Priority 1: finish the chunk that is already mid-flight. Resuming it
        keeps at most one partial alive, bounds the extra memory, and stops a
        costly chunk from being started and abandoned repeatedly (which would
-       redo the slices already done - exactly the re-work the task forbids). */
+       redo the slices already done - exactly the re-work the task forbids).
+       A mid-flight chunk the prune now suppresses is dropped instead: no ray
+       can read it, so finishing it would be pure waste. */
     int best = -1;
     for (int i = 0; i < LOD1_CACHE_CHUNKS; ++i) {
-        if (lod->chunks[i].state == LOD1_CHUNK_GENERATING) {
-            best = i;
-            break;
+        if (lod->chunks[i].state != LOD1_CHUNK_GENERATING) continue;
+        if (chunk_pruned(lod, lod->chunks[i].chunk_x,
+                         lod->chunks[i].chunk_z)) {
+            lod->chunks[i].state = LOD1_CHUNK_REQUESTED;
+            lod->chunks[i].slice_next = 0;
+            lod->chunks[i].slice_count = 0;
+            free(lod->chunks[i].cells);
+            lod->chunks[i].cells = NULL;
+            continue;
         }
+        best = i;
+        break;
     }
     if (best >= 0) {
         advance_chunk(lod, &lod->chunks[best]);
         return 1;
     }
 
-    /* Priority 2: start the nearest chunk that has not begun. Selection is
-       unchanged from the monolithic policy - nearest to want by squared
-       distance, first slot on a tie - so the order chunks become COMPLETE in
-       is a superset-consistent refinement of the old order: a chunk that used
-       to be picked first is still picked first, it just now takes several
-       calls to finish. */
+    /* Priority 2: start the nearest chunk that has not begun. Suppressed
+       (fully-inside-the-resident-window) chunks are never started. Selection
+       is otherwise unchanged from the monolithic policy - nearest to want by
+       squared distance, first slot on a tie - so the order chunks become
+       COMPLETE in is a superset-consistent refinement of the old order. */
     int best_distance = 1 << 30;
     for (int i = 0; i < LOD1_CACHE_CHUNKS; ++i) {
         const LodChunk *chunk = &lod->chunks[i];
         if (chunk->state != LOD1_CHUNK_REQUESTED) continue;
+        if (chunk_pruned(lod, chunk->chunk_x, chunk->chunk_z)) continue;
         const int dx = chunk->chunk_x - lod->want_x;
         const int dz = chunk->chunk_z - lod->want_z;
         const int distance = dx * dx + dz * dz;
@@ -469,7 +621,7 @@ int lod_stream_step(Lod *lod) {
         }
     }
     if (best < 0) return 0;
-    begin_chunk(lod, &lod->chunks[best]);
+    if (!begin_chunk(lod, &lod->chunks[best])) return 0;
     advance_chunk(lod, &lod->chunks[best]);
     return 1;
 }
@@ -548,6 +700,21 @@ const uint8_t *lod1_chunk_view(const Lod *lod, int chunk_x, int chunk_z,
     if (chunk->state != LOD1_CHUNK_COMPLETE) return NULL;
     if (sections_out) *sections_out = chunk->section_empty;
     return chunk->cells;
+}
+
+int lod1_debug_chunk_state(const Lod *lod, int chunk_x, int chunk_z,
+                           int *slice_next, int *slice_count) {
+    if (slice_next) *slice_next = 0;
+    if (slice_count) *slice_count = 0;
+    if (!lod || !lod->window_valid) return -1;
+    const int dx = chunk_x - lod->window_x;
+    const int dz = chunk_z - lod->window_z;
+    if (dx < 0 || dx >= LOD1_CACHE_SIDE || dz < 0 || dz >= LOD1_CACHE_SIDE)
+        return -1;
+    const LodChunk *chunk = &lod->chunks[dz * LOD1_CACHE_SIDE + dx];
+    if (slice_next) *slice_next = chunk->slice_next;
+    if (slice_count) *slice_count = chunk->slice_count;
+    return chunk->state;
 }
 
 /* ------------------------------------------------------------------------- */
@@ -678,8 +845,10 @@ int lod1_edit_count(const Lod *lod) { return lod ? lod->edit_count : 0; }
 
 size_t lod_bytes(const Lod *lod) {
     if (!lod) return 0;
-    return (size_t)LOD1_CACHE_CHUNKS * LOD1_CHUNK_BYTES +
-           sizeof(Lod) + (size_t)LOD1_CACHE_CHUNKS * sizeof(LodChunk);
+    size_t cells = 0;
+    for (int i = 0; i < LOD1_CACHE_CHUNKS; ++i)
+        if (lod->chunks[i].cells) cells += (size_t)LOD1_CHUNK_BYTES;
+    return cells + sizeof(Lod) + (size_t)LOD1_CACHE_CHUNKS * sizeof(LodChunk);
 }
 
 int lod_ready_chunks(const Lod *lod) {
@@ -697,6 +866,11 @@ int lod_pending_chunks(const Lod *lod) {
        would report 49 pending chunks while `lod_stream_step` correctly did
        nothing, and the two would disagree about the same state.
 
+       A chunk the prune suppresses (fully inside the resident window) is
+       wanted but will never be started while the windows stand still, so it
+       is not pending either — otherwise a caller draining on this count
+       would spin forever against chunks `lod_stream_step` correctly skips.
+
        A chunk that is mid-flight counts as pending: it is wanted and it is not
        published yet, and a caller draining on this count must keep stepping
        until its last slice lands. Counting only REQUESTED would let a caller
@@ -704,7 +878,14 @@ int lod_pending_chunks(const Lod *lod) {
        be treated as done. */
     if (!lod->window_valid) return 0;
     int pending = 0;
-    for (int i = 0; i < LOD1_CACHE_CHUNKS; ++i)
-        if (lod->chunks[i].state != LOD1_CHUNK_COMPLETE) ++pending;
+    for (int i = 0; i < LOD1_CACHE_CHUNKS; ++i) {
+        if (lod->chunks[i].state == LOD1_CHUNK_COMPLETE) continue;
+        /* Suppressed chunks are wanted but will never be started while the
+           windows stand still: counting them as pending would let a caller
+           draining on this count spin forever. */
+        if (chunk_pruned(lod, lod->chunks[i].chunk_x, lod->chunks[i].chunk_z))
+            continue;
+        ++pending;
+    }
     return pending;
 }

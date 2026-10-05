@@ -141,8 +141,13 @@ static int lod2_clamp_origin(int origin, int chunks_total) {
 
 void lod2_request_window(Lod2 *lod2, int center_block_x, int center_block_z) {
     if (!lod2) return;
-    const int chunks_x = WORLD_WIDTH / LOD2_CHUNK_BLOCKS;
-    const int chunks_z = WORLD_DEPTH / LOD2_CHUNK_BLOCKS;
+    /* Include a partial final chunk: the world is 864 blocks wide, so the
+       last 32-block strip occupies chunk coordinate 13 even though it is
+       not a full 64-block chunk. Its out-of-world cells derive AIR. */
+    const int chunks_x =
+        (WORLD_WIDTH + LOD2_CHUNK_BLOCKS - 1) / LOD2_CHUNK_BLOCKS;
+    const int chunks_z =
+        (WORLD_DEPTH + LOD2_CHUNK_BLOCKS - 1) / LOD2_CHUNK_BLOCKS;
     int cx = center_block_x / LOD2_CHUNK_BLOCKS;
     int cz = center_block_z / LOD2_CHUNK_BLOCKS;
     if (cx < 0) cx = 0;

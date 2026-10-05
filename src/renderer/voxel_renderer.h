@@ -7,6 +7,12 @@
 #include "game.h"
 
 int voxel_renderer_load_atlas(const char *path);
+/* Optional original visual catalog. Disabled by default; callers opt in only
+   after measuring the additional RG Nano memory and frame cost. Sheets load
+   on demand and invalid/missing sheets leave the existing renderer in place. */
+int voxel_renderer_enable_visual_catalog(const char *directory);
+void voxel_renderer_disable_visual_catalog(void);
+uint32_t voxel_renderer_visual_catalog_bytes(void);
 void voxel_renderer_draw(Fbdev *fb, const Game *game);
 /* Internal render resolution, clamped to the supported range. */
 void voxel_renderer_set_size(int width, int height);
@@ -391,6 +397,13 @@ typedef struct {
        Appended last. */
     uint64_t colreuse_ao;
     uint64_t colreuse_biome;
+    /* LOD1 cell steps taken while a water back-re-cast was running: the
+       LOD1-space counterpart of `water_recast_cells` (which counts only the
+       detailed loop). Attribution for the lod2_image work gate: with the
+       distant level ON a gap fill that resolves to water legitimately re-runs
+       the blend walk, and this counter is what proves cells[1] moved only
+       inside those re-casts. Test builds only. Appended last. */
+    uint64_t water_recast_lod1_cells;
 } LodStats;
 void voxel_renderer_reset_lod_stats(void);
 void voxel_renderer_get_lod_stats(LodStats *out);
@@ -401,6 +414,21 @@ int voxel_renderer_debug_cast(const Game *game, float rx, float ry, float rz,
                               int pass_water, uint8_t *block, int *face_axis,
                               int *face_step, float *distance, int *hit_bx,
                               int *hit_by, int *hit_bz);
+/* LOD1 chunk-touch census (harness only, test builds). While armed (between
+   reset and stop), every LOD1 cell lookup records its chunk in absolute
+   32-block units into a 27x27 mask (WORLD_WIDTH / LOD1_CHUNK_BLOCKS per
+   side), so a census can map exactly which cache chunks a ray population
+   reaches. Records attempts, including UNKNOWN answers; the caller filters
+   by the LOD window origin. Compiled out of every shipping build. */
+void voxel_renderer_debug_lod1_touch_reset(void);
+void voxel_renderer_debug_lod1_touch_stop(void);
+const unsigned char *voxel_renderer_debug_lod1_touch_mask(void);
+/* Independent alpha oracle for a coarse LOD1 cell at its ray-entry face.
+   Returns whether that cell occludes the ray; used by the geometry sweep. */
+int voxel_renderer_debug_lod1_cell_opaque(const Game *game, uint8_t block,
+                                          float rx, float ry, float rz,
+                                          int block_x, int block_y,
+                                          int block_z);
 /* Dumps the next `iterations` DDA steps of the following cast to stderr:
    t, cell, section, which branch ran and whether t advanced. Debug aid for
    walk-progress bugs; costs nothing when left at zero. */
@@ -433,6 +461,17 @@ void voxel_renderer_get_source_map(uint8_t *out, size_t count);
 void voxel_renderer_set_landing_map(int enabled);
 void voxel_renderer_get_landing_map(uint8_t *blocks, float *distances,
                                     uint32_t *cells, size_t count);
+/* MINENANO_TESTING-only renderer diagnostic. Mode 1 paints every
+   BLOCK_UNLOADED result magenta; mode 2 keeps normal haze shading but skips
+   void darkening for BLOCK_UNLOADED. Mode 0 is the shipping-equivalent path.
+   The ray-Y map corresponds to the most recent draw while diagnostics are on. */
+enum {
+    VOXEL_UNLOADED_DIAG_OFF = 0,
+    VOXEL_UNLOADED_DIAG_MAGENTA,
+    VOXEL_UNLOADED_DIAG_NO_VOID_DARKENING
+};
+void voxel_renderer_set_unloaded_diagnostic(int mode);
+void voxel_renderer_get_ray_ry_map(float *out, size_t count);
 /* Suppresses the cosmetic overlays (debris, view model, HUD, panels) so a
    frame can be compared pixel by pixel against the colour it should have had.
    On by default: only a harness calls this, and only a test build has it. */

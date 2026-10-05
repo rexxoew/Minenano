@@ -24,8 +24,12 @@ typedef struct {
 
 void voxel_sky_prepare(float day_phase, VoxelSkyFrame *frame);
 uint32_t voxel_sky_sample(const VoxelSkyFrame *frame, uint32_t world_seed,
-                          float camera_x, float camera_y, float camera_z,
-                          float ray_x, float ray_y, float ray_z);
+                           float camera_x, float camera_y, float camera_z,
+                           float ray_x, float ray_y, float ray_z);
+/* Optional, caller-owned 128x48 RGBA environment sheet. NULL restores the
+   built-in procedural celestial sprites. The sky renderer never frees it. */
+void voxel_sky_set_catalog_environment(const uint8_t *rgba, int width,
+                                       int height);
 
 #ifdef MINENANO_TESTING
 #include <stdint.h>

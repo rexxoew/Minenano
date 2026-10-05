@@ -180,10 +180,24 @@ Candidates, in the order the audit ranked them, with the quantity each one is
 supposed to move:
 
 1. **Stop generating and holding the LOD1 chunks that no ray can reach.** The
-   ±32-block resident window sits inside the ±112-block cache, so **5×5 of the
-   7×7 chunks (51% of `lod_bytes` and of the generation work) cover volume the
-   detailed walk already owns**. Target: `lod_bytes` and generation time, zero
-   image change — the equivalence test is the guard.
+   80-block resident window sits inside the 224-block (7×7) cache, and the
+   chunks lying entirely inside it can never be probed: the LOD1 walk starts
+   where the detailed walk leaves the window and never re-enters it. Measured
+   (`docs/LOD1_REACH_CENSUS.md`, 152 positions × 2 fog-cap modes, ~2.56 M
+   rays, fully resident windows): exactly **4 of the 49 chunks (2×2, 8.2% of
+   `lod_bytes` chunk data and of the generation work)** at every window
+   alignment — not the 5×5 / 51% this document used to claim, which does not
+   fit the current 32-block chunks. **ADOPTED 2026-10-05**: the streamer
+   suppresses the fully-inside 2×2 (never generated, cells released,
+   regenerated on demand with edits re-applied) behind `lod_set_prune_enabled`
+   (default ON; OFF restores the old behaviour for A/B), self-syncing from
+   the attached world on every stream step and window request
+   (`lod_attach_world`, once in `game_alloc`) so the prune frame can never
+   go stale — `lod_set_world_window` stays as the explicit override. Gate
+   `tests/lod1_prune_gate.c`: 0 differing rays OFF-vs-ON over 3 poses,
+   `lod_bytes` exactly 65,536 lighter, shift regenerates the un-suppressed
+   set; `tests/lod1_reach_census.c` re-measures the invariant on every Deep
+   run. Target met: `lod_bytes` and generation time, zero image change.
 2. **A genuinely aggregated distant representation.** The per-cell term is ~73%
    of the device frame and the current cell is 2×2×2 blocks, so a ray crossing
    distant terrain enters one cell every two blocks. Target: `cells_lod1` per

@@ -320,11 +320,56 @@ void world_request_window(World *world, int center_chunk_x,
    flushes (without which the player walks into unloadeds or loses edits);
    relights wait for phase 1, when nothing load-bearing remains. A relight is
    visual-only — lighting converges a few frames later with no gameplay
-   effect — while with lighting on every fresh column queues 2 relights plus
+   effect — while with lighting on every fresh column costs 2 relights plus
    a cascade onto 4 neighbours, enough to eat the whole streaming budget the
    loads need while exploring. Starvation is impossible: loads and flushes
    are finite, so phase 1 always drains. */
-static int pick_phase(World *world, int phase) {
+/* I/O scheduler v1 (docs/SD_IO_SCHEDULER): the phases below are READ (0) >
+   WRITE (1) > RELIGHT (2), so an urgent column load never queues behind a
+   flush or a relight, and no fsync (which rides inside the write commit)
+   precedes a read the player is waiting on. `scheduler_phased` selects
+   this; 0 restores the legacy single-phase nearest-needy order for A/B
+   (harness only — the game never calls the setter). */
+static int scheduler_phased = 1;
+
+void world_set_scheduler_phased(int enabled) {
+    scheduler_phased = enabled != 0;
+}
+
+static int column_phase(const WorldChunkColumn *column) {
+    if (column->state == WORLD_CHUNK_READY && !column->dirty &&
+        column->light_dirty == 0)
+        return -1;   /* nothing to do */
+    if (column->state == WORLD_CHUNK_LOADING && column->sections_ready >=
+        WORLD_SECTIONS_PER_COLUMN)
+        return -1;   /* completing through the in-flight path */
+    if (column->state == WORLD_CHUNK_READY)
+        return column->dirty ? 1 : 2;
+    return 0;   /* EMPTY (assign) or LOADING: read work */
+}
+
+static int pick_phased(World *world) {
+    int best = -1;
+    int best_key[2] = {1 << 30, 1 << 30};
+    const int cx = world->want_x, cz = world->want_z;
+    for (int i = 0; i < WORLD_CACHE_COLUMNS; ++i) {
+        const WorldChunkColumn *column = &world->columns[i];
+        const int phase = column_phase(column);
+        if (phase < 0) continue;
+        const int distance = (column->chunk_x - cx) * (column->chunk_x - cx) +
+                             (column->chunk_z - cz) * (column->chunk_z - cz);
+        if (phase < best_key[0] ||
+            (phase == best_key[0] && distance < best_key[1])) {
+            best_key[0] = phase;
+            best_key[1] = distance;
+            best = i;
+        }
+    }
+    return best;
+}
+
+static int pick_next_column(World *world) {
+    if (scheduler_phased) return pick_phased(world);
     int best = -1;
     int best_distance = 1 << 30;
     const int cx = world->want_x, cz = world->want_z;
@@ -334,9 +379,6 @@ static int pick_phase(World *world, int phase) {
             column->light_dirty == 0) continue;
         if (column->state == WORLD_CHUNK_LOADING && column->sections_ready >=
             WORLD_SECTIONS_PER_COLUMN) continue;
-        if (phase == 0 && column->state == WORLD_CHUNK_READY &&
-            !column->dirty)
-            continue;   /* pure relight: phase 1 */
         const int distance = (column->chunk_x - cx) * (column->chunk_x - cx) +
                              (column->chunk_z - cz) * (column->chunk_z - cz);
         if (distance < best_distance) {
@@ -347,10 +389,19 @@ static int pick_phase(World *world, int phase) {
     return best;
 }
 
-static int pick_next_column(World *world) {
-    const int best = pick_phase(world, 0);
-    if (best >= 0) return best;
-    return pick_phase(world, 1);
+/* A pending READ for the preemption check: a column the loader still owes
+   sections, under the same skips the picker applies. */
+static int has_pending_load(const World *world) {
+    if (!world->window_valid) return 0;
+    for (int i = 0; i < WORLD_CACHE_COLUMNS; ++i) {
+        const WorldChunkColumn *column = &world->columns[i];
+        if (column->state == WORLD_CHUNK_LOADING &&
+            column->sections_ready < WORLD_SECTIONS_PER_COLUMN)
+            return 1;
+        if (column->state == WORLD_CHUNK_EMPTY && column->chunk_x >= 0)
+            return 1;
+    }
+    return 0;
 }
 
 /* Rebuilds a column's derived biome mask from the configured classifier.
@@ -801,7 +852,16 @@ WorldStepResult world_stream_step(World *world) {
         if (world->active_section >= WORLD_SECTIONS_PER_COLUMN) {
             column->dirty = 0;
             world->active_column = -1;
+            return WORLD_STEP_PENDING;
         }
+        /* Read preemption (scheduler v1): a column the player is waiting on
+           outranks the rest of this flush. The orphaned partial record is
+           never indexed; the next begin abandons it and the retry
+           regenerates from RAM, so no edit is lost — only already-written
+           bytes are repeated. Legacy order (setter off) finishes the flush
+           before looking at loads. */
+        if (scheduler_phased && has_pending_load(world))
+            world->active_column = -1;
         return WORLD_STEP_PENDING;
     }
 
@@ -1072,6 +1132,32 @@ int world_dirty_count(const World *world) {
             world->columns[i].dirty)
             ++count;
     return count;
+}
+
+int world_load_pending(const World *world) {
+    if (!world || !world->window_valid) return 0;
+    int count = 0;
+    for (int i = 0; i < WORLD_CACHE_COLUMNS; ++i) {
+        const WorldChunkColumn *column = &world->columns[i];
+        if (column->state == WORLD_CHUNK_LOADING &&
+            column->sections_ready < WORLD_SECTIONS_PER_COLUMN)
+            ++count;
+        else if (column->state == WORLD_CHUNK_EMPTY && column->chunk_x >= 0)
+            ++count;
+    }
+    return count;
+}
+
+int world_debug_column_state(const World *world, int chunk_x, int chunk_z,
+                             int *sections_ready) {
+    if (sections_ready) *sections_ready = 0;
+    const int slot = slot_for(world, chunk_x, chunk_z);
+    if (slot < 0) return -1;
+    const WorldChunkColumn *column = &world->columns[slot];
+    if (column->chunk_x != chunk_x || column->chunk_z != chunk_z)
+        return -1;
+    if (sections_ready) *sections_ready = column->sections_ready;
+    return column->state;
 }
 
 int world_ready_count(const World *world) {

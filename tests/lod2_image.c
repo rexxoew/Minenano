@@ -363,16 +363,58 @@ int main(int argc, char **argv) {
                 failed = 1;
             }
         }
-        if (stats_on.cells[1] != stats_off.cells[1] ||
-            stats_on.cells[0] != stats_off.cells[0]) {
-            fprintf(stderr,
-                    "FAIL %s: LOD0/LOD1 work moved under LOD2 (%llu/%llu -> "
-                    "%llu/%llu)\n",
-                    kScenes[i], (unsigned long long)stats_off.cells[0],
-                    (unsigned long long)stats_off.cells[1],
-                    (unsigned long long)stats_on.cells[0],
-                    (unsigned long long)stats_on.cells[1]);
-            failed = 1;
+        /* Work attribution, not work equality (Fase 9-11): the primary
+           walk is frozen — LOD2 only answers where LOD1 reported a cache
+           gap, at the same stopping cell — so LOD0/LOD1 work may move only
+           inside the one sanctioned secondary pass: the water blend's
+           back-re-cast, which re-runs when a gap fill resolves to water.
+           Each identity pins a different face of that:
+
+             rays     delta == water_pixels delta
+                 one extra cast() per newly filled water pixel (its blend
+                 walk); no other cast may appear.
+             cells[0] delta == water_recast_prefix_cells delta
+                 every extra detailed step is a re-cast's camera prefix.
+             cells[1] delta == water_recast_lod1_cells delta
+                 every extra LOD1 step is inside a re-cast — the primary
+                 LOD1 walk did not move.
+
+           Measured on `water` (sea scene): +6 rays = +6 water pixels,
+           +30/+30 detailed, +399/+399 LOD1, classify 0 violations, all
+           1023 changed pixels the sanctioned sea-behind-water fill. The
+           old equality gate (cells_off == cells_on) was false for that
+           scene in every configuration — measured both with and without
+           the partial-chunk window fix — because answering water behind a
+           fill necessarily re-runs the blend walk. A change to the frozen
+           primary path moves cells without a matching re-cast counter and
+           still fails here. */
+        {
+            const int64_t d_rays =
+                (int64_t)stats_on.rays - (int64_t)stats_off.rays;
+            const int64_t d_water =
+                (int64_t)stats_on.water_pixels -
+                (int64_t)stats_off.water_pixels;
+            const int64_t d_c0 =
+                (int64_t)stats_on.cells[0] - (int64_t)stats_off.cells[0];
+            const int64_t d_prefix =
+                (int64_t)stats_on.water_recast_prefix_cells -
+                (int64_t)stats_off.water_recast_prefix_cells;
+            const int64_t d_c1 =
+                (int64_t)stats_on.cells[1] - (int64_t)stats_off.cells[1];
+            const int64_t d_rl1 =
+                (int64_t)stats_on.water_recast_lod1_cells -
+                (int64_t)stats_off.water_recast_lod1_cells;
+            if (d_rays != d_water || d_c0 != d_prefix || d_c1 != d_rl1) {
+                fprintf(stderr,
+                        "FAIL %s: LOD0/LOD1 work moved outside the water "
+                        "re-cast: rays %lld (water_pixels %lld), cells0 "
+                        "%lld (prefix %lld), cells1 %lld (recast-lod1 "
+                        "%lld)\n",
+                        kScenes[i], (long long)d_rays, (long long)d_water,
+                        (long long)d_c0, (long long)d_prefix,
+                        (long long)d_c1, (long long)d_rl1);
+                failed = 1;
+            }
         }
     }
 

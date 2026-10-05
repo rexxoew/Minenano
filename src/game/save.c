@@ -665,6 +665,49 @@ const char *game_save_dir(void) {
    so reopen-on-region-change during a stream step stays cheap. */
 static RegionStore *g_store = NULL;
 static int g_store_rx = -1, g_store_rz = -1;
+/* Session I/O totals for the SD scheduler phase (docs/SD_IO_SCHEDULER).
+   Region handles are short-lived (one cached at a time), so every switch,
+   close and poll drains the open handle into these; nothing is lost. */
+static RegionIoStats g_io;
+
+#ifdef _WIN32
+/* windows.h already included above. */
+static uint64_t save_now_ns(void) {
+    static LARGE_INTEGER freq;
+    LARGE_INTEGER count;
+    if (!freq.QuadPart && !QueryPerformanceFrequency(&freq)) return 0;
+    if (!QueryPerformanceCounter(&count)) return 0;
+    const uint64_t seconds = (uint64_t)(count.QuadPart / freq.QuadPart);
+    const uint64_t remainder = (uint64_t)(count.QuadPart % freq.QuadPart);
+    return seconds * 1000000000u + remainder * 1000000000u /
+           (uint64_t)freq.QuadPart;
+}
+#else
+#include <time.h>
+static uint64_t save_now_ns(void) {
+    struct timespec value;
+    if (clock_gettime(CLOCK_MONOTONIC, &value) != 0) return 0;
+    return (uint64_t)value.tv_sec * 1000000000ull +
+           (uint64_t)value.tv_nsec;
+}
+#endif
+
+static void io_note_save(int kind, uint64_t ns) {
+    if (kind == 0) {
+        g_io.read_ns += ns;
+        ++g_io.reads;
+    } else if (kind == 1) {
+        g_io.write_ns += ns;
+        ++g_io.writes;
+    } else {
+        g_io.open_ns += ns;
+        ++g_io.opens;
+    }
+    if (ns > g_io.max_stall_ns) {
+        g_io.max_stall_ns = ns;
+        g_io.max_stall_kind = kind;
+    }
+}
 /* World key the resident world belongs to. Records stamped with another key
    are another world's terrain and must regenerate, never render. */
 static uint32_t g_region_seed = 0;
@@ -686,11 +729,16 @@ static RegionStatus store_for(int rx, int rz, RegionStore **out) {
         region_store_set_identity(g_store, g_region_seed, g_region_version);
         return REGION_OK;
     }
-    if (g_store) region_store_close(g_store);
+    if (g_store) {
+        region_store_drain_io_stats(g_store, &g_io);
+        region_store_close(g_store);
+    }
     g_store = NULL;
     g_store_rx = -1;
     g_store_rz = -1;
+    const uint64_t t0 = save_now_ns();
     const RegionStatus status = region_store_open(game_save_dir(), rx, rz, out);
+    io_note_save(3, save_now_ns() - t0);
     if (status == REGION_OK) {
         g_store = *out;
         g_store_rx = rx;
@@ -702,6 +750,7 @@ static RegionStatus store_for(int rx, int rz, RegionStore **out) {
 
 static void close_store(void) {
     if (g_store) {
+        region_store_drain_io_stats(g_store, &g_io);
         region_store_close(g_store);
         g_store = NULL;
         g_store_rx = -1;
@@ -709,10 +758,43 @@ static void close_store(void) {
     }
 }
 
+const char *game_io_op_name(int kind) {
+    switch (kind) {
+    case 0: return "READ";
+    case 1: return "WRITE";
+    case 2: return "FSYNC";
+    case 3: return "OPEN";
+    default: return "IO";
+    }
+}
+
+/* Session I/O totals (see region_store.h). Drains the open handle first so
+   a poll sees every operation so far. Queue depths come from the world. */
+void game_io_stats(Game *game, GameIoStats *out) {
+    if (!out) return;
+    memset(out, 0, sizeof(*out));
+    if (g_store) region_store_drain_io_stats(g_store, &g_io);
+    out->read_ns = g_io.read_ns;
+    out->write_ns = g_io.write_ns;
+    out->fsync_ns = g_io.fsync_ns;
+    out->open_ns = g_io.open_ns;
+    out->reads = g_io.reads;
+    out->writes = g_io.writes;
+    out->fsyncs = g_io.fsyncs;
+    out->opens = g_io.opens;
+    out->max_stall_ns = g_io.max_stall_ns;
+    out->max_stall_kind = g_io.max_stall_kind;
+    if (game && game->world) {
+        out->queue_read = world_load_pending(game->world);
+        out->queue_write = world_dirty_count(game->world);
+    }
+}
+
 /* 0 ok / 2 missing (generate) / 1 error, per the world.h contract. */
 static int storage_read(void *ctx, int rx, int rz, int lx, int lz, int sy,
                         uint8_t *blocks, uint8_t *meta) {
     (void)ctx;
+    const uint64_t t0 = save_now_ns();
     RegionStore *store = NULL;
     const RegionStatus open_status = store_for(rx, rz, &store);
     if (open_status == REGION_IO_ERROR || open_status == REGION_CORRUPT)
@@ -720,6 +802,7 @@ static int storage_read(void *ctx, int rx, int rz, int lx, int lz, int sy,
     if (open_status != REGION_OK) return 1;
     const RegionStatus status =
         region_store_read_section(store, lx, lz, sy, blocks, meta);
+    io_note_save(0, save_now_ns() - t0);
     if (status == REGION_OK) return 0;
     if (status == REGION_MISSING) return 2;
     return 1;
@@ -728,6 +811,7 @@ static int storage_read(void *ctx, int rx, int rz, int lx, int lz, int sy,
 static int storage_write(void *ctx, int rx, int rz, int lx, int lz, int sy,
                          const uint8_t *blocks, const uint8_t *meta) {
     (void)ctx;
+    const uint64_t t0 = save_now_ns();
     RegionStore *store = NULL;
     if (store_for(rx, rz, &store) != REGION_OK) return 1;
     RegionStatus status = REGION_OK;
@@ -740,6 +824,7 @@ static int storage_write(void *ctx, int rx, int rz, int lx, int lz, int sy,
         else if (region_store_commit_write_column(store) != REGION_OK)
             status = REGION_IO_ERROR;
     }
+    io_note_save(1, save_now_ns() - t0);
     return status == REGION_OK ? 0 : 1;
 }
 

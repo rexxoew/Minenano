@@ -1,5 +1,93 @@
 # Changelog
 
+## Poda E.1 — desenho final: self-sync + Deep verde (2026-10-05, continuação)
+
+Correção de desenho antes de fechar: a primeira versão exigia sync explícito
+da janela no game, e harnesses que recentram as janelas sem passar por ele
+(`recenter_caches` de `lod2_image.c`, ~20 sítios no total) suprimiam chunks
+do frame velho — 1–2 px de early-vs-restart no LOD2. Causalidade provada por
+sombra (prune default OFF × ON, resto idêntico): OFF passa, ON falha; e os
+dois braços A/B compartilham o cache, então só o conteúdo suprimido podia
+dividi-los. Fix: `lod_attach_world` uma vez em `game_alloc`; cada
+`lod_stream_step`/`lod_request_window` re-lê a origem do próprio mundo
+(no-op até mover) — nenhum chamador precisa lembrar de sincronizar;
+`lod_set_world_window` fica como override explícito (gate e censo usam).
+Origem negativa = sem janela (nunca suprime). `lod2_image` verde sem tocar
+em nenhum harness.
+
+Ajustes colaterais: `test_persistence` (a sonda re-key lê o interior —
+roda com prune OFF e religa), `test_game` (pending 49−4 com poda armada).
+`tests/run.ps1` ganhou `Invoke-Zig` (retry ×5 com backoff no `zig cc`: o
+driver Windows falha TUs saudáveis com "error: Unexpected" em rajadas,
+ambiental, e quebrava o Deep aleatoriamente — execução de testes nunca tem
+retry).
+
+Verificação: fast verde (172 s) e Deep verde (2.563 s, census + gate
+inclusos), ARM + OPK reempacotado e verificado, `run.sh` com sintaxe válida
+e os alvos novos compilando para linux-gnu (execução no CI), `run.ps1` sem
+erro de parse.
+
+## Poda interior LOD1 E.1 — adotada (2026-10-05)
+
+O streamer suprime os 4 chunks (2×2) totalmente dentro da janela residente:
+nunca gerados, células liberadas (45 residentes típicos, −65.536 bytes
+exatos em `lod_bytes`), regenerados sob demanda com edits reaplicados
+(`src/game/lod.c`: `lod_set_world_window` + `lod_set_prune_enabled`, default
+ON; fiação em `game_new_world` e no sync de janela do update). Zero mudança
+de imagem por construção (censo prova 0 probes no interior) e por gate:
+`tests/lod1_prune_gate.c` (tier rápido: 0 raios diferentes OFF-vs-ON em 3
+poses, −65.536 bytes, shift +64 regenera) e `tests/lod1_reach_census.c`
+(tier Deep: re-mede o invariante em 152 posições). Verdes: gate novo,
+`test_game` (asserts de pending cientes da poda), transição, completeness,
+renderer, shade, post-fog, streaming/LOD unitários, streaming-black e substep
+(via suíte). Docs: E.1 adotado em `FPS_OPPORTUNITIES.md`/`LOD1_OPTIMIZATION.md`
+§6/`LOD1_CODE_AUDIT.md` fileira 13/§13; `MEMORY.md`, `NANO_MEMORY.md` e
+`ARCHITECTURE.md` com a residência 45 típica.
+
+## Censo de alcance LOD1 — alvo de poda 51% → 8,2% (2026-10-05)
+
+Re-medição do conjunto realmente alcançável dos chunks LOD1
+(`docs/LOD1_REACH_CENSUS.md`, instrumento só em `build/lod1-reach/`,
+`src/` intacto): 152 posições × cap de fog ON (shipping) e OFF, ~2,56 M de
+raios no preset FAR com janelas cheias — **4 chunks interiores (2×2) em
+todas as posições e 0 probes neles em ambos os modos**. A cifra de 51%
+(`LOD1_OPTIMIZATION.md` §6, `LOD1_CODE_AUDIT.md` fileira 13/§13) não vale
+para chunks de 32 blocos contra janela de 80: o alvo real de poda é
+**4/49 = 8,2% (~64 KiB)**, ~6× menor. Nota E.1 de `FPS_OPPORTUNITIES.md`
+dada como medida; continua ganho de memória/geração, não de FPS.
+
+## Passe de nuvens Beta 1.7.3 + re-profile do frame (2026-10-04)
+
+Nuvens (item 5.16 da auditoria visual): `cloud_opacity` de `0,32+0,58·dl`
+(0,90 ao meio-dia) para `0,32+0,48·dl` (**0,80**; piso noturno 0,32 intacto)
+e as 8 silhuetas 8×8 de `cloud_pixel` com a largura mantida por 2 linhas
+(trocas de contorno 89% → 50%, duração média do contorno 1,10 → 1,82
+linhas, preenchimento 52,0% → 55,1%) — borda dura e opacidade de Beta sem
+tocar no resto do céu (`src/renderer/sky.c`; mudança sem custo por
+construção: mesmo número de amostras). Evidência de 21 cenas antes/depois
+(`12-sky-noon` 23,43% do frame alterado; cenas sem céu **0 px**; noite 573
+px com Δ máx 8) e gates em `docs/BETA173_CLOUDS_PASS.md`. Verificação:
+`test_sky` standalone verde; suíte fast verde em 160,8 s
+(`build/fast-run8.log`, markers idênticos ao run7 — nada pulado;
+streaming-black e substep PASS; shade gate PASS); `sky_probe` standalone
+verde (103 views, `plate=0`, `all sky integrity checks passed`).
+
+Re-profile do frame completo (harness `tests/frame_profile.c`, mesmo método
+de `docs/FULL_FRAME_PROFILE.md`, duas corridas consecutivas): a **forma do
+frame não mudou** — jogo estável continua render puro (99,4–100%), sim e
+stream ~0, e só eventos de refill tiram fatia (`recenter` stream 22,9–26,2%,
+`postload` 33,4–37,7%). Os absolutos estavam **+17…48% acima do baseline de
+30/09**; atribuição concluída no mesmo dia com A/B intercalado contra a
+árvore baseline reconstruída pinada (`fc29f7e`, harness versionado): as
+linhas short/normal **eram artefato de baseline** (hoje é mais rápido ali),
+enquanto **far (+10–16%) e recenter-stream (×2,1–2,5) são regressões
+reais** — método e cadeia de bisect em `docs/FRAME_PROFILE_AB_INVESTIGATION.md`
+e `FULL_FRAME_PROFILE` §11.
+`FPS_OPPORTUNITIES.md` recebeu o status datado das alavancas: B adotada, C
+superseded pela medição, F rejeitada, G medido; nota nova: a cifra de 51%
+da poda LOD1 não reproduz com `LOD1_CHUNK_BLOCKS=32` (alvo real ≤8% —
+re-medir antes de tentar). Alavancas restantes são de aparelho.
+
 ## Night readability + decoration grounds v7 (2026-10-02)
 
 Noite legível sem tocar no dia: lua direcional 0.30 → 0.50 e piso
@@ -295,7 +383,12 @@ compara a política atual (uma unidade de streaming por substep) com uma por
 frame, sem tocar em `src/main.c`. Resultado: a segunda **não** elimina stall
 nenhum (0,0% de frames bloqueados nas duas, em custos de render de 33 a 100 ms) e
 torna a janela 2,0× a 4,0× mais lenta para ficar residente (boot de ~6 s vira
-~12-24 s). A mudança foi recusada com a medição em mãos.
+~12-24 s). A mudança foi recusada com a medição em mãos. O diagnóstico virou
+gate permanente: `tests/run.ps1` (nos dois tiers) e `tests/run.sh` executam
+`tests/substep_stream_ab.c` e falham a suíte se a recusa deixar de valer — a
+política B não pode bloquear menos o jogador na caminhada, e a política de
+envio tem que deixar a janela residente em menos frames. Veredito atual:
+A=46, B=226 frames; bloqueios A=0, B=0.
 
 **Correções de harness pré-existentes, necessárias para a suíte rodar.**
 

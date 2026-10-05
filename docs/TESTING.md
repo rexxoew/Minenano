@@ -7,8 +7,8 @@ change; `-Deep` adds the instruments.
 
 | | what it runs | measured |
 |---|---|---|
-| `run.ps1` | the correctness tests: game logic, world/cache/streaming, region store, worldgen derivation, collision, sky, lighting, cave lighting, shapes, crafting, recipe catalog, hotbar, plant targeting, renderer smoke, the shade gate, the input and menu integration tests, and the Python atlas checks | **75.7 s** (warm, this machine) |
-| `run.ps1 -Deep` | everything above **plus** the world-building tests (`test_game`, `test_craft_recipe`, `test_lod2_save`, `test_worldgen`, `test_streaming_order`, `test_lod_temporal`), the LOD/LOD2 audits and benchmarks, `sky_probe`, the 54-seed worldgen integrity sweep, the floating-structure census, and the scripted playtest | ~25 min |
+| `run.ps1` | the correctness tests: game logic, world/cache/streaming, region store, worldgen derivation, collision, sky, lighting, cave lighting, shapes, crafting, recipe catalog, hotbar, plant targeting, renderer smoke, the shade gate, the streaming-black canary (400 frames/leg), the substep-streaming decision gate, the input and menu integration tests, and the Python atlas checks | **75.7 s** (warm, this machine) |
+| `run.ps1 -Deep` | everything above **plus** the world-building tests (`test_game`, `test_craft_recipe`, `test_lod2_save`, `test_worldgen`, `test_streaming_order`, `test_lod_temporal`), the LOD/LOD2 audits and benchmarks, `sky_probe`, the full streaming-black A/B route (1.300 frames/leg), the 54-seed worldgen integrity sweep, the floating-structure census, and the scripted playtest | ~25 min |
 
 The deep half is not what a change is gated on. Those are report generators:
 they stream dozens of generated worlds, render hundreds of 240x240 frames, and
@@ -242,6 +242,23 @@ and an explicit seed so collisions can be asserted exactly, and covers:
   PPM twice — what is drawn, and the same frame under the pre-fix fill — which
   is where the evidence images in `docs/images/minenano-sky-cut-*.png` come
   from. See `docs/SKY_INTEGRITY.md`.
+- `tests/streaming_black_ab.c` — the transient black-region gate. One fixed
+  seed-`0x51ed2701` sprint route (four legs of 1.300 frames, 120×120) runs
+  twice, scheduler OFF and ON, and neither arm may render a single exact-black
+  pixel. It is the permanent guard for the LOD1 cutout-alpha fix: this route's
+  frame 272 reproduced the artifact before it, and the binary exits 1 if any
+  frame goes black, failing the suite. Captures (before/after ring, the magenta
+  `BLOCK_UNLOADED` marker and the no-void-darkening variant) and per-pixel
+  detail land under `build/tests/streaming-black-ab` for inspection. See
+  `docs/SD_STREAMING_BLACK_ROOT_CAUSE.md`.
+- `tests/substep_stream_ab.c` — the substep-streaming decision gate (§8 of
+  `docs/UX_GAMEPLAY_REVIEW_APPLIED.md`). It runs the shipping policy (one
+  streaming unit per simulation substep) and the refused alternative (one unit
+  per frame) over the same world and the same walk at the device's measured
+  67,04 ms frame cost, and exits 1 if either premise of the refusal stops
+  holding: the alternative must not block the player less during the walk, and
+  the shipping policy must make the window resident in strictly fewer frames.
+  Both tiers run the full 3.000-frame walk (the whole A/B is ~4 s).
 - **Debug hooks, test builds only.** `voxel_renderer_debug_cast` runs one ray
   outside the draw loop; `LodStats` counts `rays`, LOD0/LOD1 cells,
   `lod1_fog_steps`, `lod0_hit_pixels`/`lod1_hit_pixels`,

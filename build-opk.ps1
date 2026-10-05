@@ -4,12 +4,26 @@ $root = Split-Path -Parent $MyInvocation.MyCommand.Path
 if ($LASTEXITCODE -ne 0) { throw 'ARM build failed.' }
 & python (Join-Path $root 'scripts\generate_texture_atlas.py')
 if ($LASTEXITCODE -ne 0) { throw 'Texture-atlas generation failed.' }
+& python (Join-Path $root 'scripts\generate_visual_catalog.py')
+if ($LASTEXITCODE -ne 0) { throw 'Visual-catalog generation failed.' }
+& python (Join-Path $root 'tests\test_visual_catalog.py')
+if ($LASTEXITCODE -ne 0) { throw 'Visual-catalog checks failed.' }
 $stage = Join-Path $root 'build\opk'
 $dist = Join-Path $root 'dist'
 New-Item -ItemType Directory -Force -Path $stage,$dist | Out-Null
 Copy-Item -Force (Join-Path $root 'build\armv7\minenano') (Join-Path $stage 'minenano')
 Copy-Item -Force (Join-Path $root 'assets\minenano.funkey-s.desktop') (Join-Path $stage 'minenano.funkey-s.desktop')
 Copy-Item -Force (Join-Path $root 'assets\minenano-atlas.ppm') (Join-Path $stage 'minenano-atlas.ppm')
+# Stage the catalog fresh: Copy-Item -Recurse copies the source directory
+# INTO an existing destination (visual_catalog\visual_catalog), so a staging
+# directory left over from a previous run doubled the payload on every
+# rebuild. Remove the old tree first so the staged copy is always the
+# source tree, exactly once.
+$catalogStage = Join-Path $stage 'visual_catalog'
+if (Test-Path $catalogStage) {
+    Remove-Item -Recurse -Force $catalogStage
+}
+Copy-Item -Recurse -Force (Join-Path $root 'assets\visual_catalog') $catalogStage
 $desktopPath = Join-Path $stage 'minenano.funkey-s.desktop'
 $desktopText = [System.IO.File]::ReadAllText($desktopPath).TrimEnd("`r", "`n") + "`n`n"
 [System.IO.File]::WriteAllText($desktopPath, $desktopText, [System.Text.UTF8Encoding]::new($false))

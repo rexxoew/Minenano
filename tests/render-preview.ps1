@@ -3,7 +3,7 @@ param(
     [double]$Pitch = -0.18,
     [double]$DayPhase = 0.35,
     [string]$OutputName = 'renderer-preview',
-    [ValidateSet('none', 'mining', 'crafting', 'furnace', 'inventory', 'worldgen', 'seam', 'region', 'flat', 'low', 'high', 'far', 'sky', 'climbing', 'descending', 'water', 'border', 'grass', 'beach', 'overlook', 'forest', 'cave', 'cave-torch', 'village', 'mainmenu', 'settings', 'status', 'modifier', 'perf', 'health', 'health-hurt', 'health-low', 'furnace-refused', 'inventory-refused', 'craft-refused', 'pause', 'furnace-sand')]
+    [ValidateSet('none', 'mining', 'crafting', 'craft', 'craftmissing', 'furnace', 'inventory', 'items', 'worldgen', 'seam', 'region', 'flat', 'low', 'high', 'far', 'sky', 'climbing', 'descending', 'water', 'border', 'grass', 'beach', 'overlook', 'forest', 'cave', 'cave-torch', 'village', 'mainmenu', 'settings', 'status', 'modifier', 'perf', 'health', 'health-hurt', 'health-low', 'furnace-refused', 'inventory-refused', 'craft-refused', 'pause', 'furnace-sand')]
     [string]$Overlay = 'none',
     [ValidateRange(0, 2)]
     [int]$RenderDist = 0,

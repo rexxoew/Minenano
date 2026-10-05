@@ -40,14 +40,15 @@ static array; whether the kernel double-buffers it shows up in RSS, not here.
 | Pool | Count | Bytes each | Total |
 |---|---:|---:|---:|
 | Detailed chunk columns | 25 (5x5) | 32,768 blocks + 32,768 meta + 256 biome + 8 occupancy + ~20 bookkeeping ≈ 65,820 | **≈ 1,645,500** |
-| LOD1 cache chunks | 49 (7x7) | 16,384 cells + ~32 bookkeeping ≈ 16,416 | **≈ 804,400** |
+| LOD1 cache chunks | 49 slots (7x7), 45 resident typical | 16,384 cells + ~32 bookkeeping ≈ 16,416 | **≈ 804,400 at full residency (≈ 739,900 typical)** |
 
 `lod_bytes()` reports the second figure exactly, and the automated benchmark
 prints it in every CSV row: **810,088 bytes** including the `Lod` header and the
-per-chunk array, on every scenario and every configuration. That figure is
-constant by construction — it is a fixed pool, not a cache that grows — and the
-suite verifies it stays constant while the horizon grows, which is the property
-the distant level exists to provide.
+per-chunk array at full residency. With the E.1 prune armed and synced the same
+call reports exactly 4 x 16,384 = 65,536 bytes less (45 resident, 4 released).
+The pool is fixed at 49 slots, not a cache that grows, and the suite verifies
+the horizon keeps working at either residency — which is the property the
+distant level exists to provide.
 
 `world_ready_count()` reports the first pool's occupancy and the suite prints it
 alongside: **25 of 25 columns** resident in every measured configuration, i.e.

@@ -3,7 +3,18 @@ $root = Split-Path -Parent $MyInvocation.MyCommand.Path
 $buildDir = Join-Path $root 'build\armv7'
 New-Item -ItemType Directory -Force -Path $buildDir | Out-Null
 $zig = Get-Command zig -ErrorAction SilentlyContinue
-if (-not $zig) { throw 'Zig 0.13+ is required. Install Zig and add zig.exe to PATH.' }
+if (-not $zig) {
+    foreach ($candidate in @(
+        (Join-Path $root 'toolchain\zig-windows-x86_64-0.13.0\zig.exe'),
+        (Join-Path $root 'tools\zig-windows-x86_64-0.13.0\zig.exe')
+    )) {
+        if (Test-Path -LiteralPath $candidate -PathType Leaf) {
+            $zig = [pscustomobject]@{ Source = $candidate }
+            break
+        }
+    }
+}
+if (-not $zig) { throw 'Zig 0.13.0 is required; run tools/setup.ps1 or add zig.exe to PATH.' }
 $output = Join-Path $buildDir 'minenano'
 $sources = @(
     (Join-Path $root 'src\main.c'),

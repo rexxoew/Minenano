@@ -2,9 +2,9 @@
 
 **Status:** measured on the host, observability only. Nothing in this
 document changes a policy, a budget, or a line of shipping code. The
-harness is `tests/frame_profile.c` (untracked helper, same standing as
-the other probe-style harnesses); the game, the renderer and the loop
-are untouched.
+harness is `tests/frame_profile.c` (tracked helper, committed in
+`fc29f7e` and unchanged through HEAD; see §11 for the pinned A/B); the
+game, the renderer and the loop are untouched.
 
 **Why this document exists.** The renderer has a benchmark
 (`tests/automated_benchmark.c`) and a calibrated device model
@@ -148,6 +148,10 @@ shifts 0.07 ms mean / 1.33 ms max; teleport refill 1.9-2.6 ms mean /
 82.5 ms max; load refill 2.7-2.9 ms mean / 109.3 ms max.
 
 ## 5. Tables per preset (means)
+
+> **Caveat (2026-10-04):** the short/normal rows below are not reproducible
+> from the committed tree they were measured on; §11 has the pinned A/B
+> that shows today's tree is *faster* there and explains the old numbers.
 
 `work` is the busy frame in ms; shares are of `work`.
 
@@ -332,3 +336,70 @@ paths are the artifacts, not commits):
 * This document -- the interpretation. The CSVs are the evidence;
   every table above is a transcription of them, checkable with:
   `Import-Csv build/frame-profile/aggregate.csv`.
+
+---
+
+## 11. Update 2026-10-04 — re-profile after Iteration 54
+
+Same harness, same command as §10, two consecutive runs on the current tree
+(`build/frame-profile/{run,run2}.log`, `aggregate{,2}.csv`; 9000 frames
+each). The clouds pass of the same date is included in both runs; it is
+cost-neutral by construction — the `sample_cloud` call count and the
+per-pixel path did not change, only an `lerp` weight and a static table.
+
+**Run-to-run spread today: ≤3,7% no pior caso** (uma linha de `sprint`),
+**<1% na maioria das linhas** — o mesmo binário reproduz a si mesmo.
+
+**A forma do frame não mudou** (§3–§4 continuam verdadeiras):
+
+* jogo estável (`nostream`/`walk`/`sprint`, todos os presets, ambas as
+  configs): render **99,4–100%** do `work`; sim 0,001–0,003 ms; stream
+  0,001–0,09 ms.
+* só os eventos de refill tiram fatia: `recenter` stream 4,99–5,04 ms
+  (22,9–26,2%), `postload` stream 6,45–6,50 ms (33,4–37,7%); a fatia do
+  render cai para 73,8–77,1% / 66,3–66,6%.
+
+**Correção (mesma data, mais tarde): o gap foi atribuído com A/B
+intercalado.** O harness é **versionado** — `tests/frame_profile.c` foi
+commitado em `fc29f7e` (2026-09-29 17:13) e seu blob é idêntico ao do HEAD
+(`85ea6fa7…`) —, então a árvore baseline foi reconstruída pinada e rodada
+intercalada com a de hoje. Método, evidência e cadeia de bisect em
+`docs/FRAME_PROFILE_AB_INVESTIGATION.md`. Duas duplas intercaladas de full
+runs (médias `lod_on`, ms):
+
+| linha | pinado fc29f7e | HEAD hoje | razão HEAD/pinado |
+|---|---:|---:|---:|
+| nostream short | 25,56 / 26,35 | 16,97 / 16,95 | 0,64–0,66 |
+| walk short | 25,91 / 25,75 | 22,08 / 21,68 | 0,84–0,85 |
+| nostream normal | 25,87 / 26,27 | 23,53 / 22,50 | 0,86–0,91 |
+| walk normal | 35,09 / 25,02 | 26,25 / 30,11 | 0,75–1,20 |
+| nostream far | 22,14 / 23,19 | 36,74 / 26,01 | 1,12–1,66 |
+| walk far | 21,98 / 23,92 | 33,28 / 31,57 | 1,32–1,51 |
+| recenter normal (termo stream) | 2,34 / 2,56 | 5,64 / 5,44 | ×2,13–2,41 |
+| postload normal (termo stream) | 5,11 / 5,17 | 8,02 / 7,90 | ×1,53–1,57 |
+
+* **short/normal: os "+40/+48%" eram artefato de baseline, não
+  regressão.** O próprio commit que contém a §5 mede `nostream lod_on
+  short` **25,6 ms**, não os 10,95 ms de §5 (o `lod_off short` do pinado dá
+  24,3 vs 11,21 de §5; o far do pinado, 22,1, bate com os 20,98). §5 não é
+  reproduzível como configuração — o candidato natural é um estado não
+  commitado da sessão de 29/09. Intercalado, o HEAD é **mais rápido**
+  nessas linhas (até 0,64×).
+* **far: regressão real, +10–16%**, em dois passos: worldgen v6
+  (`1204943`: +5,6%, mais células LOD1 amostradas: 655 670 → 761 597) e
+  `bc5ea30` ("world-first LOD, 16 LOD slices": +8,7% com os mesmos
+  contadores) — `nostream far` 24,5 → 28,1 ms na cadeia pinada.
+* **stream (recenter): regressão real, ×2,1–2,5.** Origem: o custo de
+  derivação LOD1 do worldgen v6 (`1204943`: recenter stream 28–33 ms),
+  contido para ~16–20 ms por `bc5ea30..604d7a3` e para ~5,7 ms pelo memo
+  de superfície de `b6db6f1`, sem voltar aos 2,3–3,3 ms de `fc29f7e`.
+
+A máquina de hoje deriva muito (o mesmo binário mediu far 24,28 ms às 16h
+e 26–37 ms à noite, com processos de fundo residentes), então só as razões
+intercaladas decidem; os absolutos desta §11.0 e de §5 valem como forma,
+não como régua.
+
+O que este update **assenta**: nenhum termo mudou de lugar — sim e stream
+continuam ~0 em jogo estável e o renderer continua dono do frame. As
+respostas de §7 e a lista de alavancas de `FPS_OPPORTUNITIES.md` continuam
+de pé (atualizadas na mesma data).

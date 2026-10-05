@@ -352,8 +352,17 @@ where a hitch is invisible; during the walk its p99 is *worse* (82 vs 68 ms at
 67 ms). In other words it **delays filling the window** rather than reducing
 stalls. `src/main.c` is unchanged.
 
-This is a diagnostic, not a pass/fail test, so it is not wired into
-`tests/run.ps1`. Reproduce with:
+**The diagnostic is now a permanent gate.** `tests/substep_stream_ab.c` ends
+with a verdict instead of leaving the answer to a reader: it checks both
+premises the refusal rests on — the one-unit-per-frame policy must not block
+the player less than the shipping one during the walk, and the shipping policy
+must make the window resident in strictly fewer frames — and exits 1, printing
+`substep streaming gate: FAIL` plus the premise that broke, if either stops
+holding. Both arms must also have reached readiness, so a boot that hangs
+cannot pass by comparing two zeroes. `tests/run.ps1` runs it in both tiers and
+a non-zero exit fails the suite; `tests/run.sh` does the same on Linux. The
+whole A/B is ~4 s at the default device frame cost, so both tiers run the full
+3.000-frame walk. Reproduce with:
 
 ```text
 zig cc -target x86_64-windows-gnu -O2 -Wall -Wextra -I include -I src/game \
@@ -363,6 +372,10 @@ zig cc -target x86_64-windows-gnu -O2 -Wall -Wextra -I include -I src/game \
     -o build/tests/substep_stream_ab.exe
 MINENANO_SAVE_DIR=/tmp/ab-save ./build/tests/substep_stream_ab.exe [render_ns]
 ```
+
+At the default 67,04 ms frame cost the gate reports
+`substep streaming gate: PASS (ready A=46 B=226 frames; walk blocked A=0 B=0
+frames)` — the same asymmetry §8 measured, now enforced by the suite.
 
 ---
 
@@ -468,7 +481,7 @@ the project.
 ```text
 tests/test_furnace_labels.c          the furnace-label regression test
 tests/shade_gate.c                   the face-lighting geometry/provenance gate
-tests/substep_stream_ab.c            the §8 diagnostic (not wired into the suite)
+tests/substep_stream_ab.c            the §8 diagnostic and its permanent decision gate
 docs/REVIEW_2026-09-29.md            the first review
 docs/UX_GAMEPLAY_REVIEW_APPLIED.md   this document
 docs/REVIEW_2_2026-09-29.md          the second review (opportunities, not applied)

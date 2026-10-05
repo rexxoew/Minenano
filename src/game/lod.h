@@ -4,6 +4,11 @@
 #include <stddef.h>
 #include <stdint.h>
 
+/* Forward declaration only (the cache never dereferences it except through
+   world.h, which lod.c includes): avoids pulling the whole world header
+   into every lod.h consumer for one pointer. */
+struct World;
+
 /* LOD1 — the coarsest representation that still keeps 3D shape. One cell
    covers 2x2x2 blocks.
  *
@@ -113,6 +118,51 @@ void lod_set_seed(Lod *lod, uint32_t seed);
    chunks nearest-first. */
 void lod_request_window(Lod *lod, int center_block_x, int center_block_z);
 
+/* Tells the LOD cache where the detailed world's resident window is, as a
+ * chunk-column origin in 16-block units (exactly what world_window_origin
+ * reports, read after world_request_window). A LOD1 chunk whose whole
+ * 32x32-block footprint lies inside that 80x80-block window can never be
+ * probed — the distant walk starts where the detailed walk leaves the
+ * window and never re-enters it (docs/LOD1_REACH_CENSUS.md: 0 probes in
+ * fully-inside chunks over ~2.56 M rays) — so the streamer neither
+ * generates nor holds it: it stays REQUESTED, its cells are released, and
+ * probes there answer LOD1_UNKNOWN (haze) exactly like any other ungenerated
+ * chunk. A later window that makes the chunk exterior re-queues it and it
+ * regenerates on demand, edits included (the overlay table is independent
+ * of residency).
+ *
+ * Prefer lod_attach_world (below): the game attaches once and every stream
+ * step and window request re-syncs from the world itself, so the prune frame
+ * can never go stale — including on harness paths that move the windows
+ * without going through the game's update sync. This setter stays as the
+ * explicit override (the prune gate and the reach census drive it directly
+ * to control exactly which frame is under test). Until either is used the
+ * prune is inactive and every chunk behaves as before, so unit harnesses
+ * that drive Lod directly see no change. */
+void lod_set_world_window(Lod *lod, int origin_chunk_x, int origin_chunk_z);
+/* Attaches the detailed world the prune measures itself against. From then
+ * on every lod_stream_step and lod_request_window reads the world's own
+ * window origin first (a no-op until it actually moves), so suppression is
+ * always computed against the window the renderer is walking — no caller
+ * has to remember to sync. The attached world must outlive the cache (true
+ * for the game's pair, created and destroyed together); pass NULL to
+ * detach. Without an attached world (and without the setter above) the
+ * prune stays inactive. */
+void lod_attach_world(Lod *lod, struct World *world);
+/* The LOD window origin in 32-block chunk units (mirrors world_window_origin;
+ * -1 while no window was ever requested). */
+void lod_window_origin(const Lod *lod, int *origin_x, int *origin_z);
+
+/* Interior-chunk prune switch. ON in every shipping build (the census above
+ * is the safety case); OFF restores the pre-prune behaviour exactly — every
+ * chunk generates — so a harness can require byte-identical frames. The game
+ * never calls this. */
+void lod_set_prune_enabled(Lod *lod, int enabled);
+int lod_prune_enabled(const Lod *lod);
+/* Chunks currently suppressed by the prune (fully inside the resident
+ * window). At most 2x2 = 4 with the current constants, in every alignment. */
+int lod_pruned_chunks(const Lod *lod);
+
 /* One bounded unit of work: advances one slice of the nearest pending chunk,
    and generates at most one whole chunk across the calls it takes to finish
    it. Never sleeps, never blocks on I/O. Returns 1 when it did work, 0 when
@@ -167,6 +217,11 @@ uint8_t lod1_probe(const Lod *lod, int cell_x, int cell_y, int cell_z,
  * (voxel_renderer_set_lod1_probe_cache) exists to re-run the experiment. */
 const uint8_t *lod1_chunk_view(const Lod *lod, int chunk_x, int chunk_z,
                                const uint8_t **sections_out);
+/* Diagnostic lookup for a chunk in LOD1 chunk coordinates (32-block units).
+   Returns -1 outside the cache, else REQUESTED/GENERATING/COMPLETE and its
+   slice cursor/count when requested. */
+int lod1_debug_chunk_state(const Lod *lod, int chunk_x, int chunk_z,
+                           int *slice_next, int *slice_count);
 
 /* Pure, deterministic derivation for one cell, keyed by the block coordinate
    of the cell's low corner. No cache, no disk, no chunk lookup — this is the
@@ -174,7 +229,9 @@ const uint8_t *lod1_chunk_view(const Lod *lod, int chunk_x, int chunk_z,
 uint8_t lod1_derive_cell(uint32_t seed, uint32_t version, int block_x,
                          int block_y, int block_z);
 
-/* Accounting for the memory budget. */
+/* Accounting for the memory budget. Counts only allocated cell arrays, so a
+ * pruned window reports less than the full 49 chunks (each released chunk is
+ * one LOD1_CHUNK_BYTES the process is not holding). */
 size_t lod_bytes(const Lod *lod);
 int lod_ready_chunks(const Lod *lod);
 int lod_pending_chunks(const Lod *lod);

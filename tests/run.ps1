@@ -11,8 +11,25 @@ $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 $zig = Get-Command zig -ErrorAction SilentlyContinue
 if (-not $zig) { throw 'Zig is required to build the host game-logic checks.' }
+# Compiler invocation with transient-flake retries. The Windows zig 0.13.0
+# driver intermittently fails a healthy translation unit with a bare
+# "error: Unexpected" (no diagnostic; the identical command passes on
+# retry), in bursts that track real-time scanning of freshly written
+# objects — environmental rather than a source break. Retry a failing
+# compile several times with a backoff before calling it a build failure:
+# a genuinely broken TU fails every attempt and still throws at the
+# caller's LASTEXITCODE check below; test EXECUTION is never retried.
+function Invoke-Zig {
+    for ($attempt = 1; $attempt -le 5; ++$attempt) {
+        & $zig.Source @args
+        if ($LASTEXITCODE -eq 0) { return }
+        if ($attempt -lt 5) { Start-Sleep -Milliseconds 1500 }
+    }
+}
 & python (Join-Path $root 'tests\test_texture_atlas.py')
 if ($LASTEXITCODE -ne 0) { throw 'Atlas crack-mask checks failed.' }
+& python (Join-Path $root 'tests\test_visual_catalog.py')
+if ($LASTEXITCODE -ne 0) { throw 'Visual-catalog checks failed.' }
 $testDir = Join-Path $root 'build\tests'
 New-Item -ItemType Directory -Force -Path $testDir | Out-Null
 
@@ -80,7 +97,7 @@ function Build-Object {
     if ($Testing) { $arguments += '-DMINENANO_TESTING' }
     $arguments += $includeArgs
     $arguments += @('-c', $Source, '-o', $object)
-    & $zig.Source cc @arguments
+    Invoke-Zig cc @arguments
     if ($LASTEXITCODE -ne 0) { throw "Shared-object build failed: $Source" }
     return $object
 }
@@ -113,7 +130,7 @@ function Build-Archive {
     }
     if ($stale) {
         $archiveArguments = @('rcs', $archive) + $objects
-        & $zig.Source ar @archiveArguments
+        Invoke-Zig ar @archiveArguments
         if ($LASTEXITCODE -ne 0) { throw "Archive build failed: $Variant" }
     }
     return $archive
@@ -145,7 +162,7 @@ New-Item -ItemType Directory -Force -Path $suiteSave | Out-Null
 $env:MINENANO_SAVE_DIR = $suiteSave
 
 $shapesExe = Join-Path $testDir 'test_shapes.exe'
-& $zig.Source cc -target x86_64-windows-gnu -O2 -Wall -Wextra `
+Invoke-Zig cc -target x86_64-windows-gnu -O2 -Wall -Wextra `
     -I (Join-Path $root 'src\game') `
     (Join-Path $root 'tests\test_shapes.c') `
     -L $testDir -lminenano -lm -o $shapesExe
@@ -154,7 +171,7 @@ if ($LASTEXITCODE -ne 0) { throw 'Block-shape test build failed.' }
 if ($LASTEXITCODE -ne 0) { throw "Block-shape checks failed (exit $LASTEXITCODE)." }
 if ($Deep) {
     $exe = Join-Path $testDir 'test_game.exe'
-    & $zig.Source cc -target x86_64-windows-gnu -O2 -Wall -Wextra `
+    Invoke-Zig cc -target x86_64-windows-gnu -O2 -Wall -Wextra `
         -I (Join-Path $root 'src\game') `
         (Join-Path $root 'tests\test_game.c') `
         -L $testDir -lminenano -lm -o $exe
@@ -167,7 +184,7 @@ if ($Deep) {
 # recipe index and the two inventory arrays.
 if ($Deep) {
     $craftExe = Join-Path $testDir 'test_craft_recipe.exe'
-    & $zig.Source cc -target x86_64-windows-gnu -O2 -Wall -Wextra `
+    Invoke-Zig cc -target x86_64-windows-gnu -O2 -Wall -Wextra `
         -I (Join-Path $root 'src\game') `
         (Join-Path $root 'tests\test_craft_recipe.c') `
         -L $testDir -lminenano -lm -o $craftExe
@@ -183,7 +200,7 @@ if ($Deep) {
 # BLOCK_WOOD and ITEM_IRON_INGOT are both 4 — and this pins every id plus the
 # property that an id a slot cannot hold has no label rather than a wrong one.
 $furnaceExe = Join-Path $testDir 'test_furnace_labels.exe'
-& $zig.Source cc -target x86_64-windows-gnu -O2 -Wall -Wextra `
+Invoke-Zig cc -target x86_64-windows-gnu -O2 -Wall -Wextra `
     -I (Join-Path $root 'src\game') `
     (Join-Path $root 'tests\test_furnace_labels.c') `
     -L $testDir -lminenano -lm -o $furnaceExe
@@ -193,7 +210,7 @@ if ($LASTEXITCODE -ne 0) { throw "Furnace-label checks failed (exit $LASTEXITCOD
 # Recipe catalog integrity: 46 enums, 46 table entries, 46 identities, checked
 # field by field, plus the thirteen recipes docs/CRAFTING_RECIPES.md documents.
 $catalogExe = Join-Path $testDir 'test_recipe_catalog.exe'
-& $zig.Source cc -target x86_64-windows-gnu -O2 -Wall -Wextra `
+Invoke-Zig cc -target x86_64-windows-gnu -O2 -Wall -Wextra `
     -I (Join-Path $root 'src\game') `
     (Join-Path $root 'tests\test_recipe_catalog.c') `
     -L $testDir -lminenano -lm -o $catalogExe
@@ -202,7 +219,7 @@ if ($LASTEXITCODE -ne 0) { throw 'Recipe-catalog test build failed.' }
 if ($LASTEXITCODE -ne 0) { throw "Recipe-catalog checks failed (exit $LASTEXITCODE)." }
 # Assignable hotbar: defaults, cycling, pinning, persistence.
 $hotbarExe = Join-Path $testDir 'test_hotbar.exe'
-& $zig.Source cc -target x86_64-windows-gnu -O2 -Wall -Wextra `
+Invoke-Zig cc -target x86_64-windows-gnu -O2 -Wall -Wextra `
     -I (Join-Path $root 'src\game') `
     (Join-Path $root 'tests\test_hotbar.c') `
     -L $testDir -lminenano -lm -o $hotbarExe
@@ -213,7 +230,7 @@ if ($LASTEXITCODE -ne 0) { throw "Hotbar checks failed (exit $LASTEXITCODE)." }
 # mushrooms) and the click must break them; slabs keep the geometry rule.
 # Regression guard for the shapes targeting change.
 $plantsExe = Join-Path $testDir 'test_target_plants.exe'
-& $zig.Source cc -target x86_64-windows-gnu -O2 -Wall -Wextra `
+Invoke-Zig cc -target x86_64-windows-gnu -O2 -Wall -Wextra `
     -I (Join-Path $root 'src\game') `
     (Join-Path $root 'tests\test_target_plants.c') `
     -L $testDir -lminenano -lm -o $plantsExe
@@ -221,7 +238,7 @@ if ($LASTEXITCODE -ne 0) { throw 'Plant-target test build failed.' }
 & $plantsExe
 if ($LASTEXITCODE -ne 0) { throw "Plant-target checks failed (exit $LASTEXITCODE)." }
 $worldExe = Join-Path $testDir 'test_world.exe'
-& $zig.Source cc -target x86_64-windows-gnu -O2 -Wall -Wextra `
+Invoke-Zig cc -target x86_64-windows-gnu -O2 -Wall -Wextra `
     -I (Join-Path $root 'src\game') `
     (Join-Path $root 'tests\test_world.c') `
     -L $testDir -lminenano -lm -o $worldExe
@@ -232,7 +249,7 @@ if ($LASTEXITCODE -ne 0) { throw "World checks failed (exit $LASTEXITCODE)." }
 # on/off switch, against a synthetic flat world with a carved tunnel. Links the
 # world cache only, so it stays independent of the game registry.
 $lightExe = Join-Path $testDir 'test_light.exe'
-& $zig.Source cc -target x86_64-windows-gnu -O2 -Wall -Wextra `
+Invoke-Zig cc -target x86_64-windows-gnu -O2 -Wall -Wextra `
     -I (Join-Path $root 'src\game') `
     (Join-Path $root 'tests\test_light.c') `
     -L $testDir -lminenano -lm -o $lightExe
@@ -244,7 +261,7 @@ if ($LASTEXITCODE -ne 0) { throw "Lighting checks failed (exit $LASTEXITCODE)." 
 # the cave locally, and the settings toggle round-trips. Links the real game
 # layer so the shipping attenuation/emission tables are under test.
 $caveExe = Join-Path $testDir 'test_cave_light.exe'
-& $zig.Source cc -target x86_64-windows-gnu -O2 -Wall -Wextra `
+Invoke-Zig cc -target x86_64-windows-gnu -O2 -Wall -Wextra `
     -I (Join-Path $root 'src\game') `
     (Join-Path $root 'tests\test_cave_light.c') `
     -L $testDir -lminenano -lm -o $caveExe
@@ -263,7 +280,7 @@ if ($LASTEXITCODE -ne 0) { throw "Cave-lighting checks failed (exit $LASTEXITCOD
 try { Remove-Item -Recurse -Force $env:MINENANO_SAVE_DIR -ErrorAction SilentlyContinue } catch { }
 Remove-Item Env:MINENANO_SAVE_DIR -ErrorAction SilentlyContinue
 $regionExe = Join-Path $testDir 'test_region_store.exe'
-& $zig.Source cc -target x86_64-windows-gnu -O2 -Wall -Wextra `
+Invoke-Zig cc -target x86_64-windows-gnu -O2 -Wall -Wextra `
     -I (Join-Path $root 'src\game') `
     (Join-Path $root 'tests\test_region_store.c') `
     -L $testDir -lminenano -lm -o $regionExe
@@ -275,7 +292,7 @@ if ($LASTEXITCODE -ne 0) { throw "Region-store checks failed (exit $LASTEXITCODE
 # game_load -> byte-identical columns, three sessions deep. It is the proof the
 # in-memory region-store test above cannot give.
 $persistenceExe = Join-Path $testDir 'test_persistence.exe'
-& $zig.Source cc -target x86_64-windows-gnu -O2 -Wall -Wextra `
+Invoke-Zig cc -target x86_64-windows-gnu -O2 -Wall -Wextra `
     -I (Join-Path $root 'src\game') `
     (Join-Path $root 'tests\test_persistence.c') `
     -L $testDir -lminenano -lm -o $persistenceExe
@@ -287,7 +304,7 @@ if ($LASTEXITCODE -ne 0) { throw "Persistence checks failed (exit $LASTEXITCODE)
 # Own TEMP directory, like the persistence test above.
 if ($Deep) {
     $lod2SaveExe = Join-Path $testDir 'test_lod2_save.exe'
-    & $zig.Source cc -target x86_64-windows-gnu -O2 -Wall -Wextra `
+    Invoke-Zig cc -target x86_64-windows-gnu -O2 -Wall -Wextra `
         -DMINENANO_TESTING `
         -I (Join-Path $root 'include') -I (Join-Path $root 'src\game') `
         -I (Join-Path $root 'src\renderer') `
@@ -299,7 +316,7 @@ if ($Deep) {
 }
 if ($Deep) {
     $worldgenExe = Join-Path $testDir 'test_worldgen.exe'
-    & $zig.Source cc -target x86_64-windows-gnu -O2 -Wall -Wextra `
+    Invoke-Zig cc -target x86_64-windows-gnu -O2 -Wall -Wextra `
         -I (Join-Path $root 'src\game') `
         (Join-Path $root 'tests\test_worldgen.c') `
         -L $testDir -lminenano -lm -o $worldgenExe
@@ -308,7 +325,7 @@ if ($Deep) {
     if ($LASTEXITCODE -ne 0) { throw "Worldgen checks failed (exit $LASTEXITCODE)." }
 }
 $lodExe = Join-Path $testDir 'test_lod.exe'
-& $zig.Source cc -target x86_64-windows-gnu -O2 -Wall -Wextra `
+Invoke-Zig cc -target x86_64-windows-gnu -O2 -Wall -Wextra `
     -I (Join-Path $root 'src\game') `
     (Join-Path $root 'tests\test_lod.c') `
     -L $testDir -lminenano -lm -o $lodExe
@@ -322,7 +339,7 @@ if ($LASTEXITCODE -ne 0) { throw "LOD checks failed (exit $LASTEXITCODE)." }
 # requires B to be byte-identical to A, so a slicing change can never alter the
 # distant world. Fast enough for the gate; the hitch numbers live in the report.
 $sliceEquivExe = Join-Path $testDir 'slice_equiv.exe'
-& $zig.Source cc -target x86_64-windows-gnu -O2 -Wall -Wextra `
+Invoke-Zig cc -target x86_64-windows-gnu -O2 -Wall -Wextra `
     -I (Join-Path $root 'src\game') -I (Join-Path $root 'src\renderer') `
     (Join-Path $root 'tests\slice_equiv.c') `
     -L $testDir -lminenano -lm -o $sliceEquivExe
@@ -341,7 +358,7 @@ foreach ($name in @('test_lod_invalidation', 'test_lod_worldgen',
                     'test_lod_streaming', 'test_lod2', 'test_worldgen_integrity',
                     'test_floating_structures')) {
     $exe = Join-Path $testDir "$name.exe"
-    & $zig.Source cc -target x86_64-windows-gnu -O2 -Wall -Wextra `
+    Invoke-Zig cc -target x86_64-windows-gnu -O2 -Wall -Wextra `
         -I (Join-Path $root 'src\game') `
         (Join-Path $root "tests\$name.c") `
         -L $testDir -lminenano -lm -o $exe
@@ -356,7 +373,7 @@ foreach ($name in @('test_lod_invalidation', 'test_lod_worldgen',
 # the atlas like the visual probes; the save dir is pinned to the test tree.
 if ($Deep) {
     $streamingExe = Join-Path $testDir 'test_streaming_order.exe'
-    & $zig.Source cc -target x86_64-windows-gnu -O2 -Wall -Wextra -DMINENANO_TESTING `
+    Invoke-Zig cc -target x86_64-windows-gnu -O2 -Wall -Wextra -DMINENANO_TESTING `
         -I (Join-Path $root 'include') -I (Join-Path $root 'src\game') `
         -I (Join-Path $root 'src\renderer') `
         (Join-Path $root 'tests\test_streaming_order.c') `
@@ -368,12 +385,59 @@ if ($Deep) {
     if ($LASTEXITCODE -ne 0) { throw "Streaming-order checks failed (exit $LASTEXITCODE)." }
 }
 
+# Transient black-region gate: the same fixed sprint route with scheduler OFF
+# and ON must render no exact-black pixel in either arm. Permanent guard for
+# the LOD1 cutout-alpha fix — the route's frame 272 reproduced the artifact
+# before it — and the binary exits non-zero if any frame goes black, which
+# throws here and fails the suite. The default run plays a 400-frame-per-leg
+# canary whose first leg contains frame 272 (~20 s); -Deep plays the full
+# 1.300-frame route (~60 s). Captures land under build\tests\streaming-black-ab
+# either way.
+$blackAbExe = Join-Path $testDir 'streaming_black_ab.exe'
+Invoke-Zig cc -target x86_64-windows-gnu -O2 -Wall -Wextra `
+    -DMINENANO_TESTING `
+    -I (Join-Path $root 'include') -I (Join-Path $root 'src\game') `
+    -I (Join-Path $root 'src\renderer') `
+    (Join-Path $root 'tests\streaming_black_ab.c') `
+    -L $testDir -lminenano_testing -lm -o $blackAbExe
+if ($LASTEXITCODE -ne 0) { throw 'Streaming-black A/B build failed.' }
+$blackAbDir = Join-Path $testDir 'streaming-black-ab'
+# The route pins its own save directories under the output root; start from
+# nothing so a previous run's region files cannot shadow this one's
+# generation (same isolation rule as the playtest). Best-effort delete: a
+# host-level guard refusing it must not abort the suite.
+try { Remove-Item -Recurse -Force $blackAbDir -ErrorAction SilentlyContinue } catch { }
+New-Item -ItemType Directory -Force -Path $blackAbDir | Out-Null
+if ($Deep) {
+    & $blackAbExe (Join-Path $root 'assets\minenano-atlas.ppm') $blackAbDir
+} else {
+    & $blackAbExe (Join-Path $root 'assets\minenano-atlas.ppm') $blackAbDir 400
+}
+if ($LASTEXITCODE -ne 0) { throw "Streaming-black A/B rendered black pixels (exit $LASTEXITCODE)." }
+
+# Substep-streaming decision gate (§8 of docs/UX_GAMEPLAY_REVIEW_APPLIED.md):
+# the shipping policy — one streaming unit per simulation substep — against one
+# unit per frame, in the device's own frame-cost regime. The binary exits 1 if
+# either premise of the refusal stops holding, which throws here and fails the
+# suite: the alternative must not block the player less during the walk, and
+# the shipping policy must make the window resident in strictly fewer frames.
+# The whole A/B is ~4 s, so both tiers run the full 3.000-frame walk; it needs
+# no renderer, no atlas and writes nothing.
+$substepExe = Join-Path $testDir 'substep_stream_ab.exe'
+Invoke-Zig cc -target x86_64-windows-gnu -O2 -Wall -Wextra `
+    -I (Join-Path $root 'include') -I (Join-Path $root 'src\game') `
+    (Join-Path $root 'tests\substep_stream_ab.c') `
+    -L $testDir -lminenano -lm -o $substepExe
+if ($LASTEXITCODE -ne 0) { throw 'Substep-streaming A/B build failed.' }
+& $substepExe
+if ($LASTEXITCODE -ne 0) { throw "Substep-streaming gate failed (exit $LASTEXITCODE)." }
+
 # Temporal LOD transition: fixed camera, moving boundary. Measures the switch
 # magnitude, requires every transient frame to equal one of the settled states
 # exactly, and times the horizon refill at the real one-chunk-per-frame pace.
 if ($Deep) {
     $temporalExe = Join-Path $testDir 'test_lod_temporal.exe'
-    & $zig.Source cc -target x86_64-windows-gnu -O2 -Wall -Wextra -DMINENANO_TESTING `
+    Invoke-Zig cc -target x86_64-windows-gnu -O2 -Wall -Wextra -DMINENANO_TESTING `
         -I (Join-Path $root 'include') -I (Join-Path $root 'src\game') `
         -I (Join-Path $root 'src\renderer') `
         (Join-Path $root 'tests\test_lod_temporal.c') `
@@ -394,7 +458,7 @@ if ($Deep) {
 if ($Deep) {
     foreach ($name in @('test_lod_complete', 'test_lod_transition', 'sky_probe')) {
         $exe = Join-Path $testDir "$name.exe"
-        & $zig.Source cc -target x86_64-windows-gnu -O2 -Wall -Wextra `
+        Invoke-Zig cc -target x86_64-windows-gnu -O2 -Wall -Wextra `
             -DMINENANO_TESTING `
             -I (Join-Path $root 'include') -I (Join-Path $root 'src\game') `
             -I (Join-Path $root 'src\renderer') `
@@ -405,12 +469,28 @@ if ($Deep) {
         if ($LASTEXITCODE -ne 0) { throw "$name failed (exit $LASTEXITCODE)." }
     }
 }
+# LOD1 reach census: the prune's permanent regression guard. Re-measures that
+# the 2x2 fully-inside chunks are never probed (152 positions, shipping FAR
+# preset, fully resident windows) and fails on any interior probe. Slow
+# (minutes), so it lives behind -Deep with the other raycaster sweeps.
+if ($Deep) {
+    $censusExe = Join-Path $testDir 'lod1_reach_census.exe'
+    Invoke-Zig cc -target x86_64-windows-gnu -O2 -Wall -Wextra `
+        -DMINENANO_TESTING `
+        -I (Join-Path $root 'include') -I (Join-Path $root 'src\game') `
+        -I (Join-Path $root 'src\renderer') `
+        (Join-Path $root 'tests\lod1_reach_census.c') `
+        -L $testDir -lminenano_testing -lm -o $censusExe
+    if ($LASTEXITCODE -ne 0) { throw 'LOD1 reach-census build failed.' }
+    & $censusExe (Join-Path $root 'assets\minenano-atlas.ppm')
+    if ($LASTEXITCODE -ne 0) { throw 'LOD1 reach-census checks failed.' }
+}
 # The calibration self-test links calib.c, which the renderer deliberately does
 # not depend on: the panel reads the struct only. It measures the same twelve
 # primitives the device screen measures, and checks that a stage which cannot
 # run is reported rather than zeroed.
 $calibExe = Join-Path $testDir 'test_calib.exe'
-& $zig.Source cc -target x86_64-windows-gnu -O2 -Wall -Wextra `
+Invoke-Zig cc -target x86_64-windows-gnu -O2 -Wall -Wextra `
     -I (Join-Path $root 'include') -I (Join-Path $root 'src\game') `
     -I (Join-Path $root 'src\renderer') `
     (Join-Path $root 'tests\test_calib.c') `
@@ -420,7 +500,7 @@ if ($LASTEXITCODE -ne 0) { throw 'Could not compile the calibration self-test.' 
 if ($LASTEXITCODE -ne 0) { throw 'PERFORMANCE CALIBRATION checks failed.' }
 
 $skyExe = Join-Path $testDir 'test_sky.exe'
-& $zig.Source cc -target x86_64-windows-gnu -O2 -Wall -Wextra `
+Invoke-Zig cc -target x86_64-windows-gnu -O2 -Wall -Wextra `
     -I (Join-Path $root 'src\renderer') -I (Join-Path $root 'src\game') `
     (Join-Path $root 'tests\test_sky.c') `
     -L $testDir -lminenano -lm -o $skyExe
@@ -428,7 +508,7 @@ if ($LASTEXITCODE -ne 0) { throw 'Sky test build failed.' }
 & $skyExe
 if ($LASTEXITCODE -ne 0) { throw "Sky checks failed (exit $LASTEXITCODE)." }
 $rendererExe = Join-Path $testDir 'test_renderer.exe'
-& $zig.Source cc -target x86_64-windows-gnu -O2 -Wall -Wextra `
+Invoke-Zig cc -target x86_64-windows-gnu -O2 -Wall -Wextra `
     -DMINENANO_TESTING `
     -I (Join-Path $root 'include') -I (Join-Path $root 'src\game') `
     -I (Join-Path $root 'src\renderer') `
@@ -437,6 +517,20 @@ $rendererExe = Join-Path $testDir 'test_renderer.exe'
 if ($LASTEXITCODE -ne 0) { throw 'Renderer smoke-test build failed.' }
 & $rendererExe (Join-Path $root 'assets\minenano-atlas.ppm')
 if ($LASTEXITCODE -ne 0) { throw 'Voxel renderer smoke checks failed.' }
+# LOD1 interior-prune gate (E.1): prune OFF vs ON over the same poses must
+# produce byte-identical rays, exactly 4 fewer resident chunks and 64 KiB
+# fewer bytes, and a window shift must regenerate the un-suppressed chunks.
+# Fast: three poses, no full frames.
+$pruneGateExe = Join-Path $testDir 'lod1_prune_gate.exe'
+Invoke-Zig cc -target x86_64-windows-gnu -O2 -Wall -Wextra `
+    -DMINENANO_TESTING `
+    -I (Join-Path $root 'include') -I (Join-Path $root 'src\game') `
+    -I (Join-Path $root 'src\renderer') `
+    (Join-Path $root 'tests\lod1_prune_gate.c') `
+    -L $testDir -lminenano_testing -lm -o $pruneGateExe
+if ($LASTEXITCODE -ne 0) { throw 'LOD1 prune-gate build failed.' }
+& $pruneGateExe (Join-Path $root 'assets\minenano-atlas.ppm')
+if ($LASTEXITCODE -ne 0) { throw 'LOD1 prune-gate checks failed.' }
 # Shade gate: the geometry half of the face-lighting change. Per pixel it
 # compares the landing map (block, distance, cell and struck face) and the
 # source map (MISS / LOD0 / LOD1 / HAZE / WATER) against the invariants that
@@ -446,7 +540,7 @@ if ($LASTEXITCODE -ne 0) { throw 'Voxel renderer smoke checks failed.' }
 # hashes must match, which is how a change to the shading is shown not to have
 # moved a single hit or touched a sky or haze pixel.
 $shadeGateExe = Join-Path $testDir 'shade_gate.exe'
-& $zig.Source cc -target x86_64-windows-gnu -O2 -Wall -Wextra `
+Invoke-Zig cc -target x86_64-windows-gnu -O2 -Wall -Wextra `
     -DMINENANO_TESTING `
     -I (Join-Path $root 'include') -I (Join-Path $root 'src\game') `
     -I (Join-Path $root 'src\renderer') -I (Join-Path $root 'tests') `
@@ -472,7 +566,7 @@ Remove-Item Env:MINENANO_SAVE_DIR -ErrorAction SilentlyContinue
 # it lives behind -Deep like the other audit instruments.
 if ($Deep) {
     $lightingExe = Join-Path $testDir 'lighting_report.exe'
-    & $zig.Source cc -target x86_64-windows-gnu -O2 -Wall -Wextra `
+    Invoke-Zig cc -target x86_64-windows-gnu -O2 -Wall -Wextra `
         -DMINENANO_TESTING `
         -I (Join-Path $root 'include') -I (Join-Path $root 'src\game') `
         -I (Join-Path $root 'src\renderer') -I (Join-Path $root 'tests') `
@@ -487,7 +581,7 @@ if ($Deep) {
     # the same instrument reports both sides of a law change. Run for the
     # shipping law and for the pre-pass one.
     $fogExe = Join-Path $testDir 'fog_report.exe'
-    & $zig.Source cc -target x86_64-windows-gnu -O2 -Wall -Wextra `
+    Invoke-Zig cc -target x86_64-windows-gnu -O2 -Wall -Wextra `
         -DMINENANO_TESTING `
         -I (Join-Path $root 'include') -I (Join-Path $root 'src\game') `
         -I (Join-Path $root 'src\renderer') -I (Join-Path $root 'tests') `
@@ -506,7 +600,7 @@ if ($Deep) {
     # lives behind -Deep like the other audit instruments. Small repetitions on
     # purpose: the full run (7 x 6) is what the report quotes.
     $fogDistExe = Join-Path $testDir 'fog_distance_ab.exe'
-    & $zig.Source cc -target x86_64-windows-gnu -O2 -Wall -Wextra `
+    Invoke-Zig cc -target x86_64-windows-gnu -O2 -Wall -Wextra `
         -DMINENANO_TESTING `
         -I (Join-Path $root 'include') -I (Join-Path $root 'src\game') `
         -I (Join-Path $root 'src\renderer') -I (Join-Path $root 'tests') `
@@ -518,7 +612,7 @@ if ($Deep) {
     if ($LASTEXITCODE -ne 0) { throw 'Fog-distance A/B checks failed.' }
 }
 $postFogCapExe = Join-Path $testDir 'test_lod_post_fog_cap.exe'
-& $zig.Source cc -target x86_64-windows-gnu -O2 -Wall -Wextra `
+Invoke-Zig cc -target x86_64-windows-gnu -O2 -Wall -Wextra `
     -DMINENANO_TESTING `
     -I (Join-Path $root 'include') -I (Join-Path $root 'src\game') `
     -I (Join-Path $root 'src\renderer') `
@@ -537,7 +631,7 @@ if ($Deep) {
 foreach ($name in @('lod2_image', 'lod2_benchmark', 'lod2_early',
                     'lod2_replace')) {
     $exe = Join-Path $testDir "$name.exe"
-    & $zig.Source cc -target x86_64-windows-gnu -O2 -Wall -Wextra `
+    Invoke-Zig cc -target x86_64-windows-gnu -O2 -Wall -Wextra `
         -DMINENANO_TESTING `
         -I (Join-Path $root 'include') -I (Join-Path $root 'src\game') `
         -I (Join-Path $root 'src\renderer') `
@@ -551,7 +645,7 @@ foreach ($name in @('lod2_image', 'lod2_benchmark', 'lod2_early',
 }
 }
 $inputExe = Join-Path $testDir 'test_input_map.exe'
-& $zig.Source cc -target x86_64-windows-gnu -O2 -Wall -Wextra `
+Invoke-Zig cc -target x86_64-windows-gnu -O2 -Wall -Wextra `
     -I (Join-Path $root 'src\game') `
     -I (Join-Path $root 'src\platform\rg_nano') `
     (Join-Path $root 'tests\test_input_map.c') `
@@ -561,7 +655,7 @@ if ($LASTEXITCODE -ne 0) { throw 'RG Nano input-mapper test build failed.' }
 if ($LASTEXITCODE -ne 0) { throw 'RG Nano input-mapper checks failed.' }
 
 $inputEventsExe = Join-Path $testDir 'test_input_events.exe'
-& $zig.Source cc -target x86_64-windows-gnu -O2 -Wall -Wextra `
+Invoke-Zig cc -target x86_64-windows-gnu -O2 -Wall -Wextra `
     -I (Join-Path $root 'src\game') `
     -I (Join-Path $root 'src\platform\rg_nano') `
     (Join-Path $root 'tests\test_input_events.c') `
@@ -571,7 +665,7 @@ if ($LASTEXITCODE -ne 0) { throw 'Could not compile input-event tests.' }
 if ($LASTEXITCODE -ne 0) { throw 'Input-event tests failed.' }
 
 $tapHoldExe = Join-Path $testDir 'test_input_tap_hold.exe'
-& $zig.Source cc -target x86_64-windows-gnu -O2 -Wall -Wextra `
+Invoke-Zig cc -target x86_64-windows-gnu -O2 -Wall -Wextra `
     -I (Join-Path $root 'src\game') `
     -I (Join-Path $root 'src\platform\rg_nano') `
     (Join-Path $root 'tests\test_input_tap_hold.c') `
@@ -581,7 +675,7 @@ if ($LASTEXITCODE -ne 0) { throw 'Could not compile L tap/hold tests.' }
 if ($LASTEXITCODE -ne 0) { throw 'L tap/hold tests failed.' }
 
 $lodInputExe = Join-Path $testDir 'test_lod_input.exe'
-& $zig.Source cc -target x86_64-windows-gnu -O2 -Wall -Wextra `
+Invoke-Zig cc -target x86_64-windows-gnu -O2 -Wall -Wextra `
     -I (Join-Path $root 'src\game') `
     -I (Join-Path $root 'src\platform\rg_nano') `
     (Join-Path $root 'tests\test_lod_input.c') `
@@ -598,7 +692,7 @@ if ($LASTEXITCODE -ne 0) { throw 'LOD input scenario failed.' }
 # directory is pinned so a session cannot leak into the test tree.
 if ($Deep) {
     $playtestExe = Join-Path $testDir 'playtest_session.exe'
-    & $zig.Source cc -target x86_64-windows-gnu -O2 -Wall -Wextra `
+    Invoke-Zig cc -target x86_64-windows-gnu -O2 -Wall -Wextra `
         -DMINENANO_TESTING `
         -I (Join-Path $root 'include') -I (Join-Path $root 'src\game') `
         -I (Join-Path $root 'src\renderer') `
@@ -629,7 +723,7 @@ if ($Deep) {
 }
 
 $controlsExe = Join-Path $testDir 'test_controls_integration.exe'
-& $zig.Source cc -target x86_64-windows-gnu -O2 -Wall -Wextra `
+Invoke-Zig cc -target x86_64-windows-gnu -O2 -Wall -Wextra `
     -I (Join-Path $root 'src\game') `
     -I (Join-Path $root 'src\platform\rg_nano') `
     (Join-Path $root 'tests\test_controls_integration.c') `

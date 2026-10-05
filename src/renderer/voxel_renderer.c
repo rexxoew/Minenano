@@ -507,6 +507,21 @@ static uint8_t lod_land_block[MAX_RENDER * MAX_RENDER];
 static float lod_land_distance[MAX_RENDER * MAX_RENDER];
 static uint32_t lod_land_cell[MAX_RENDER * MAX_RENDER];
 static int lod_land_enabled = 0;
+#ifdef MINENANO_TESTING
+static int unloaded_diagnostic_mode = VOXEL_UNLOADED_DIAG_OFF;
+static float unloaded_ray_ry[MAX_RENDER * MAX_RENDER];
+void voxel_renderer_set_unloaded_diagnostic(int mode) {
+    if (mode < VOXEL_UNLOADED_DIAG_OFF ||
+        mode > VOXEL_UNLOADED_DIAG_NO_VOID_DARKENING)
+        mode = VOXEL_UNLOADED_DIAG_OFF;
+    unloaded_diagnostic_mode = mode;
+}
+void voxel_renderer_get_ray_ry_map(float *out, size_t count) {
+    if (!out) return;
+    if (count > MAX_RENDER * MAX_RENDER) count = MAX_RENDER * MAX_RENDER;
+    memcpy(out, unloaded_ray_ry, count * sizeof(*out));
+}
+#endif
 void voxel_renderer_set_landing_map(int enabled) {
     lod_land_enabled = enabled != 0;
 }
@@ -740,6 +755,38 @@ static int lod1_section_skip_enabled = 1;
    never calls the setter. */
 static int lod1_probe_cache_enabled = 0;
 
+#ifdef MINENANO_TESTING
+/* LOD1 chunk-touch census (harness only). While armed, every LOD1 cell lookup
+   the distant walk issues records its chunk in absolute 32-block units, so a
+   census can map exactly which of the 7x7 cache chunks any ray population
+   reaches. Records attempts, including ones the cache answers as UNKNOWN
+   (outside the window or not resident yet); the harness filters by the LOD
+   window origin, replicating the probe's own window check. Costs one guarded
+   store per distant lookup and is compiled out of every shipping build. */
+#define LOD_TOUCH_SIDE (WORLD_WIDTH / LOD1_CHUNK_BLOCKS)
+static unsigned char lod_touch_mask[LOD_TOUCH_SIDE * LOD_TOUCH_SIDE];
+static int lod_touch_armed = 0;
+
+void voxel_renderer_debug_lod1_touch_reset(void) {
+    memset(lod_touch_mask, 0, sizeof(lod_touch_mask));
+    lod_touch_armed = 1;
+}
+
+void voxel_renderer_debug_lod1_touch_stop(void) { lod_touch_armed = 0; }
+
+const unsigned char *voxel_renderer_debug_lod1_touch_mask(void) {
+    return lod_touch_mask;
+}
+
+static void debug_lod1_note_chunk(int chunk_x, int chunk_z) {
+    if (!lod_touch_armed) return;
+    if (chunk_x < 0 || chunk_z < 0 || chunk_x >= LOD_TOUCH_SIDE ||
+        chunk_z >= LOD_TOUCH_SIDE)
+        return;
+    lod_touch_mask[(size_t)chunk_z * LOD_TOUCH_SIDE + (size_t)chunk_x] = 1;
+}
+#endif
+
 /* LOD1 post-fog cap. DEFAULT ON — adopted after the phase's 12-scene A/B:
    0 differing pixels everywhere, work removed in every terrain scene
    (interleaved median -2.5 ms far/high on the host, about -12.7 ms projected
@@ -806,6 +853,26 @@ static uint32_t render_buffer[MAX_RENDER * MAX_RENDER];
 static uint8_t texture_atlas[ATLAS_BYTES];
 static int atlas_loaded = 0;
 static int atlas_is_rgba = 0;
+#ifdef MINENANO_TESTING
+static int testing_shade_pixel_probe = 0;
+static int testing_renderer_draw_serial = 0;
+#endif
+
+typedef struct {
+    uint8_t *pixels;
+    int width;
+    int height;
+    size_t bytes;
+    int status; /* 0 not requested, 1 loaded, -1 failed (log once). */
+} VisualSheet;
+
+static VisualSheet visual_ui_sheet;
+static VisualSheet visual_item_sheet;
+static VisualSheet visual_font_sheet;
+static VisualSheet visual_environment_sheet;
+static VisualSheet visual_particle_sheet;
+static int visual_catalog_enabled = 0;
+static char visual_catalog_directory[512];
 
 static int render_width = DEFAULT_RENDER;
 static int render_height = DEFAULT_RENDER;
@@ -830,6 +897,7 @@ void voxel_renderer_set_size(int width, int height) {
 }
 
 void voxel_renderer_shutdown(void) {
+    voxel_renderer_disable_visual_catalog();
     free(scale_lut_x);
     free(scale_lut_y);
     scale_lut_x = NULL;
@@ -952,6 +1020,227 @@ int voxel_renderer_load_atlas(const char *path) {
     atlas_loaded = (read == expected && has_extra == EOF);
     if (!atlas_loaded) atlas_is_rgba = 0;
     return atlas_loaded;
+}
+
+static int visual_sheet_load(VisualSheet *sheet, const char *name,
+                             int expected_width, int expected_height) {
+    if (sheet->status != 0) return sheet->status > 0;
+    sheet->status = -1;
+    char path[768];
+    const int path_len = snprintf(path, sizeof(path), "%s/%s",
+                                  visual_catalog_directory, name);
+    if (path_len < 0 || (size_t)path_len >= sizeof(path)) {
+        (void)fprintf(stderr, "visual catalog: path too long for %s\n", name);
+        return 0;
+    }
+    FILE *file = fopen(path, "rb");
+    if (!file) {
+        (void)fprintf(stderr,
+                      "visual catalog: cannot open %s; using existing renderer\n",
+                      path);
+        return 0;
+    }
+    char token[32];
+    if (!ppm_token(file, token, sizeof(token)) || strcmp(token, "P7") != 0) {
+        (void)fprintf(stderr,
+                      "visual catalog: invalid PAM header in %s; using existing renderer\n",
+                      path);
+        fclose(file);
+        return 0;
+    }
+    int width = 0, height = 0, depth = 0, maxval = 0, end_header = 0;
+    while (ppm_token(file, token, sizeof(token))) {
+        if (strcmp(token, "ENDHDR") == 0) { end_header = 1; break; }
+        if (strcmp(token, "WIDTH") == 0) {
+            if (!ppm_token(file, token, sizeof(token))) break;
+            width = atoi(token);
+        } else if (strcmp(token, "HEIGHT") == 0) {
+            if (!ppm_token(file, token, sizeof(token))) break;
+            height = atoi(token);
+        } else if (strcmp(token, "DEPTH") == 0) {
+            if (!ppm_token(file, token, sizeof(token))) break;
+            depth = atoi(token);
+        } else if (strcmp(token, "MAXVAL") == 0) {
+            if (!ppm_token(file, token, sizeof(token))) break;
+            maxval = atoi(token);
+        }
+    }
+    if (!end_header || width != expected_width || height != expected_height ||
+        depth != 4 || maxval != 255) {
+        (void)fprintf(stderr,
+                      "visual catalog: bad dimensions/format in %s; using existing renderer\n",
+                      path);
+        fclose(file);
+        return 0;
+    }
+    const size_t bytes = (size_t)width * (size_t)height * 4u;
+    uint8_t *pixels = (uint8_t *)malloc(bytes);
+    if (!pixels) {
+        (void)fprintf(stderr,
+                      "visual catalog: out of memory for %s; using existing renderer\n",
+                      path);
+        fclose(file);
+        return 0;
+    }
+    const size_t read = fread(pixels, 1, bytes, file);
+    const int has_extra = fgetc(file);
+    fclose(file);
+    if (read != bytes || has_extra != EOF) {
+        (void)fprintf(stderr,
+                      "visual catalog: truncated/extra data in %s; using existing renderer\n",
+                      path);
+        free(pixels);
+        return 0;
+    }
+    sheet->pixels = pixels;
+    sheet->width = width;
+    sheet->height = height;
+    sheet->bytes = bytes;
+    sheet->status = 1;
+    return 1;
+}
+
+int voxel_renderer_enable_visual_catalog(const char *directory) {
+    if (!directory || !directory[0] || strlen(directory) >=
+        sizeof(visual_catalog_directory)) return 0;
+    voxel_renderer_disable_visual_catalog();
+    (void)snprintf(visual_catalog_directory, sizeof(visual_catalog_directory),
+                   "%s", directory);
+    visual_catalog_enabled = 1;
+    return 1;
+}
+
+void voxel_renderer_disable_visual_catalog(void) {
+    free(visual_ui_sheet.pixels);
+    free(visual_item_sheet.pixels);
+    free(visual_font_sheet.pixels);
+    free(visual_environment_sheet.pixels);
+    free(visual_particle_sheet.pixels);
+    memset(&visual_ui_sheet, 0, sizeof(visual_ui_sheet));
+    memset(&visual_item_sheet, 0, sizeof(visual_item_sheet));
+    memset(&visual_font_sheet, 0, sizeof(visual_font_sheet));
+    memset(&visual_environment_sheet, 0, sizeof(visual_environment_sheet));
+    memset(&visual_particle_sheet, 0, sizeof(visual_particle_sheet));
+    voxel_sky_set_catalog_environment(NULL, 0, 0);
+    visual_catalog_enabled = 0;
+    visual_catalog_directory[0] = '\0';
+}
+
+uint32_t voxel_renderer_visual_catalog_bytes(void) {
+    const size_t bytes = visual_ui_sheet.bytes + visual_item_sheet.bytes +
+                         visual_font_sheet.bytes +
+                         visual_environment_sheet.bytes +
+                         visual_particle_sheet.bytes;
+    return bytes > UINT32_MAX ? UINT32_MAX : (uint32_t)bytes;
+}
+
+static int visual_ensure_ui(void) {
+    return visual_catalog_enabled &&
+           visual_sheet_load(&visual_ui_sheet, "minenano-ui.pam", 128, 64);
+}
+
+static int visual_ensure_items(void) {
+    return visual_catalog_enabled &&
+           visual_sheet_load(&visual_item_sheet, "minenano-items.pam", 256, 96);
+}
+
+static int visual_ensure_font(void) {
+    return visual_catalog_enabled &&
+           visual_sheet_load(&visual_font_sheet, "minenano-font.pam", 128, 48);
+}
+
+static int visual_ensure_environment(void) {
+    return visual_catalog_enabled &&
+           visual_sheet_load(&visual_environment_sheet,
+                             "minenano-environment.pam", 128, 48);
+}
+
+static int visual_ensure_particles(void) {
+    return visual_catalog_enabled &&
+           visual_sheet_load(&visual_particle_sheet,
+                             "minenano-particles.pam", 128, 48);
+}
+
+static uint32_t visual_pixel(const VisualSheet *sheet, unsigned tile,
+                             int columns, int cell, int sx, int sy,
+                             uint32_t tint) {
+    const int x = (int)(tile % (unsigned)columns) * cell + sx;
+    const int y = (int)(tile / (unsigned)columns) * cell + sy;
+    const size_t offset = ((size_t)y * (size_t)sheet->width + (size_t)x) * 4u;
+    const uint8_t *const p = sheet->pixels + offset;
+    if (p[3] < 128) return UINT32_MAX;
+    if (tint != 0u) {
+        return ((((uint32_t)p[0] * ((tint >> 16) & 255u) / 255u) << 16) |
+                (((uint32_t)p[1] * ((tint >> 8) & 255u) / 255u) << 8) |
+                ((uint32_t)p[2] * (tint & 255u) / 255u));
+    }
+    return ((uint32_t)p[0] << 16) | ((uint32_t)p[1] << 8) | p[2];
+}
+
+static void visual_draw_tile(Fbdev *fb, const VisualSheet *sheet,
+                             unsigned tile, int columns, int cell,
+                             int x, int y, int width, int height,
+                             uint32_t tint) {
+    if (!sheet->pixels || width <= 0 || height <= 0) return;
+    for (int dy = 0; dy < height; ++dy) {
+        const int py = y + dy;
+        if (py < 0 || py >= fb->height) continue;
+        uint32_t *const row = fb->pixels + (size_t)py * (size_t)fb->width;
+        const int sy = dy * cell / height;
+        for (int dx = 0; dx < width; ++dx) {
+            const int px = x + dx;
+            if (px < 0 || px >= fb->width) continue;
+            const uint32_t color = visual_pixel(sheet, tile, columns, cell,
+                                               dx * cell / width, sy, tint);
+            if (color != UINT32_MAX) row[px] = color;
+        }
+    }
+}
+
+static int visual_draw_panel(Fbdev *fb, int x, int y, int width, int height) {
+    if (!visual_ensure_ui()) return 0;
+    for (int dy = 0; dy < height; dy += 16)
+        for (int dx = 0; dx < width; dx += 16)
+            visual_draw_tile(fb, &visual_ui_sheet, 0, 8, 16, x + dx, y + dy,
+                             width - dx < 16 ? width - dx : 16,
+                             height - dy < 16 ? height - dy : 16, 0u);
+    return 1;
+}
+
+static int visual_draw_ui_asset(Fbdev *fb, unsigned tile, int x, int y,
+                                int width, int height) {
+    if (!visual_ensure_ui()) return 0;
+    visual_draw_tile(fb, &visual_ui_sheet, tile, 8, 16, x, y, width, height,
+                     0u);
+    return 1;
+}
+
+static int visual_draw_font_character(Fbdev *fb, int x, int y, char character,
+                                      uint32_t color, int scale) {
+    if (!visual_ensure_font()) return 0;
+    if (character >= 'a' && character <= 'z')
+        character = (char)(character - 'a' + 'A');
+    if (character < ' ' || character > '~') return 0;
+    const unsigned tile = (unsigned)(character - ' ');
+    /* The generated source sheet mirrors the embedded 3x5 HUD metrics. */
+    for (int row = 0; row < 5; ++row)
+        for (int col = 0; col < 3; ++col) {
+            const int sx = 2 + col;
+            const int sy = 1 + row;
+            if (visual_pixel(&visual_font_sheet, tile, 16, 8, sx, sy, 0u) ==
+                UINT32_MAX) continue;
+            for (int oy = 0; oy < scale; ++oy) {
+                const int py = y + row * scale + oy;
+                if (py < 0 || py >= fb->height) continue;
+                uint32_t *const pixels =
+                    fb->pixels + (size_t)py * (size_t)fb->width;
+                for (int ox = 0; ox < scale; ++ox) {
+                    const int px = x + col * scale + ox;
+                    if (px >= 0 && px < fb->width) pixels[px] = color;
+                }
+            }
+        }
+    return 1;
 }
 
 /* Materials whose atlas detail layer is neutral — grass and foliage, the two
@@ -1356,6 +1645,10 @@ static void draw_text(Fbdev *fb, int x, int y, const char *text,
             x += 4 * scale;
             continue;
         }
+        if (visual_draw_font_character(fb, x, y, *cursor, color, scale)) {
+            x += 4 * scale;
+            continue;
+        }
         const uint8_t *glyph = glyph_for(*cursor);
         if (glyph) {
             for (int row = 0; row < 5; ++row)
@@ -1449,7 +1742,8 @@ static const uint32_t TEXT_GOOD = 0x75ff88;
 static const uint32_t TEXT_BAD = 0xff8080;
 
 static void draw_panel(Fbdev *fb, int left, int top, int width, int height) {
-    rectangle(fb, left, top, width, height, PANEL_BG);
+    if (!visual_draw_panel(fb, left, top, width, height))
+        rectangle(fb, left, top, width, height, PANEL_BG);
     rectangle(fb, left, top, width, 2, PANEL_EDGE);
     rectangle(fb, left, top + height - 2, width, 2, PANEL_EDGE);
     rectangle(fb, left, top, 2, height, PANEL_EDGE);
@@ -1590,7 +1884,10 @@ static void draw_hotbar(Fbdev *fb, const Game *game) {
            bar even when it is outside the nine assigned shortcuts. */
         const uint8_t id = (!selected_in_bar && i == slots - 1)
                                ? game->selected_block : game->hotbar[i];
-        rectangle(fb, x, top, slot_width, 20, 0x15202a);
+        if (!visual_draw_ui_asset(fb,
+                                  id == game->selected_block ? 3u : 2u,
+                                  x, top, slot_width, 20))
+            rectangle(fb, x, top, slot_width, 20, 0x15202a);
         const uint32_t border = id == game->selected_block ? TEXT_GOLD : 0x6c7981;
         rectangle(fb, x, top, slot_width, 1, border);
         rectangle(fb, x, top + 19, slot_width, 1, border);
@@ -1703,6 +2000,20 @@ static void draw_perf_overlay(Fbdev *fb, const Game *game) {
                  (unsigned)game->perf_stall_frames);
         draw_text_bar(fb, 6, 60, line, TEXT_BAD, 1);
     }
+    /* microSD traffic since the last refresh, plus the session's worst
+       single operation and what it was: the answer to "was it the card?". */
+    snprintf(line, sizeof(line), "IO R%.1f W%.1f F%.1fMS",
+             (double)game->perf_io_read_ms, (double)game->perf_io_write_ms,
+             (double)game->perf_io_fsync_ms);
+    draw_text_bar(fb, 6, 74, line, TEXT_GOOD, 1);
+    snprintf(line, sizeof(line), "N%u/%u/%u MAX %s %.0fMS",
+             (unsigned)(game->perf_io_reads < 0 ? 0 : game->perf_io_reads),
+             (unsigned)(game->perf_io_writes < 0 ? 0 : game->perf_io_writes),
+             (unsigned)(game->perf_io_fsyncs < 0 ? 0 : game->perf_io_fsyncs),
+             game_io_op_name(game->perf_io_max_kind),
+             (double)game->perf_io_max_ms);
+    draw_text_bar(fb, 6, 88, line,
+                 game->perf_io_max_ms > 33.0f ? TEXT_BAD : TEXT_GOOD, 1);
 }
 
 static void draw_menu(Fbdev *fb, const Game *game) {
@@ -1742,8 +2053,10 @@ static void draw_menu(Fbdev *fb, const Game *game) {
         const int row_top = top + 26 + i * row_height;
         const int selected = i == game->menu_index;
         if (selected) {
-            rectangle(fb, left + 6, row_top - 1, panel_width - 12, row_height - 2,
-                      0x24313d);
+            if (!visual_draw_ui_asset(fb, 5u, left + 6, row_top - 1,
+                                      panel_width - 12, row_height - 2))
+                rectangle(fb, left + 6, row_top - 1, panel_width - 12,
+                          row_height - 2, 0x24313d);
             draw_text(fb, left + 8, row_top, ">", TEXT_GOLD, scale);
         }
         draw_text(fb, left + 18, row_top, menu_labels[i],
@@ -1789,8 +2102,10 @@ static void draw_main_menu(Fbdev *fb, const Game *game) {
         const int row_top = top + i * row_height;
         const int selected = i == game->main_menu_index;
         if (selected) {
-            rectangle(fb, left, row_top - 2, panel_width, row_height - 3,
-                      0x24313d);
+            if (!visual_draw_ui_asset(fb, 5u, left, row_top - 2, panel_width,
+                                      row_height - 3))
+                rectangle(fb, left, row_top - 2, panel_width, row_height - 3,
+                          0x24313d);
             draw_text(fb, left + 2, row_top, ">", TEXT_GOLD, scale);
         }
         const char *label = "";
@@ -1859,6 +2174,30 @@ static uint8_t material_icon_block(uint8_t item_id) {
     }
 }
 
+static unsigned material_catalog_icon(uint8_t item_id) {
+    switch (item_id) {
+    case ITEM_COAL: return 27;
+    case ITEM_DIAMOND: return 31;
+    case ITEM_REDSTONE_DUST: return 32;
+    case ITEM_LAPIS_LAZULI: return 33;
+    case ITEM_IRON_INGOT: return 29;
+    case ITEM_GOLD_INGOT: return 30;
+    case ITEM_STICK: return 26;
+    case ITEM_FLINT: return 34;
+    default: return UINT32_MAX;
+    }
+}
+
+static void draw_material_icon(Fbdev *fb, int x, int y, uint8_t item_id) {
+    const unsigned tile = material_catalog_icon(item_id);
+    if (tile != UINT32_MAX && visual_ensure_items()) {
+        visual_draw_tile(fb, &visual_item_sheet, tile, 16, 16, x, y, 16, 16,
+                         0u);
+        return;
+    }
+    draw_item_icon(fb, x + 2, y + 2, material_icon_block(item_id));
+}
+
 /* Material names come from the game's own table so there is one list, not two
    that can drift. The "ITEM" fallback is kept for an id the material
    vocabulary does not cover. */
@@ -1874,9 +2213,12 @@ static unsigned recipe_inventory_count(const Game *game,
                : game->material_inventory[ingredient->id];
 }
 
-static uint8_t recipe_preview_block(const RecipeIngredient *ingredient) {
-    if (ingredient->kind == RECIPE_BLOCK) return ingredient->id;
-    return material_icon_block(ingredient->id);
+static void draw_recipe_icon(Fbdev *fb, int x, int y,
+                             const RecipeIngredient *ingredient) {
+    if (ingredient->kind == RECIPE_MATERIAL)
+        draw_material_icon(fb, x, y, ingredient->id);
+    else
+        draw_item_icon(fb, x, y, ingredient->id);
 }
 
 static const struct {
@@ -2004,7 +2346,7 @@ static void draw_inventory_items(Fbdev *fb, const Game *game, int left, int top,
         const uint32_t edge = count > 0 ? 0x56636b : 0x2c3740;
         rectangle(fb, x, y, entry_width, 1, edge);
         rectangle(fb, x, y + entry_height - 6, entry_width, 1, edge);
-        draw_item_icon(fb, x + 5, y + 7, material_icon_block(id));
+        draw_material_icon(fb, x + 1, y + 3, id);
         draw_text(fb, x + 18, y + 4, inventory_materials[i].name,
                   count > 0 ? TEXT_WHITE : 0x6b7680, 1);
         char value[16];
@@ -2056,7 +2398,7 @@ static void draw_inventory_craft(Fbdev *fb, const Game *game, int left, int top,
             const RecipeIngredient *ingredient =
                 &recipe->ingredients[recipe->pattern[slot] - 1];
             rectangle(fb, x + 1, y + 1, cell - 2, cell - 2, 0x394653);
-            draw_item_icon(fb, x + 3, y + 3, recipe_preview_block(ingredient));
+            draw_recipe_icon(fb, x + 1, y + 1, ingredient);
         }
     }
     const int arrow_x = grid_x + grid_size + 12;
@@ -2067,8 +2409,7 @@ static void draw_inventory_craft(Fbdev *fb, const Game *game, int left, int top,
         draw_number(fb, out_x + 12, grid_y + 20, recipe->output_count,
                     TEXT_WHITE);
     } else if (recipe->output_kind == RECIPE_MATERIAL) {
-        draw_item_icon(fb, out_x, grid_y + 16,
-                       material_icon_block(recipe->output_id));
+        draw_material_icon(fb, out_x - 2, grid_y + 14, recipe->output_id);
         draw_number(fb, out_x + 12, grid_y + 20, recipe->output_count,
                     TEXT_WHITE);
     } else {
@@ -2645,6 +2986,9 @@ static int cast_lod1_impl(const Game *game, float rx, float ry, float rz,
             }
         }
         LOD_STAT(1, 1);
+#ifdef MINENANO_TESTING
+        if (water_recast_active) LOD_STAT_RAY(water_recast_lod1_cells);
+#endif
         /* Past this distance the shading has already clamped to MAX_FOG. The
            step is still counted: with the cap OFF these counters are the pool
            the cap could remove (lod1_fog_steps_down is 0 with the cap ON by
@@ -2668,6 +3012,9 @@ static int cast_lod1_impl(const Game *game, float rx, float ry, float rz,
         uint8_t cell;
         const int chunk_x = cx / LOD1_CHUNK_CELLS_X;
         const int chunk_z = cz / LOD1_CHUNK_CELLS_Z;
+#ifdef MINENANO_TESTING
+        debug_lod1_note_chunk(chunk_x, chunk_z);
+#endif
         if (use_probe_cache && chunk_x == view_chunk_x &&
             chunk_z == view_chunk_z && view_cells != NULL) {
             /* Fast path: same chunk as the last step - index the array
@@ -2718,7 +3065,24 @@ static int cast_lod1_impl(const Game *game, float rx, float ry, float rz,
             *hit_bz = cz * LOD1_CELL;
             return 1;
         }
-        if (cell != BLOCK_AIR && !(pass_water && block_is_water(cell))) {
+        int solid_cell =
+            cell != BLOCK_AIR && !(pass_water && block_is_water(cell));
+        /* LOD1 normally stops on the first non-air block ID, while LOD0 also
+           tests cutout texel alpha and keeps marching through transparent
+           texels. Match that contract here: otherwise an alpha-zero texel
+           (whose stored RGB is black) is shaded as an opaque black surface
+           at the streaming boundary. Use the actual coarse-cell entry point
+           and face so the atlas sample agrees with shade_hit(). */
+        if (solid_cell && atlas_loaded && atlas_is_rgba &&
+            block_is_cutout(cell)) {
+            int tex_x = 0, tex_y = 0;
+            face_uv(game, rx, ry, rz, entered_axis,
+                    travelled * lod1_cell_f, &tex_x, &tex_y);
+            if (atlas_alpha(tile_for_block(cell, entered_axis, entered_step),
+                            tex_x, tex_y) < 128)
+                solid_cell = 0;
+        }
+        if (solid_cell) {
             *block = cell;
             *face_axis = entered_axis;
             *face_step = entered_step;
@@ -5023,6 +5387,11 @@ static uint32_t shade_hit(const Game *game, const VoxelSkyFrame *sky,
                           int use_texture, uint8_t id, int face_axis,
                           int face_step, float distance, int hit_bx, int hit_by,
                           int hit_bz, float rx, float ry, float rz) {
+#ifdef MINENANO_TESTING
+    if (id == BLOCK_UNLOADED &&
+        unloaded_diagnostic_mode == VOXEL_UNLOADED_DIAG_MAGENTA)
+        return 0xFF00FFu;
+#endif
     /* SHADE_REST profile classes (counts only; colours untouched). */
     if (id == BLOCK_UNLOADED) LOD_STAT_RAY(sh_haze);
     else if (block_is_water(id)) LOD_STAT_RAY(sh_water);
@@ -5049,7 +5418,13 @@ static uint32_t shade_hit(const Game *game, const VoxelSkyFrame *sky,
             {
                 uint32_t fc = sky->fog_color;
                 const float vf = void_factor(hit_by);
-                if (vf > 0.0f) {
+                if (vf > 0.0f
+#ifdef MINENANO_TESTING
+                    && (id != BLOCK_UNLOADED ||
+                        unloaded_diagnostic_mode !=
+                            VOXEL_UNLOADED_DIAG_NO_VOID_DARKENING)
+#endif
+                ) {
                     int wgt = (int)(vf * 256.0f);
                     if (wgt < 0) wgt = 0;
                     if (wgt > 256) wgt = 256;
@@ -5191,6 +5566,11 @@ static uint32_t shade_hit(const Game *game, const VoxelSkyFrame *sky,
     float fog = fog_amount(distance);
     Color base;
     int tx = 0, ty = 0;
+#ifdef MINENANO_TESTING
+    unsigned debug_tile = UINT32_MAX;
+    int debug_alpha = 255;
+    Color debug_texel = {0, 0, 0};
+#endif
     if (id == BLOCK_UNLOADED) {
         /* The ray ran out of data before it ran out of world: the detailed
            window ended, or the distant cache has not reached this cell. What
@@ -5232,7 +5612,13 @@ static uint32_t shade_hit(const Game *game, const VoxelSkyFrame *sky,
 #endif
         {
             const float vf = void_factor(hit_by);
-            if (vf > 0.0f) {
+            if (vf > 0.0f
+#ifdef MINENANO_TESTING
+                && (id != BLOCK_UNLOADED ||
+                    unloaded_diagnostic_mode !=
+                        VOXEL_UNLOADED_DIAG_NO_VOID_DARKENING)
+#endif
+            ) {
                 int wgt = (int)(vf * 256.0f);
                 if (wgt < 0) wgt = 0;
                 if (wgt > 256) wgt = 256;
@@ -5277,6 +5663,13 @@ static uint32_t shade_hit(const Game *game, const VoxelSkyFrame *sky,
         }
         const unsigned face_tile = tile_for_block(id, face_axis, face_step);
         base = atlas_sample(face_tile, tx, ty);
+#ifdef MINENANO_TESTING
+        if (testing_shade_pixel_probe) {
+            debug_tile = face_tile;
+            debug_alpha = atlas_alpha(face_tile, tx, ty);
+            debug_texel = base;
+        }
+#endif
         /* Progressive mining cracks: one extra atlas lookup on the
            targeted face, blended as a dark overlay. */
         if (game->mining_progress > 0.0f &&
@@ -5352,6 +5745,10 @@ static uint32_t shade_hit(const Game *game, const VoxelSkyFrame *sky,
     }
     SH_T0();
     uint32_t color = shade(base, light, fog, sky->fog_color);
+#ifdef MINENANO_TESTING
+    const uint32_t debug_pre_void = color;
+    float debug_void_factor = 0.0f;
+#endif
     /* Target block outline: darken the sampled border pixels. */
     if (game->target_x >= 0 && hit_bx == game->target_x &&
         hit_by == game->target_y && hit_bz == game->target_z && textured &&
@@ -5363,6 +5760,9 @@ static uint32_t shade_hit(const Game *game, const VoxelSkyFrame *sky,
        darkens fog, tint and outline alike. y>=16 is a no-op (0px above). */
     {
         const float vf = void_factor(hit_by);
+#ifdef MINENANO_TESTING
+        debug_void_factor = vf;
+#endif
         if (vf > 0.0f) {
             int wgt = (int)(vf * 256.0f);
             if (wgt < 0) wgt = 0;
@@ -5370,8 +5770,52 @@ static uint32_t shade_hit(const Game *game, const VoxelSkyFrame *sky,
             color = lerp_rgb(color, 0x000000u, wgt);
         }
     }
+#ifdef MINENANO_TESTING
+    if (testing_shade_pixel_probe) {
+        (void)fprintf(stderr,
+                      "  shade: block=%u world=(%d,%d,%d) face=%d/%d "
+                      "textured=%d tile=%u uv=(%d,%d) alpha=%d "
+                      "texel=#%02x%02x%02x base=#%02x%02x%02x "
+                      "light=%.5f fog=%.5f void=%.5f pre=#%06x final=#%06x\n",
+                      (unsigned)id, hit_bx, hit_by, hit_bz, face_axis, face_step,
+                      textured, debug_tile, tx, ty, debug_alpha,
+                      debug_texel.r, debug_texel.g, debug_texel.b,
+                      base.r, base.g, base.b, (double)light, (double)fog,
+                      (double)debug_void_factor,
+                      (unsigned)(debug_pre_void & 0xFFFFFFu),
+                      (unsigned)(color & 0xFFFFFFu));
+    }
+#endif
     SH_TACC(ns_sh_core);
     return color;
+}
+
+static unsigned visual_particle_tile(uint8_t block_id) {
+    switch (block_id) {
+        case BLOCK_STONE:
+        case BLOCK_COBBLESTONE:
+        case BLOCK_COAL_ORE:
+        case BLOCK_IRON_ORE:
+        case BLOCK_GOLD_ORE:
+        case BLOCK_DIAMOND_ORE:
+            return 0u; /* stone_chip */
+        case BLOCK_DIRT:
+        case BLOCK_GRASS:
+            return 1u; /* dirt_chip */
+        case BLOCK_WOOD:
+        case BLOCK_PLANKS:
+            return 2u; /* wood_chip */
+        case BLOCK_LEAVES:
+        case BLOCK_BIRCH_LEAVES:
+        case BLOCK_SPRUCE_LEAVES:
+            return 3u; /* leaf_chip */
+        case BLOCK_SAND:
+            return 4u; /* sand_grain */
+        case BLOCK_GRAVEL:
+            return 5u; /* gravel_chip */
+        default:
+            return UINT32_MAX;
+    }
 }
 
 /* Projects one cosmetic fragment through the same camera basis as the world,
@@ -5457,13 +5901,34 @@ static void draw_break_particles(uint32_t *target, int w, int h,
            belongs to the block it came from. */
         const unsigned tile = tile_for_block(p->block_id, 2, 1);
         const uint32_t salt = game->seed ^ (uint32_t)(i * 0x9e3779b1u);
-        const int tx = (int)((salt >> 8) & 15u);
-        const int ty = (int)((salt >> 12) & 15u);
+        int tx = (int)((salt >> 8) & 15u);
+        int ty = (int)((salt >> 12) & 15u);
         /* A fragment of a tinted material wears the same colormap multiply the
            face it came off wore, overhang and all: it has no biome of its own —
            it is one or two pixels of debris — so it wears the default one,
            exactly as the held cube and the icons do. */
-        const Color sample = tinted_texel(p->block_id, tile, tx, ty);
+        Color sample;
+        unsigned particle_tile = visual_particle_tile(p->block_id);
+        int sampled_catalog_particle = 0;
+        if (particle_tile != UINT32_MAX && visual_ensure_particles()) {
+            uint32_t rgba = UINT32_MAX;
+            uint32_t probe_salt = salt;
+            for (int attempt = 0; attempt < 16 && rgba == UINT32_MAX;
+                 ++attempt) {
+                tx = (int)((probe_salt >> 8) & 15u);
+                ty = (int)((probe_salt >> 12) & 15u);
+                rgba = visual_pixel(&visual_particle_sheet, particle_tile, 8,
+                                    16, tx, ty, 0u);
+                probe_salt = probe_salt * 1664525u + 1013904223u;
+            }
+            if (rgba != UINT32_MAX) {
+                sample = (Color){(uint8_t)(rgba >> 16),
+                                 (uint8_t)(rgba >> 8), (uint8_t)rgba};
+                sampled_catalog_particle = 1;
+            }
+        }
+        if (!sampled_catalog_particle)
+            sample = tinted_texel(p->block_id, tile, tx, ty);
         /* Fade the fragment over the last third of its life. */
         const float life = p->age / (p->lifetime > 0.0f ? p->lifetime : 1.0f);
         int weight = 256;
@@ -5644,6 +6109,9 @@ static void draw_loading_screen(Fbdev *fb, const Game *game) {
 }
 
 void voxel_renderer_draw(Fbdev *fb, const Game *game) {
+#ifdef MINENANO_TESTING
+    const int testing_draw_frame = testing_renderer_draw_serial++;
+#endif
     /* The startup menu is a full-screen title: no world is resident yet, so
        rendering it would only show haze and waste a frame. */
     if (game->main_menu) {
@@ -5681,6 +6149,12 @@ void voxel_renderer_draw(Fbdev *fb, const Game *game) {
     uint32_t *const target = native ? fb->pixels : render_buffer;
     VoxelSkyFrame sky;
     voxel_sky_prepare(game->day_phase, &sky);
+    if (visual_catalog_enabled && visual_ensure_environment())
+        voxel_sky_set_catalog_environment(visual_environment_sheet.pixels,
+                                          visual_environment_sheet.width,
+                                          visual_environment_sheet.height);
+    else
+        voxel_sky_set_catalog_environment(NULL, 0, 0);
 
     const float cos_p = cosf(game->pitch);
     const float sin_p = sinf(game->pitch);
@@ -5791,7 +6265,15 @@ void voxel_renderer_draw(Fbdev *fb, const Game *game) {
                 const char *spec = getenv("MINENANO_DEBUG_PIXEL");
                 if (spec) (void)sscanf(spec, "%d,%d", &dbg_px, &dbg_py);
             }
-            const int dbg_here = (x == dbg_px && y == dbg_py);
+            static int dbg_frame = -2;
+            if (dbg_frame == -2) {
+                dbg_frame = -1;
+                const char *frame_spec = getenv("MINENANO_DEBUG_RENDER_FRAME");
+                if (frame_spec) dbg_frame = atoi(frame_spec);
+            }
+            const int dbg_here = (x == dbg_px && y == dbg_py &&
+                                  (dbg_frame < 0 ||
+                                   dbg_frame == testing_draw_frame));
             if (dbg_here) {
                 WorldColumnView dbg_view;
                 const int dbg_resident =
@@ -5820,10 +6302,14 @@ void voxel_renderer_draw(Fbdev *fb, const Game *game) {
                 lod_shade_detail && (((x + y * w) & 63) == 0);
 #endif
             if (hit) {
+#ifdef MINENANO_TESTING
+                testing_shade_pixel_probe = dbg_here;
+#endif
                 color = shade_hit(game, &sky, use_texture, id, face_axis,
                                   face_step, distance, hit_bx, hit_by, hit_bz,
                                   rx, ry, rz);
 #ifdef MINENANO_TESTING
+                testing_shade_pixel_probe = 0;
                 if (dbg_here)
                     (void)fprintf(stderr, "  pixel(%d,%d): colour #%06x\n", x,
                                   y, (unsigned)(color & 0xffffffu));
@@ -5925,6 +6411,11 @@ void voxel_renderer_draw(Fbdev *fb, const Game *game) {
             PROF_LEAVE_SHADE();
             if (underwater) color = lerp_rgb(color, UNDERWATER, 107);
             row[x] = color;
+#ifdef MINENANO_TESTING
+            if (lod_source_enabled || lod_land_enabled ||
+                unloaded_diagnostic_mode != VOXEL_UNLOADED_DIAG_OFF)
+                unloaded_ray_ry[(size_t)y * (size_t)w + (size_t)x] = ry;
+#endif
             rx += rt_step_x;
             rz += rt_step_z;
         }
@@ -6580,5 +7071,46 @@ int voxel_renderer_debug_cast(const Game *game, float rx, float ry, float rz,
                               int *hit_by, int *hit_bz) {
     return cast(game, rx, ry, rz, pass_water, NULL, block, face_axis, face_step,
                 distance, hit_bx, hit_by, hit_bz);
+}
+
+int voxel_renderer_debug_lod1_cell_opaque(const Game *game, uint8_t block,
+                                          float rx, float ry, float rz,
+                                          int block_x, int block_y,
+                                          int block_z) {
+    if (!game || !atlas_loaded || !atlas_is_rgba || !block_is_cutout(block))
+        return 1;
+    const float origin[3] = {game->x, game->y, game->z};
+    const float direction[3] = {rx, ry, rz};
+    const float low[3] = {(float)block_x, (float)block_y, (float)block_z};
+    const float high[3] = {low[0] + (float)LOD1_CELL,
+                           low[1] + (float)LOD1_CELL,
+                           low[2] + (float)LOD1_CELL};
+    float enter = -1.0e30f, leave = 1.0e30f;
+    int axis = -1;
+    for (int a = 0; a < 3; ++a) {
+        if (direction[a] == 0.0f) {
+            if (origin[a] < low[a] || origin[a] > high[a]) return 0;
+            continue;
+        }
+        float near_t = (low[a] - origin[a]) / direction[a];
+        float far_t = (high[a] - origin[a]) / direction[a];
+        if (near_t > far_t) {
+            const float swap = near_t;
+            near_t = far_t;
+            far_t = swap;
+        }
+        /* The production DDA resolves exact corner ties in Z, then Y, then X. */
+        if (near_t >= enter) {
+            enter = near_t;
+            axis = a;
+        }
+        if (far_t < leave) leave = far_t;
+    }
+    if (axis < 0 || leave < fmaxf(enter, 0.0f)) return 0;
+    if (enter < 0.0f) return 1;
+    const int step = direction[axis] > 0.0f ? 1 : -1;
+    int tx = 0, ty = 0;
+    face_uv(game, rx, ry, rz, axis, enter, &tx, &ty);
+    return atlas_alpha(tile_for_block(block, axis, step), tx, ty) >= 128;
 }
 #endif

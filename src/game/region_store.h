@@ -26,6 +26,33 @@ typedef enum {
 
 typedef struct RegionStore RegionStore;
 
+/* I/O accounting, for the SD scheduler phase (docs/SD_IO_SCHEDULER_REPORT).
+   Every timed value is wall-clock nanoseconds spent inside the operation;
+   counts are operation counts. `fsync` covers every sync_file call (column
+   commits and region creation alike); `write` is measured around the whole
+   storage call so it includes its fsync — use `fsync` to split them.
+   `max_stall` tracks the single slowest operation and its kind
+   (0=read, 1=write, 2=fsync, 3=open). All fields are cumulative until
+   drained; timing overhead is two clock reads per operation. */
+typedef struct {
+    uint64_t read_ns;
+    uint64_t write_ns;
+    uint64_t fsync_ns;
+    uint64_t open_ns;
+    uint64_t reads;
+    uint64_t writes;
+    uint64_t fsyncs;
+    uint64_t opens;
+    uint64_t max_stall_ns;
+    int max_stall_kind;
+} RegionIoStats;
+
+/* Adds this handle's counters into `acc` and zeroes them. Called by the
+   owner before closing/switching handles and when polling totals, so no
+   operation is lost or double-counted. Either pointer may be NULL (no-op
+   for a NULL store so failed opens stay safe to pass). */
+void region_store_drain_io_stats(RegionStore *store, RegionIoStats *acc);
+
 /* Lifetime: one open region handle (world.c swaps regions while streaming). */
 RegionStatus region_store_open(const char *save_root, int region_x,
                                int region_z, RegionStore **out);

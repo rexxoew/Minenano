@@ -8,7 +8,14 @@
 #include <string.h>
 #include <time.h>
 
-/* The substep-streaming A/B (task §8). DIAGNOSTIC ONLY.
+/* The substep-streaming A/B (task §8) and its decision gate.
+ *
+ * The gate at the end of `main` exits non-zero if either premise the §8
+ * refusal rests on stops holding: the one-unit-per-frame policy must not block
+ * the player less than the shipping one during the walk, and the shipping
+ * policy must make the window resident in strictly fewer frames. A failure
+ * means the decision recorded in docs/UX_GAMEPLAY_REVIEW_APPLIED.md §8 has to
+ * be re-opened; the numbers above the verdict are the evidence for it.
  *
  * `src/main.c` runs a fixed-step loop of up to MAX_SUBSTEPS simulation steps
  * per frame and calls `game_load_progress()` once per step. Each call advances
@@ -290,9 +297,54 @@ int main(int argc, char **argv) {
                  (double)b.frames * render_ns / 1e9,
                  100.0 * (double)b.blocked_frames / (double)b.frames);
 
+    /* --- The §8 decision gate ---------------------------------------------
+     * docs/UX_GAMEPLAY_REVIEW_APPLIED.md §8 kept `game_load_progress()` inside
+     * the substep loop and refused the one-unit-per-frame policy on two
+     * measured grounds. This pins both, so a change that invalidates either
+     * premise fails the suite and forces the decision to be re-opened:
+     *
+     *   1. the alternative removes no gameplay stall — during the walk it
+     *      must not block the player less often than the shipping policy;
+     *   2. it costs boot time — the shipping policy must make the window
+     *      resident in strictly fewer frames than the alternative.
+     *
+     * Both arms also have to have reached readiness at all, so a boot that
+     * never finishes cannot pass by comparing two zeroes. Exit 1 on failure.
+     */
+    const int ready_both = a.reached_ready && b.reached_ready;
+    const int a_resident_faster = ready_both && a.ready_frame < b.ready_frame;
+    const int b_no_stall_win = b.blocked_frames >= a.blocked_frames;
+    const int gate_ok = ready_both && a_resident_faster && b_no_stall_win;
+    (void)printf("\nsubstep streaming gate: %s (ready A=%llu B=%llu frames; "
+                 "walk blocked A=%llu B=%llu frames)\n",
+                 gate_ok ? "PASS" : "FAIL",
+                 (unsigned long long)a.ready_frame,
+                 (unsigned long long)b.ready_frame,
+                 (unsigned long long)a.blocked_frames,
+                 (unsigned long long)b.blocked_frames);
+    if (!ready_both) {
+        (void)printf("  FAIL: an arm never made the window resident "
+                     "(A=%llu B=%llu frames); the harness cannot decide, "
+                     "re-open §8.\n",
+                     (unsigned long long)a.ready_frame,
+                     (unsigned long long)b.ready_frame);
+    } else if (!a_resident_faster) {
+        (void)printf("  FAIL: the one-unit-per-frame policy is no longer "
+                     "slower to become resident (A=%llu B=%llu frames); "
+                     "re-open §8.\n",
+                     (unsigned long long)a.ready_frame,
+                     (unsigned long long)b.ready_frame);
+    } else if (!b_no_stall_win) {
+        (void)printf("  FAIL: the one-unit-per-frame policy blocked the "
+                     "player less than the shipping policy (A=%llu B=%llu "
+                     "frames); re-open §8.\n",
+                     (unsigned long long)a.blocked_frames,
+                     (unsigned long long)b.blocked_frames);
+    }
+
     run_free(&a);
     run_free(&b);
     game_free(&ga);
     game_free(&gb);
-    return 0;
+    return gate_ok ? 0 : 1;
 }

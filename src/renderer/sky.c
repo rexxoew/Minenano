@@ -50,6 +50,39 @@ void voxel_sky_get_stats(SkyStats *out) {
 static uint8_t cloud_field[CLOUD_TILE_CELLS * CLOUD_TILE_CELLS];
 static uint32_t cloud_field_seed;
 static int cloud_field_ready;
+static const uint8_t *catalog_environment_rgba;
+static int catalog_environment_width;
+static int catalog_environment_height;
+
+void voxel_sky_set_catalog_environment(const uint8_t *rgba, int width,
+                                       int height) {
+    if (!rgba || width != 128 || height != 48) {
+        catalog_environment_rgba = NULL;
+        catalog_environment_width = 0;
+        catalog_environment_height = 0;
+        return;
+    }
+    catalog_environment_rgba = rgba;
+    catalog_environment_width = width;
+    catalog_environment_height = height;
+}
+
+static int catalog_environment_pixel(unsigned tile, int x, int y,
+                                     uint32_t *color, float *opacity) {
+    if (!catalog_environment_rgba || catalog_environment_width != 128 ||
+        catalog_environment_height != 48 || tile >= 24u || x < 0 || x >= 16 ||
+        y < 0 || y >= 16)
+        return 0;
+    const size_t sx = (size_t)(tile % 8u) * 16u + (size_t)x;
+    const size_t sy = (size_t)(tile / 8u) * 16u + (size_t)y;
+    const uint8_t *const pixel = catalog_environment_rgba +
+        (sy * 128u + sx) * 4u;
+    if (pixel[3] < 128) return 0;
+    *color = ((uint32_t)pixel[0] << 16) | ((uint32_t)pixel[1] << 8) |
+             (uint32_t)pixel[2];
+    *opacity = (float)pixel[3] * (1.0f / 255.0f);
+    return 1;
+}
 
 static uint32_t lerp_rgb(uint32_t from, uint32_t to, float weight) {
     if (weight < 0.0f) weight = 0.0f;
@@ -128,7 +161,11 @@ void voxel_sky_prepare(float day_phase, VoxelSkyFrame *frame) {
     const float sun_height = frame->sun_direction[1];
     frame->daylight = smoothstep(-0.14f, 0.18f, sun_height);
     frame->night = 1.0f - smoothstep(-0.18f, 0.12f, sun_height);
-    frame->cloud_opacity = 0.32f + 0.58f * frame->daylight;
+    /* Beta 1.7.3 clouds read as hard white quads at ~0.80 in daylight; at
+       the old 0.90 the layer piled into a soft mass (BETA173 visual audit
+       item 5.16, "reduce the max daytime opacity"). The night floor stays
+       0.32 so the night-readability pass does not move. */
+    frame->cloud_opacity = 0.32f + 0.48f * frame->daylight;
     frame->star_visibility = smoothstep(0.52f, 0.90f, frame->night);
     const float twilight = 1.0f - smoothstep(0.035f, 0.62f,
                                              fabsf(sun_height));
@@ -189,15 +226,21 @@ static int cloud_pixel(uint32_t seed, int cell_x, int cell_z,
     const uint32_t hash = hash_cloud_patch(seed, patch_x, patch_z);
     if ((hash & 7u) < 4u) return 0;
 
+    /* Beta 1.7.3 silhouettes: rectangles and held staircases, not diagonals.
+       The old set changed width on every single row, so the outline marched a
+       fine 1-cell diagonal and the patch read as a rounded blob; in this set
+       each width holds for two consecutive rows, so the outline steps once
+       per two rows and reads as a hard-edged block cluster — the edge the
+       BETA173 visual audit (item 5.16) asks for. */
     static const uint8_t shapes[8][8] = {
-        {0x00, 0x18, 0x3c, 0x7e, 0xff, 0xff, 0x7e, 0x00},
-        {0x18, 0x3c, 0x7e, 0xff, 0xff, 0x7c, 0x38, 0x00},
-        {0x00, 0x18, 0x3c, 0x7e, 0x7f, 0xff, 0xfe, 0x00},
-        {0x00, 0x66, 0xff, 0xff, 0x7e, 0x3c, 0x18, 0x00},
-        {0x00, 0x00, 0x3c, 0x7e, 0xff, 0xff, 0x66, 0x00},
-        {0x00, 0x0c, 0x3e, 0x7f, 0xff, 0xfc, 0x70, 0x00},
-        {0x18, 0x3c, 0x7e, 0xff, 0xff, 0x7e, 0x66, 0x00},
-        {0x00, 0x06, 0x1e, 0x3f, 0x7f, 0xfe, 0xf8, 0x00}
+        {0x00, 0x3c, 0x3c, 0xff, 0xff, 0x3c, 0x3c, 0x00},
+        {0x18, 0x18, 0x7e, 0x7e, 0xff, 0xff, 0x3c, 0x00},
+        {0x00, 0x00, 0x3c, 0x3c, 0x7e, 0x7e, 0x18, 0x00},
+        {0x3c, 0x3c, 0xff, 0xff, 0xff, 0xff, 0x3c, 0x3c},
+        {0x18, 0x18, 0x18, 0x7e, 0x7e, 0xff, 0xff, 0x00},
+        {0x00, 0x7e, 0x7e, 0xff, 0xff, 0x3c, 0x3c, 0x00},
+        {0x3c, 0x3c, 0x3c, 0xff, 0x7e, 0x7e, 0x18, 0x00},
+        {0x18, 0x18, 0xff, 0xff, 0x7e, 0x7e, 0x3c, 0x3c}
     };
     int x = local_x, z = local_z;
     if (hash & 0x100u) x = 7 - x;
@@ -312,11 +355,21 @@ static uint32_t sample_celestial(const VoxelSkyFrame *frame,
     float u, v;
     int highlight = 0;
     if (celestial_coordinates(frame->sun_direction, frame->sun_right,
-                               frame->sun_up, ray_x, ray_y, ray_z, &u, &v) &&
-        sprite_pixel(u, v, 0, &highlight)) {
-        SKY_COUNT(sun_hit);
-        const uint32_t sun = highlight ? 0xfff39au : 0xffb95du;
-        return lerp_rgb(background, sun, 0.92f);
+                               frame->sun_up, ray_x, ray_y, ray_z, &u, &v)) {
+        if (catalog_environment_rgba) {
+            const int x = (int)((u + 1.0f) * 8.0f);
+            const int y = (int)((1.0f - v) * 8.0f);
+            uint32_t sun = 0;
+            float opacity = 0.0f;
+            if (catalog_environment_pixel(4u, x, y, &sun, &opacity)) {
+                SKY_COUNT(sun_hit);
+                return lerp_rgb(background, sun, 0.92f * opacity);
+            }
+        } else if (sprite_pixel(u, v, 0, &highlight)) {
+            SKY_COUNT(sun_hit);
+            const uint32_t sun = highlight ? 0xfff39au : 0xffb95du;
+            return lerp_rgb(background, sun, 0.92f);
+        }
     }
     if (frame->night > 0.10f &&
         celestial_coordinates(frame->moon_direction, frame->moon_right,

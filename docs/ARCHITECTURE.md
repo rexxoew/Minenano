@@ -156,17 +156,21 @@ Minenano separates its systems into modular layers designed for zero external de
      crossing point. Missing distant data renders as haze, never as sky; sky is
      reserved for leaving the finite world. `LOD1_MAX_STEPS` (384) caps the
      walk at the 112-cell cache box so a ray can always finish naturally.
-   - The distant cells come from `src/game/lod.c`: a 7x7 cache of 16x64x16
-     chunks of 2x2x2 cells (805,984 bytes) whose contents are derived straight
-     from `(seed, version, coords)` by the pure `lod1_derive_cell`, so the
-     horizon grows **without** adding detailed columns — the 25-column resident
-     window is untouched.
+    - The distant cells come from `src/game/lod.c`: a 7x7 cache of 16x64x16
+      chunks of 2x2x2 cells (805,984 bytes at full residency) whose contents
+      are derived straight from `(seed, version, coords)` by the pure
+      `lod1_derive_cell`, so the horizon grows **without** adding detailed
+      columns — the 25-column resident window is untouched. The E.1 prune
+      releases the 2x2 chunks fully inside the resident window (45 resident
+      typical, 64 KiB lighter); they regenerate byte-identically on demand.
    - **Distant occupancy skip.** Each LOD1 chunk carries four occupancy bytes,
      one per 16^3-cell section of its 16x64x16 cells, cleared the moment
      `generate_chunk` writes a non-air cell into that section. The distant DDA
-     treats such a section as air and jumps to the plane where the ray leaves
-     it, with the same strict-progress guard as the detailed skip. The flag can
-     never go stale (a LOD1 chunk is generated once and never edited in place),
+      treats such a section as air and jumps to the plane where the ray leaves
+      it, with the same strict-progress guard as the detailed skip. The flag can
+      never go stale (a chunk's contents are a pure function of seed, version
+      and coords plus the re-applied edit overlay, so even regeneration after
+      an E.1 prune demotion reproduces the same bytes),
      and it is checked against the cell data by `tests/test_lod.c`, not against
      its own bookkeeping. `lod1_probe` returns the cell value and the section
      flag from one chunk lookup; asking separately cost a second resolution per

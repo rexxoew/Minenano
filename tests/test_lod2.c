@@ -208,14 +208,15 @@ int main(void) {
                       checked);
         CHECK(checked > 100000);
         /* Occupancy invariant (mirrors test_lod.c): empty means all-air.
-           LOD2 sections are 64 blocks tall, so empties are rarer than in
-           LOD1; scan several windows and require every flag (set or not)
-           to agree with a full scan, plus at least one set flag to prove
-           the set path. */
+           Scan every resident section in several windows and require each
+           flag to agree with a full scan. Do not require the current terrain
+           to happen to contain an all-air 64-block vertical section: that is
+           a worldgen witness, not an occupancy invariant. */
         {
             const int centres[4][2] = {{432, 432}, {64, 64}, {800, 800},
                                        {64, 800}};
-            int empty_sections = 0, checked_sections = 0;
+            int empty_sections = 0, occupied_sections = 0;
+            int checked_sections = 0;
             for (int w = 0; w < 4; ++w) {
                 lod2_request_window(a, centres[w][0], centres[w][1]);
                 drain(a);
@@ -276,18 +277,106 @@ int main(void) {
                                             break;
                                         }
                             CHECK((se != 0) == (all_air != 0));
-                            if (se) ++empty_sections;
+                            if (se)
+                                ++empty_sections;
+                            else
+                                ++occupied_sections;
                         }
                     }
             }
             (void)fprintf(stderr,
-                          "occupancy: %d sections checked, %d empty(all-air)\n",
-                          checked_sections, empty_sections);
-            CHECK(checked_sections > 0 && empty_sections > 0);
+                          "occupancy: %d sections checked, %d empty(all-air), "
+                          "%d occupied\n",
+                          checked_sections, empty_sections,
+                          occupied_sections);
+            CHECK(checked_sections > 0);
         }
         lod2_destroy(a);
         lod2_destroy(b);
         lod2_destroy(c);
+    }
+
+    /* Worldgen-independent positive witness for the empty flag. An
+       unsupported generator version is specified by lod2_derive_cell() to
+       produce AIR, so this exercises the all-air transition without adding
+       a production test hook or relying on terrain height/biome placement. */
+    {
+        Lod2 *lod2 = NULL;
+        Lod2Config config;
+        memset(&config, 0, sizeof(config));
+        config.seed = SEED;
+        config.generator_version = VERSION + 1u;
+        CHECK(lod2_create(&config, &lod2));
+        lod2_request_window(lod2, WORLD_WIDTH / 2, WORLD_DEPTH / 2);
+        drain(lod2);
+        CHECK(lod2_ready_chunks(lod2) == LOD2_CACHE_CHUNKS);
+        int checked_sections = 0;
+        for (int cz = 0; cz < WORLD_DEPTH / LOD2_CELL;
+             cz += LOD2_CHUNK_CELLS_Z)
+            for (int cx = 0; cx < WORLD_WIDTH / LOD2_CELL;
+                 cx += LOD2_CHUNK_CELLS_X) {
+                for (int section = 0; section < LOD2_SECTIONS_Y; ++section) {
+                    int section_empty = 0;
+                    const int cy = section * LOD2_SECTION_CELLS;
+                    const uint8_t value = lod2_probe(lod2, cx, cy, cz,
+                                                     &section_empty);
+                    if (value == LOD2_UNKNOWN) continue;
+                    CHECK(section_empty);
+                    const int chunk_x = cx / LOD2_CHUNK_CELLS_X;
+                    const int chunk_z = cz / LOD2_CHUNK_CELLS_Z;
+                    const int x0 = chunk_x * LOD2_CHUNK_CELLS_X;
+                    const int z0 = chunk_z * LOD2_CHUNK_CELLS_Z;
+                    for (int y = cy; y < cy + LOD2_SECTION_CELLS; ++y)
+                        for (int z = z0; z < z0 + LOD2_CHUNK_CELLS_Z; ++z)
+                            for (int x = x0; x < x0 + LOD2_CHUNK_CELLS_X; ++x)
+                                CHECK(lod2_cell(lod2, x, y, z) == BLOCK_AIR);
+                    ++checked_sections;
+                }
+            }
+        (void)fprintf(stderr,
+                      "all-air occupancy witness: %d sections verified\n",
+                      checked_sections);
+        CHECK(checked_sections > 0);
+        lod2_destroy(lod2);
+    }
+
+    /* World boundaries: the 864-block world ends halfway through LOD2 chunk
+       13. The edge window must include it, and cells beyond the finite world
+       inside that final chunk must derive as AIR. */
+    {
+        Lod2 *lod2 = NULL;
+        Lod2Config config;
+        memset(&config, 0, sizeof(config));
+        config.seed = SEED;
+        config.generator_version = VERSION;
+        CHECK(lod2_create(&config, &lod2));
+        lod2_request_window(lod2, WORLD_WIDTH - 1, WORLD_DEPTH - 1);
+        CHECK(lod2_stream_step(lod2));
+        const int edge_x =
+            ((WORLD_WIDTH - 1) / LOD2_CHUNK_BLOCKS) *
+            LOD2_CHUNK_CELLS_X;
+        const int edge_z =
+            ((WORLD_DEPTH - 1) / LOD2_CHUNK_BLOCKS) *
+            LOD2_CHUNK_CELLS_Z;
+        for (int y = 0; y < WORLD_HEIGHT / LOD2_CELL; ++y)
+            for (int z = edge_z;
+                 z < WORLD_DEPTH / LOD2_CELL; ++z)
+                for (int x = edge_x;
+                     x < WORLD_WIDTH / LOD2_CELL; ++x) {
+                    const uint8_t cached = lod2_cell(lod2, x, y, z);
+                    CHECK(cached != LOD2_UNKNOWN);
+                    CHECK(cached == lod2_derive_cell(
+                                        SEED, VERSION, x * LOD2_CELL,
+                                        y * LOD2_CELL, z * LOD2_CELL));
+                }
+        CHECK(lod2_cell(lod2, WORLD_WIDTH / LOD2_CELL, 0,
+                        WORLD_DEPTH / LOD2_CELL) == BLOCK_AIR);
+        CHECK(lod2_cell(lod2, -1, 0, 0) == LOD2_UNKNOWN);
+        lod2_request_window(lod2, 0, 0);
+        CHECK(lod2_stream_step(lod2));
+        CHECK(lod2_cell(lod2, 0, 0, 0) ==
+              lod2_derive_cell(SEED, VERSION, 0, 0, 0));
+        lod2_destroy(lod2);
     }
 
     /* --- 5. streaming: evict, reload byte-equal ------------------------- */

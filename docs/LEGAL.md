@@ -65,6 +65,17 @@ byte-identical to the ones that predate the pass. This is a reversal *within*
 this project's own generated art and introduces no new asset, third-party source
 or provenance question; it is recorded here only so the record is complete.
 
+## Beta-era visual catalog — provenance
+
+`scripts/generate_visual_catalog.py` creates the separate item, UI, particle,
+environment, font, painting, creature and armor sheets from deterministic
+pixel recipes in that file. The manifest binds each record to an original
+sheet region and records whether it is connected to the optional renderer or
+catalog-only. It does not read or copy Minecraft files, a JAR, third-party
+source, or external images. The existing block atlas remains project-generated
+and is not resized. The historical art direction is a reference for proportions
+and palette relationships only.
+
 Minenano is an independent voxel game and is not affiliated with Mojang or
 Microsoft. “Minecraft” is used only to describe the requested genre and the
 research candidates in these notes.

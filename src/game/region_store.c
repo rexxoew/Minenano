@@ -85,6 +85,9 @@ struct RegionStore {
         uint32_t flags[256][2];
         uint32_t crc[256][2];
     } compact;
+    /* I/O accounting (see region_store.h). Drained by the owner, never reset
+       internally, so closes/switches must drain first. */
+    RegionIoStats io;
 };
 
 /* ------------------------------------------------------------------------- */
@@ -111,13 +114,58 @@ static int write_u64(FILE *file, uint64_t value) {
     return fwrite(bytes, 1, 8, file) == 8;
 }
 
-static int sync_file(FILE *file) {
+#ifdef _WIN32
+/* windows.h and io.h already included above. */
+static uint64_t io_now_ns(void) {
+    static LARGE_INTEGER freq;
+    LARGE_INTEGER count;
+    if (!freq.QuadPart && !QueryPerformanceFrequency(&freq)) return 0;
+    if (!QueryPerformanceCounter(&count)) return 0;
+    const uint64_t seconds = (uint64_t)(count.QuadPart / freq.QuadPart);
+    const uint64_t remainder = (uint64_t)(count.QuadPart % freq.QuadPart);
+    return seconds * 1000000000u + remainder * 1000000000u /
+           (uint64_t)freq.QuadPart;
+}
+#else
+#include <time.h>
+static uint64_t io_now_ns(void) {
+    struct timespec value;
+    if (clock_gettime(CLOCK_MONOTONIC, &value) != 0) return 0;
+    return (uint64_t)value.tv_sec * 1000000000ull +
+           (uint64_t)value.tv_nsec;
+}
+#endif
+
+static void io_note(RegionIoStats *io, int kind, uint64_t ns) {
+    if (kind == 0) {
+        io->read_ns += ns;
+        ++io->reads;
+    } else if (kind == 1) {
+        io->write_ns += ns;
+        ++io->writes;
+    } else if (kind == 2) {
+        io->fsync_ns += ns;
+        ++io->fsyncs;
+    } else {
+        io->open_ns += ns;
+        ++io->opens;
+    }
+    if (ns > io->max_stall_ns) {
+        io->max_stall_ns = ns;
+        io->max_stall_kind = kind;
+    }
+}
+
+static int sync_file(RegionStore *store, FILE *file) {
+    const uint64_t t0 = io_now_ns();
     if (fflush(file) != 0) return 0;
 #ifdef _WIN32
-    return _commit(_fileno(file)) == 0;
+    const int ok = _commit(_fileno(file)) == 0;
 #else
-    return fsync(fileno(file)) == 0;
+    const int ok = fsync(fileno(file)) == 0;
 #endif
+    if (store) io_note(&store->io, 2, io_now_ns() - t0);
+    return ok;
 }
 
 static int file_size(FILE *file, long *out) {
@@ -458,7 +506,7 @@ RegionStatus region_store_open(const char *save_root, int region_x,
                  sizeof(header) &&
                  fwrite(zero_index, 1, sizeof(zero_index), store->file) ==
                      sizeof(zero_index);
-        if (ok) ok = sync_file(store->file);
+        if (ok) ok = sync_file(store, store->file);
         if (!ok) {
             fclose(store->file);
             (void)remove(store->path);
@@ -494,6 +542,23 @@ RegionStatus region_store_open(const char *save_root, int region_x,
     }
     *out = store;
     return REGION_OK;
+}
+
+void region_store_drain_io_stats(RegionStore *store, RegionIoStats *acc) {
+    if (!store || !acc) return;
+    acc->read_ns += store->io.read_ns;
+    acc->write_ns += store->io.write_ns;
+    acc->fsync_ns += store->io.fsync_ns;
+    acc->open_ns += store->io.open_ns;
+    acc->reads += store->io.reads;
+    acc->writes += store->io.writes;
+    acc->fsyncs += store->io.fsyncs;
+    acc->opens += store->io.opens;
+    if (store->io.max_stall_ns > acc->max_stall_ns) {
+        acc->max_stall_ns = store->io.max_stall_ns;
+        acc->max_stall_kind = store->io.max_stall_kind;
+    }
+    memset(&store->io, 0, sizeof(store->io));
 }
 
 void region_store_close(RegionStore *store) {
@@ -824,7 +889,7 @@ RegionStatus region_store_commit_write_column(RegionStore *store) {
     if (!write_index_slot(store->file, entry, publish_slot, sequence, offset,
                           length, 0, record_crc))
         return REGION_IO_ERROR;
-    if (!sync_file(store->file)) {
+    if (!sync_file(store, store->file)) {
         /* The index write may be torn; the previous slot remains valid. */
         return REGION_IO_ERROR;
     }
@@ -943,7 +1008,7 @@ RegionStatus region_store_compact(RegionStore *store) {
                 return REGION_IO_ERROR;
         }
     }
-    if (!sync_file(store->compact.tmp)) return REGION_IO_ERROR;
+    if (!sync_file(store, store->compact.tmp)) return REGION_IO_ERROR;
     if (fclose(store->compact.tmp) != 0) {
         store->compact.tmp = NULL;
         store->compact.active = 0;

@@ -18,7 +18,7 @@
  * artefact (stale cache, torn hand-off, wrong edit ring state).
  *
  * Part 3 - fill latency. A fresh LOD cache is filled at the real device pace
- * (one LOD chunk per frame, exactly what lod_stream_step gives the frame loop)
+ * (one fixed 16-column slice per frame; a chunk takes lod_slice_count() frames)
  * and every frame is compared against the all-haze and all-terrain references.
  * Pixels outside {haze, filled} are reported; the frame where the last haze
  * pixel disappears is the horizon fill latency in frames.
@@ -268,7 +268,9 @@ int main(int argc, char **argv) {
     int band_done_frame = -1, filled_max = 0, last_haze_frame = -1;
     int worst_step_pixels = 0, haze_final = 0;
     voxel_renderer_set_lod_enabled(1);
-    for (int frame = 0; frame < 96; ++frame) {
+    const int fill_budget_frames =
+        LOD1_CACHE_CHUNKS * lod_slice_count(game.lod) + 64;
+    for (int frame = 0; frame < fill_budget_frames; ++frame) {
         /* The frame loop re-centres the LOD window every game_update; the
            fill is driven one chunk at a time from here. */
         lod_request_window(game.lod, (int)game.x, (int)game.z);
@@ -323,10 +325,10 @@ int main(int argc, char **argv) {
                      : 0.0,
                  magnitude.changed, last_haze_frame >= 0 ? haze_final : 0,
                  ramp_class);
-    CHECK(band_done_frame >= 0 && band_done_frame <= 64,
-          "the horizon band did not resolve within 64 frames (49 cache chunks "
-          "at one per frame, plus margin): band_done_frame=%d",
-          band_done_frame);
+    CHECK(band_done_frame >= 0 && band_done_frame <= fill_budget_frames,
+          "the horizon band did not resolve within the complete-cache slice "
+          "budget (%d frames): band_done_frame=%d",
+          fill_budget_frames, band_done_frame);
     CHECK(memcmp(prev, ref_b, sizeof(prev)) == 0,
           "the filled horizon differs from the settled LOD1 reference: the "
           "cache fill did not reproduce the stable state");

@@ -1195,6 +1195,31 @@ void game_perf_sample(Game *game, float dt, int stalled) {
     game->perf_frame_ms = game->perf_accum_seconds * 1000.0f / frames;
     game->perf_fps = frames / game->perf_accum_seconds;
     game->perf_rss_kib = platform_resident_kib();
+    /* I/O window rates over the same interval, from session totals. */
+    {
+        GameIoStats io;
+        game_io_stats(game, &io);
+        game->perf_io_read_ms =
+            (float)((double)(io.read_ns - game->perf_io_last_read_ns) /
+                    1000000.0);
+        game->perf_io_write_ms =
+            (float)((double)(io.write_ns - game->perf_io_last_write_ns) /
+                    1000000.0);
+        game->perf_io_fsync_ms =
+            (float)((double)(io.fsync_ns - game->perf_io_last_fsync_ns) /
+                    1000000.0);
+        game->perf_io_reads = (int)(io.reads - game->perf_io_last_reads);
+        game->perf_io_writes = (int)(io.writes - game->perf_io_last_writes);
+        game->perf_io_fsyncs = (int)(io.fsyncs - game->perf_io_last_fsyncs);
+        game->perf_io_last_read_ns = io.read_ns;
+        game->perf_io_last_write_ns = io.write_ns;
+        game->perf_io_last_fsync_ns = io.fsync_ns;
+        game->perf_io_last_reads = io.reads;
+        game->perf_io_last_writes = io.writes;
+        game->perf_io_last_fsyncs = io.fsyncs;
+        game->perf_io_max_ms = (float)((double)io.max_stall_ns / 1000000.0);
+        game->perf_io_max_kind = io.max_stall_kind;
+    }
     game->perf_accum_seconds = 0.0f;
     game->perf_accum_frames = 0;
 }
@@ -1649,6 +1674,12 @@ int game_alloc(Game *game) {
         game->world = NULL;
         return 0;
     }
+    /* The interior chunk prune measures itself against the detailed world's
+       resident window; attaching the world lets every stream step and window
+       request re-sync from it, so suppression always tracks the window the
+       renderer walks — including harness paths that move the windows without
+       going through the update sync. */
+    lod_attach_world(game->lod, game->world);
     /* The LOD2 cache is deliberately NOT created here. It is a prototype the
        renderer leaves off by default, and creating it unconditionally made the
        frame loop generate it for a cache nothing samples: `game_step_lod` runs
@@ -3131,7 +3162,9 @@ void game_update(Game *game, uint32_t held, uint32_t pressed, float dt) {
 
     /* Keep the distant LOD centred on the player. Cheap and idempotent: it
        only re-centres once the player leaves its inner window, so walking does
-       not churn the horizon cache. */
+       not churn the horizon cache. The interior prune follows the world on
+       its own (the cache is attached to it, see game_alloc), so no sync is
+       needed here. */
     if (game->lod)
         lod_request_window(game->lod, minenano_floorf(game->x),
                            minenano_floorf(game->z));

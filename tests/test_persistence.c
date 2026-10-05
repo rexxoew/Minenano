@@ -271,12 +271,16 @@ int main(void) {
     /* The LOD cache must be keyed to the LOADED seed and show the loaded
        world's terrain, not the previous (or zero) seed's horizon. The frame
        loop re-centres the LOD window from game_update and pumps the stream
-       from game_load_progress; this mimics that pair. */
+       from game_load_progress; this mimics that pair. The probe reads every
+       chunk including the pruned interior, so it runs with the prune held
+       off and re-arms it afterwards: what is under test here is the seed
+       keying, not the suppression. */
     {
+        lod_set_prune_enabled(b.lod, 0);
         lod_request_window(b.lod, (int)b.x, (int)b.z);
         for (int i = 0; i < 4096 && lod_pending_chunks(b.lod) > 0; ++i)
             (void)game_load_progress(&b);
-        CHECK(lod_ready_chunks(b.lod) > 0);
+        CHECK(lod_ready_chunks(b.lod) == LOD1_CACHE_CHUNKS);
         CHECK(lod_pending_chunks(b.lod) == 0);
         int samples = 0, mismatches = 0;
         for (int bz = 416; bz <= 448; bz += 8)
@@ -292,6 +296,8 @@ int main(void) {
         CHECK(mismatches == 0);
         (void)printf("lod re-key probe: %d cells vs oracle, %d mismatches\n",
                      samples, mismatches);
+        /* Re-arm the shipping prune for the rest of the test. */
+        lod_set_prune_enabled(b.lod, 1);
     }
 
     /* Byte-level content: every hashed spawn column must be identical. */

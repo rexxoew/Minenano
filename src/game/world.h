@@ -242,6 +242,19 @@ WorldStepResult world_window_progress(const World *world);
 int world_dirty_count(const World *world);
 void world_window_origin(const World *world, int *origin_x, int *origin_z);
 int world_ready_count(const World *world);
+/* Columns still waiting on storage reads (LOADING, or assigned but not
+   started). Used as the read-queue depth by the I/O scheduler overlay. */
+int world_load_pending(const World *world);
+/* Diagnostic state lookup for streaming captures. Returns -1 when the chunk
+   is outside the current resident window; otherwise returns WORLD_CHUNK_* and
+   optionally the number of sections published so far. */
+int world_debug_column_state(const World *world, int chunk_x, int chunk_z,
+                             int *sections_ready);
+/* I/O scheduler order (docs/SD_IO_SCHEDULER): nonzero (default) serves
+   READ > WRITE > RELIGHT with read preemption of in-flight flushes; zero
+   restores the legacy single-phase nearest-needy order for A/B. Harness
+   only — the game never calls this. */
+void world_set_scheduler_phased(int enabled);
 /* Clears a sticky stream error so a later step can retry (test/storage
    recovery path). Returns the previous error state. */
 int world_clear_error(World *world);
