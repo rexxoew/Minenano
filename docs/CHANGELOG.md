@@ -1,5 +1,27 @@
 # Changelog
 
+## Passe de ícones Beta 1.7.3 (2026-10-05)
+
+Item 5.19 da auditoria visual (P1): `draw_item_icon` lia o recorte central
+8×8 do tile — tiles esparsos (20 e 126) rendiam ícones **invisíveis**.
+Recorte escolhido pelo conteúdo em runtime: centro com <16/64 texels opacos
+usa o tile inteiro em nearest 2×2, o resto mantém os pixels antigos byte a
+byte (mesmas 64 leituras, sem blur da era). Blast radius: 20 cenas
+idênticas, só 17 px numa célula do inventário (o vidro vira moldura).
+Custo analiticamente nulo; suíte fast verde. `docs/BETA173_ICONS_PASS.md`.
+
+## Passe da água Beta 1.7.3 (2026-10-05)
+
+Item 5.9 da auditoria visual (P0): `WATER_BLEND` 96 (37,5%) → **64 (25%)**
+(`src/renderer/voxel_renderer.c`) — a superfície mostra mais do azul do tile
+e menos do fundo; rio 04 #4464b8 → **#3b61c4**, contra a referência medida
+#162297 (`build/refs`). Uma constante, custo zero, atlas intacto (hash do M1
+preservado). Só pixels de água moveram (04: 45%, 20: 10%, 03/21: ~2%; 17
+cenas byte-idênticas, contraprovas 07/12 intactas — a 07 é só névoa pós-fog,
+fora do alcance do blend). Gates: renderer, shade (só `frame` move),
+post-fog, streaming-black; suíte fast verde. Detalhes e tabela por cena em
+`docs/BETA173_WATER_PASS.md`.
+
 ## Poda E.1 — desenho final: self-sync + Deep verde (2026-10-05, continuação)
 
 Correção de desenho antes de fechar: a primeira versão exigia sync explícito

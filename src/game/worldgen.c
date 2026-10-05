@@ -1472,22 +1472,22 @@ static int plant_weights(uint8_t biome, unsigned *grass, unsigned *dandelion,
                          unsigned *dead) {
     switch (biome) {
     case BIOME_JUNGLE:
-        *grass = 520; *dandelion = 20; *rose = 16; *brown = 12; *red = 8;
+        *grass = 160; *dandelion = 8; *rose = 6; *brown = 4; *red = 2;
         *dead = 0; return 1;
     case BIOME_FOREST:
-        *grass = 240; *dandelion = 22; *rose = 14; *brown = 14; *red = 10;
+        *grass = 80; *dandelion = 8; *rose = 6; *brown = 6; *red = 4;
         *dead = 0; return 1;
     case BIOME_PLAINS:
-        *grass = 280; *dandelion = 48; *rose = 36; *brown = 2; *red = 2;
+        *grass = 90; *dandelion = 16; *rose = 12; *brown = 1; *red = 1;
         *dead = 0; return 1;
     case BIOME_SAVANNA:
-        *grass = 300; *dandelion = 10; *rose = 6; *brown = 0; *red = 0;
-        *dead = 14; return 1;
+        *grass = 95; *dandelion = 4; *rose = 2; *brown = 0; *red = 0;
+        *dead = 10; return 1;
     case BIOME_SWAMP:
-        *grass = 210; *dandelion = 10; *rose = 6; *brown = 40; *red = 26;
-        *dead = 8; return 1;
+        *grass = 70; *dandelion = 4; *rose = 2; *brown = 16; *red = 10;
+        *dead = 6; return 1;
     case BIOME_TAIGA:
-        *grass = 130; *dandelion = 4; *rose = 2; *brown = 8; *red = 4;
+        *grass = 45; *dandelion = 2; *rose = 1; *brown = 4; *red = 2;
         *dead = 0; return 1;
     case BIOME_TUNDRA:
         *grass = 0; *dandelion = 0; *rose = 0; *brown = 0; *red = 0;
@@ -1496,13 +1496,13 @@ static int plant_weights(uint8_t biome, unsigned *grass, unsigned *dandelion,
         *grass = 0; *dandelion = 0; *rose = 0; *brown = 0; *red = 0;
         *dead = 0; return 0;   /* wind-swept ice, nothing grows */
     case BIOME_SHRUBLAND:
-        *grass = 200; *dandelion = 12; *rose = 8; *brown = 4; *red = 2;
-        *dead = 40; return 1;
+        *grass = 65; *dandelion = 4; *rose = 3; *brown = 2; *red = 1;
+        *dead = 20; return 1;
     case BIOME_SEASONAL:
-        *grass = 260; *dandelion = 26; *rose = 18; *brown = 12; *red = 8;
+        *grass = 85; *dandelion = 10; *rose = 8; *brown = 4; *red = 2;
         *dead = 0; return 1;
     case BIOME_MOUNTAINS:
-        *grass = 90; *dandelion = 6; *rose = 4; *brown = 2; *red = 2;
+        *grass = 35; *dandelion = 3; *rose = 2; *brown = 1; *red = 1;
         *dead = 0; return 1;
     default:
         return 0;   /* desert, beach and ocean have their own rules */
@@ -1571,12 +1571,12 @@ static int plant_for_column(uint32_t seed, uint32_t version, int gx, int gz,
         }
     }
     /* Fairy ring: a rare circle of mushrooms on grass, one ring cell in
-       seven holding it. Angle picks brown vs red; the normal roll below
+       thirty-seven holding it. Angle picks brown vs red; the normal roll below
        fills every column the ring does not claim. */
     {
         const int rcx = gx / 8, rcz = gz / 8;
         const uint32_t rh = hash3(rcx, 0, rcz, seed ^ 0xf41au);
-        if ((rh % 7u) == 0u && surface_block == BLOCK_GRASS &&
+        if ((rh % 37u) == 0u && surface_block == BLOCK_GRASS &&
             !snow_covered(gx, gz, surface, biome, seed)) {
             const int r = 2 + (int)((rh >> 8) % 2u);
             const int cx = rcx * 8 + (int)((rh >> 12) % 8u);

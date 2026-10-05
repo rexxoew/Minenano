@@ -277,10 +277,29 @@ def alpha_for(tile: int, x: int, y: int, rgb: tuple[int, int, int]) -> int:
     if tile in (12, 31, 32, 37, 38, 39, 40, 59, 83):  # plants
         # Stem / bloom silhouette so cross-quads read at 16px.
         cx, cy = x - 8, y - 8
-        if tile in (37, 38):  # flowers: short stem + head
-            stem = x in (7, 8) and y >= 6
-            head = (abs(cx) <= 2 and abs(cy + 4) <= 2)
-            return 255 if stem or head else 0
+        if tile == 37:  # dandelion: base leaves, central stem, faceted star blossom
+            if y == 15 and 6 <= x <= 9: return 255
+            if y == 14 and 5 <= x <= 10: return 255
+            if y == 13 and (x in (5, 7, 8, 10)): return 255
+            if 8 <= y <= 12 and x in (7, 8): return 255
+            if y == 11 and x == 6: return 255  # leaf shoot
+            if y == 7 and 6 <= x <= 9: return 255
+            if y in (5, 6) and 5 <= x <= 10: return 255
+            if y == 4 and 6 <= x <= 9: return 255
+            if y == 3 and x in (7, 8): return 255
+            return 0
+        if tile == 38:  # rose: base leaves, thorny stem, layered blossom
+            if y == 15 and x in (7, 8): return 255
+            if y == 14 and 6 <= x <= 9: return 255
+            if y == 13 and 6 <= x <= 9: return 255
+            if 8 <= y <= 12 and x in (7, 8): return 255
+            if y == 10 and x == 9: return 255  # leaf shoot
+            if y == 7 and x in (7, 8): return 255  # calyx
+            if y == 6 and 6 <= x <= 9: return 255
+            if y in (4, 5) and 5 <= x <= 10: return 255
+            if y == 3 and 6 <= x <= 9: return 255
+            if y == 2 and x in (7, 8): return 255
+            return 0
         if tile in (39, 40):  # mushrooms: dome cap crowning a pale stalk
             cap = y <= 6 and abs(cx) <= (y // 2 + 2)
             stem = x in (7, 8) and y >= 6
@@ -293,19 +312,23 @@ def alpha_for(tile: int, x: int, y: int, rgb: tuple[int, int, int]) -> int:
         blade = abs(cx) <= 1 and y >= 4
         side = (x in (4, 11) and y % 3 == 0 and y >= 6)
         if tile == 31:
-            # Tall grass like the era's tuft: every blade is one connected
-            # line rising from the tile's bottom edge and leaning outward,
-            # so the sprite fans without floating specks and never reads as
-            # the cane's stiff column.
-            for blade in range(7):
-                bx = 2 + blade * 2 + variation(blade, 0, 31, 2)
-                tip_y = 3 + variation(blade, 1, 31, 4)
-                lean = variation(blade, 2, 31, 5) - 2
-                if y < tip_y or y > 15:
-                    continue
-                center = bx + lean * (15 - y) / (15 - tip_y)
-                if abs(x - center) < 0.75:
-                    return 255
+            # Tall grass tuft: 5 distinct blades fanning out with pointed tips
+            # and negative space, keeping the light airy feel of Beta 1.7.3.
+            blades = (
+                (4, 4, -2),   # bx=4, tip_y=4, lean=-2
+                (6, 2, -1),   # bx=6, tip_y=2, lean=-1
+                (8, 3, 0),    # bx=8, tip_y=3, lean=0 (central upright)
+                (10, 2, 1),   # bx=10, tip_y=2, lean=+1
+                (12, 5, 2),   # bx=12, tip_y=5, lean=+2
+            )
+            for bx, tip_y, lean in blades:
+                if tip_y <= y <= 15:
+                    center = bx + lean * (15 - y) / (15 - tip_y)
+                    if abs(x - center) <= 0.5:
+                        return 255
+            # Root tuft at the very bottom so all blades unite cleanly
+            if y == 15 and 5 <= x <= 11:
+                return 255
             return 0
         if tile == 83:
             # Sugar cane like the era's: solid stalks, no flying pixels.
@@ -511,7 +534,7 @@ def plank_pixel(x: int, y: int, n: int,
 # green (the multiply is faithful at either level, so the extra 20% of white
 # simply washed the hue). The era's own grass_top averaged about 0.57, and 0.65
 # is the compromise: a plainly green surface that still reads on the panel.
-GRASS_DETAIL = 166
+GRASS_DETAIL = 158
 # Foliage, per species. The three leaf tiles share one colormap colour, so the
 # species have to read apart by sprite rather than by hue — the era's birch and
 # spruce leaves did exactly that, darker or lighter tiles under the same
@@ -545,32 +568,23 @@ def neutral(base: int, tone: int) -> tuple[int, int, int]:
 def grass_fringe_depth(x: int) -> int:
     """How many pixels of grass hang over a side face's column.
 
-    Determined per column and nothing else, so the fringe edge is ragged
-    without being noisy, and so the mask tile (126) can be generated from this
-    same function instead of a copy of the shape.
+    Beta fringe: ragged stepped overhang with deeper tufts (2..5 px).
     """
-    depth = 2 + variation(x, 3, 7, 13) % 3          # 2..4 pixels
-    if variation(x, 9, 11, 17) == 0:
-        depth += 1                                  # an occasional tuft
-    return depth
+    pattern = (3, 4, 2, 3, 5, 4, 2, 4, 3, 5, 2, 4, 4, 3, 5, 3)
+    return pattern[x % 16]
 
 
 def grass_mottle(x: int, y: int, n: int) -> int:
     """The mottle of a grass surface, in units of the detail layer.
 
-    Fine speckle, then clumps two texels across, then the occasional single
-    blade or shaded gap — clumped rather than per-pixel, because that is what
-    the era's grass_top looks like once the multiply takes the colour out of it.
-    The span is Beta-strong: speckle +-9 with +-14 clumps plus a bright blade or
-    a shaded gap, 0.50..0.80 of white over the 166 base — a visible mottle at
-    arm's length that still reads as one surface, the way the era's reads.
+    Beta-strong grass surface mottle: sharp contrasts and visible clumps.
     """
-    tone = (n - 9)                                  # -9..+9 speckle
-    tone += (variation(x // 2, y // 2, 2, 5) - 2) * 7    # -14..+14 clumps
-    if variation(x, y, 4, 11) == 0:
-        tone += 14                                  # a bright blade
-    elif variation(x, y, 6, 13) == 0:
-        tone -= 16                                  # a shaded gap
+    tone = (n - 9) * 2                                   # -18..+18 speckle
+    tone += (variation(x // 2, y // 2, 2, 5) - 2) * 8    # -16..+16 clumps
+    if variation(x, y, 4, 9) == 0:
+        tone += 16                                       # a bright blade
+    elif variation(x, y, 6, 11) == 0:
+        tone -= 18                                       # a shaded gap
     return tone
 
 
@@ -586,25 +600,22 @@ def grass_blade(x: int, y: int) -> tuple[int, int, int]:
 
 
 def dirt_pixel(x: int, y: int) -> tuple[int, int, int]:
-    """Warm, clumpy soil. Shared by the dirt tile and by the soil under the
-    grass overhang, so a grass side meets a dirt block without a seam.
-
-    Its own noise salt, deliberately not the caller's: the two tiles have to
-    come out byte-identical pixel for pixel, the way the era's grass side simply
-    *was* ordinary dirt underneath its overhang.
-
-    The old version added a fifth of the tone to the red channel, which pushed
-    every lit texel toward orange; the tone is now applied to all three channels
-    alike, so the soil stays earth-brown instead of reading as terracotta.
+    """Warm, clumpy soil with distinct pebbles and cavities. Shared by the dirt
+    tile and by the soil under the grass overhang, so a grass side meets a dirt
+    block without a seam.
     """
     n = variation(x, y, 1, 19)
-    tone = (n - 9) + (variation(x // 3, y // 3, 8, 5) - 2) * 4
-    if variation(x, y, 12, 19) == 0:
-        tone += 8
+    clump = (variation(x // 2, y // 2, 8, 7) - 3) * 6
+    tone = (n - 9) + clump
+    pebble = variation(x, y, 29, 17)
+    if pebble == 0:
+        return (168, 132, 92)                          # a light pebble of soil
+    if pebble == 1:
+        return (82, 54, 32)                            # a dark soil cavity / pebble shadow
+    if variation(x, y, 12, 11) == 0:
+        tone += 10
     if variation(x, y, 13, 7) == 0:
-        tone -= 9
-    if (x, y) in ((4, 9), (11, 3), (7, 13)):
-        return (96, 66, 41)                          # a dark pebble of soil
+        tone -= 12
     return (max(0, min(255, DIRT_BASE[0] + tone)),
             max(0, min(255, DIRT_BASE[1] + tone)),
             max(0, min(255, DIRT_BASE[2] + tone)))
@@ -619,7 +630,7 @@ def grass_side_pixel(x: int, y: int, n: int) -> tuple[int, int, int]:
         # step darker, so the overhang reads as a lip and not as a second
         # texture.
         blade = grass_blade(x, y)
-        return tuple(max(0, value - 26) for value in blade)
+        return tuple(max(0, value - 34) for value in blade)
     return grass_blade(x, y)
 
 
@@ -776,13 +787,27 @@ def special_color(tile: int, x: int, y: int, base: tuple[int, int, int],
         weave = 6 if ((x // 2) + (y // 2)) % 2 == 0 else -6
         return shade(base, n // 2 + weave)
     if tile == 37:
-        if y <= 6:
-            return (252, 222, 56) if (x + y) % 3 else (228, 192, 28)
-        return shade((70, 132, 42), n)
+        if y <= 7:
+            if x in (7, 8) and y in (5, 6):
+                return (226, 160, 24)  # warm gold center
+            if y in (3, 4):
+                return (255, 238, 54) if (x + y) % 2 else (244, 204, 32)
+            return (240, 196, 28) if (x + y) % 2 else (228, 180, 24)
+        if y >= 13:
+            return shade((54, 116, 32), n)  # base leaves
+        return shade((68, 138, 40), n)      # stem
     if tile == 38:
         if y <= 6:
-            return (214, 52, 46) if (x + y) % 3 else (158, 30, 28)
-        return shade((70, 132, 42), n)
+            if y in (2, 3):
+                return (238, 52, 44) if (x + y) % 2 else (218, 36, 32)
+            if y in (4, 5):
+                return (196, 30, 28) if (x + y) % 2 else (172, 24, 22)
+            return (138, 18, 20)  # shadow under cup
+        if y == 7:
+            return (56, 108, 34)  # green calyx
+        if y >= 13:
+            return shade((50, 104, 30), n)  # base leaves
+        return shade((64, 126, 38), n)      # stem
     if tile in (39, 40):
         if y > 6:
             return shade((206, 192, 166), n)
@@ -1345,32 +1370,33 @@ def color_for(tile: int, x: int, y: int) -> tuple[int, int, int]:
     if tile == 126:  # Grass fringe mask: black, its alpha is the whole point
         return (0, 0, 0)
 
-    if tile == 3:  # Stone: neutral grey with one fissure family and a few flecks
-        # Beta rock: exactly one diagonal fissure family over broad 2-px patch
-        # contrast, so the tile reads as stone slabs rather than as a woven
-        # screen or a photograph. Neutral grey (no cold blue lead) to sit with
-        # dirt and wood.
-        patch = variation(x // 2, y // 2, 3, 5) - 2      # -2..+2
-        tone = (n - 9) + patch * 6                       # -21..+21
-        if (x + y * 2) % 15 == 0:
-            tone -= 34                                   # one fissure family
-        elif (x * 3 + y * 7) % 23 == 0:
+    if tile == 3:  # Stone: neutral grey with organic 2x2/1x1 mottled noise
+        # Beta rock: coarse, mottled noise in 2-px clumps and 1-px grain with
+        # 4-5 shades of grey — no continuous diagonal cracks or seams.
+        patch = variation(x // 2, y // 2, 3, 7) - 3      # -3..+3
+        grain = variation(x, y, 19, 5) - 2               # -2..+2
+        tone = patch * 8 + grain * 5                     # -34..+34
+        if variation(x // 2, (y + 1) // 2, 31, 9) == 0:
+            tone -= 18                                   # dark indentation
+        elif variation(x, y, 47, 13) == 0:
             tone += 16                                   # a lit fleck
         value = max(0, min(255, 126 + tone))
         return (value, value, value)
 
-    if tile == 4:  # Wood side (vertical bark): ridges with deep seams
-        # The era's oak log is lighter than the soil it stands in. Deep
-        # grooves part sunlit ridges; the blue channel trails by half so the
-        # ridges stay warm rather than grey.
-        groove = -34 if (x == 0 or x == 5 or x == 11) else (
-            18 if (x == 2 or x == 7 or x == 13) else 0)
+    if tile == 4:  # Wood side (vertical bark): rugged staggered ridges
+        # The era's oak log has rugged, irregular bark ridges rather than
+        # rigid ruled lines. Grooves stagger with y, giving rough tree bark.
+        groove_col = (x + (y // 3) % 2) % 6
+        is_groove = groove_col == 0
+        groove = -32 if is_groove else (14 if groove_col in (2, 4) else 0)
         tone = (n - 9) * 2 + groove
-        if (y + x * 2) % 9 == 0:
-            tone -= 12
-        return (max(0, min(255, 140 + tone)),
-                max(0, min(255, 100 + tone)),
-                max(0, min(255, 58 + tone // 2)))
+        if (y * 3 + x) % 11 == 0:
+            tone += 14  # bark fleck highlight
+        elif (y + x * 3) % 7 == 0:
+            tone -= 12  # bark indentation
+        return (max(0, min(255, 142 + tone)),
+                max(0, min(255, 102 + tone)),
+                max(0, min(255, 60 + tone // 2)))
 
     if tile == 5:  # Wood top: outer bark border and concentric tree growth rings
         dx = x - 7.5
