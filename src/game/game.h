@@ -662,6 +662,12 @@ typedef struct Game {
     uint8_t menu_confirm;
     uint8_t status_message;
     float status_timer;
+    /* Beta-style held-item popup: the tool/block name shows for a couple of
+       seconds after the selection changes, then hides so the world view stays
+       clean. Transient, never serialized: save.c writes explicit manifest
+       fields and never touches it (memset-zeroed at alloc like the rest). */
+    float label_timer;
+    uint8_t label_block;
     float autosave_timer;
     /* Animation clock (seconds since world creation). Transient, never
        serialized: save.c writes explicit manifest fields and never touches it.

@@ -10,7 +10,10 @@
    slice through mountains. The legacy 48-block alias put them at y=66, which
    is inside the new world's hills. */
 #define CLOUD_ALTITUDE ((float)WORLD_HEIGHT + 8.0f)
-#define CLOUD_CELL_SIZE 4.0f
+/* Beta slabs, not wisps: 6-block cells make each cloud quad 1.5x wider on
+   screen, matching the chunky rectangles of the era's sky. The tile stays
+   seamless (64x64 cells) and the per-ray cost is unchanged. */
+#define CLOUD_CELL_SIZE 6.0f
 #define CLOUD_TILE_CELLS 64
 #define CLOUD_PATCH_CELLS 8
 #define CLOUD_TILE_BLOCKS (CLOUD_TILE_CELLS * CLOUD_CELL_SIZE)
@@ -224,7 +227,10 @@ static int cloud_pixel(uint32_t seed, int cell_x, int cell_z,
     const int local_x = tile_x % CLOUD_PATCH_CELLS;
     const int local_z = tile_z % CLOUD_PATCH_CELLS;
     const uint32_t hash = hash_cloud_patch(seed, patch_x, patch_z);
-    if ((hash & 7u) < 4u) return 0;
+    /* Five of eight patches carry clouds (was four): the old cover read
+       sparse next to the era's busy sky, and the shapes below already leave
+       enough holes that no mass ever closes up. */
+    if ((hash & 7u) < 3u) return 0;
 
     /* Beta 1.7.3 silhouettes: rectangles and held staircases, not diagonals.
        The old set changed width on every single row, so the outline marched a

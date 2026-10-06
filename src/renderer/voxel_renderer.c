@@ -1942,17 +1942,21 @@ static void draw_hotbar(Fbdev *fb, const Game *game) {
         draw_item_icon(fb, x + 5, top + 2, id);
         draw_number(fb, x + 10, top + 12, game->inventory[id], 0xf2f2df);
     }
-    /* The equipped tool and the selected block are read while playing, so
-       they get the larger font and a backing bar. They sit above the health
-       row rather than just above the hotbar: the three labels are stacked, and
-       at 240 px the strip between the hotbar (top) and the tool label is the
-       only place the hearts can go without covering the world view. */
-    char tool[32];
-    tool_label(game, tool, sizeof(tool));
-    /* Left-aligned: the lower right corner belongs to the view model. */
-    draw_text_bar(fb, 6, top - 46, tool, 0x9fb0ba, 2);
-    draw_text_bar(fb, 6, top - 30, game_block_name(game->selected_block),
-                  TEXT_WHITE, 2);
+    /* The equipped tool and the selected block are a Beta-style popup: they
+       show for a couple of seconds after the selection changes (game.c arms
+       label_timer) and then hide, so the world view stays clean exactly like
+       the era's item-name flash. They sit above the health row rather than
+       just above the hotbar: the three labels are stacked, and at 240 px the
+       strip between the hotbar (top) and the tool label is the only place
+       the hearts can go without covering the world view. */
+    if (game->label_timer > 0.0f) {
+        char tool[32];
+        tool_label(game, tool, sizeof(tool));
+        /* Left-aligned: the lower right corner belongs to the view model. */
+        draw_text_bar(fb, 6, top - 46, tool, 0x9fb0ba, 2);
+        draw_text_bar(fb, 6, top - 30, game_block_name(game->selected_block),
+                      TEXT_WHITE, 2);
+    }
     /* Health is part of the bottom strip's layout, so it is drawn here rather
        than from the HUD dispatch: the two must not be able to disagree about
        where the strip starts. */
@@ -2130,8 +2134,28 @@ static const char *const main_labels[MAIN_COUNT] = {
 
 /* Startup menu: a full-screen title, so no world is rendered behind it. Rows
    reuse the pause menu's labels and value formatting. */
+/* Beta title backdrop: darkened dirt panorama instead of flat black. Samples
+   the dirt tile (2) at 2x and darkens to ~55%, the way the era dims its
+   panorama behind the logo. Menu-only cost; the world path never calls it. */
+static void draw_dirt_backdrop(Fbdev *fb) {
+    if (!atlas_loaded) {
+        rectangle(fb, 0, 0, fb->width, fb->height, 0x0b1218);
+        return;
+    }
+    for (int y = 0; y < fb->height; ++y) {
+        uint32_t *const row = fb->pixels + (size_t)y * fb->width;
+        const int ty = (y >> 1) & 15;
+        for (int x = 0; x < fb->width; ++x) {
+            const Color c = atlas_sample(2u, (x >> 1) & 15, ty);
+            row[x] = ((uint32_t)(c.r * 9u / 16u) << 16) |
+                     ((uint32_t)(c.g * 9u / 16u) << 8) |
+                     (uint32_t)(c.b * 9u / 16u);
+        }
+    }
+}
+
 static void draw_main_menu(Fbdev *fb, const Game *game) {
-    rectangle(fb, 0, 0, fb->width, fb->height, 0x0b1218);
+    draw_dirt_backdrop(fb);
     draw_text_centered(fb, 28, "MINENANO", TEXT_GOLD, 3);
     draw_text_centered(fb, 56, "ORIGINAL VOXEL SANDBOX", 0x9fb0ba, 1);
 
@@ -2147,6 +2171,11 @@ static void draw_main_menu(Fbdev *fb, const Game *game) {
     for (int i = 0; i < count; ++i) {
         const int row_top = top + i * row_height;
         const int selected = i == game->main_menu_index;
+        /* Stone buttons like the era's: every row gets a raised grey button,
+           the cursor row keeps its highlight on top of it. */
+        rectangle(fb, left, row_top - 2, panel_width, row_height - 3, 0x6f6f6f);
+        rectangle(fb, left, row_top - 2, panel_width, 1, 0x9a9a9a);
+        rectangle(fb, left, row_top + row_height - 4, panel_width, 1, 0x3f3f3f);
         if (selected) {
             if (!visual_draw_ui_asset(fb, 5u, left, row_top - 2, panel_width,
                                       row_height - 3))
@@ -6019,7 +6048,8 @@ static void draw_held_cube(uint32_t *target, int w, int h, int x, int y,
    of the presentation, not of the world, so it is now specified in the panel's
    own pixels and converted once: `w / dw` is how many render pixels one panel
    pixel is worth at this internal resolution. */
-#define HELD_ITEM_PIXELS 32     /* panel pixels; 2x the 16x16 tile it samples */
+#define HELD_ITEM_PIXELS 26     /* panel pixels; the era's hand is modest, and
+                                    32 px covered the hotbar's neighbour slot */
 #define HELD_ITEM_MARGIN_X 4    /* panel pixels from the right edge */
 #define HELD_ITEM_MARGIN_Y 26   /* panel pixels: clears the hotbar strip, whose
                                    top border sits at height - 22 */
@@ -6467,17 +6497,16 @@ void voxel_renderer_draw(Fbdev *fb, const Game *game) {
            against grass, sand or snow. */
         /* Modifier feedback. L is only the modifier once a chord partner has
            been pressed during the L press, so the hint changes with it: while
-           the chord is live the panel shows the [L] marker and the chord list,
-           and otherwise the player is told that L places the block. That is
-           the whole point of the split — at 240x240 the player has to be able
-           to see which of the two a press is going to be. */
-        if (game->modifier_held) draw_text_bar(fb, 8, 8, "[L]", TEXT_GOLD, 2);
-        else draw_text_bar(fb, 6, 8, "SEL USE/CRAFT", 0xc7d0d5, 1);
-        const char *const hints = game->modifier_held
-                                      ? "A JUMP  B RUN  X PLACE  Y ITEMS"
-                                      : "R MINE  L PLACE  START";
-        draw_text_bar(fb, fb->width - text_width(hints, 1) - 6, 8, hints,
-                      0xc7d0d5, 1);
+           the chord is live the panel shows the [L] marker and the chord
+           list. At rest nothing is shown — the era's screen has no permanent
+           control strip, and the full bindings live in the pause menu and the
+           inventory screen, which is where a lost player looks. */
+        if (game->modifier_held) {
+            const char *const chord = "A JUMP  B RUN  X PLACE  Y ITEMS";
+            draw_text_bar(fb, 8, 8, "[L]", TEXT_GOLD, 2);
+            draw_text_bar(fb, fb->width - text_width(chord, 1) - 6, 8, chord,
+                          0xc7d0d5, 1);
+        }
         /* Status feedback is the one line the player must not miss, so it is
            drawn a size up from the reference hints. */
         if (game->loading_window) {

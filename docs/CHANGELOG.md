@@ -1,5 +1,25 @@
 # Changelog
 
+## Passe Beta 2 — HUD limpo, nuvens em laje, title de terra, mão menor (2026-10-05)
+
+Segunda leva da aproximação Beta 1.7.3, sobre o passe de textura anterior:
+faixa de ajuda do topo removida (`SEL USE/CRAFT`, `R MINE L PLACE START` —
+só o marcador `[L]` + acordes aparece, e só com o modificador segurado);
+nome da ferramenta/bloco vira popup de 2,5 s após trocar de seleção
+(`Game.label_timer/label_block` em `src/game/game.h`, armado em
+`game_update`, lido em `draw_hotbar` — transiente, fora do save);
+nuvens em laje (`CLOUD_CELL_SIZE` 4→6, cobertura 4/8→5/8 em
+`src/renderer/sky.c`); mão 32→26 px; title com panorama de terra
+escurecida + botões de pedra (`draw_dirt_backdrop`, `draw_main_menu`);
+casca do carvalho (114,82,48)→(122,88,52), sulcos −38→−32
+(`scripts/generate_texture_atlas.py`, atlas regenerado).
+Estado de luz/névoa/paleta do M1 intocado de propósito: o tronco sob a copa
+segue escuro porque o multiplicador de sombra (~0,1) engole +8 de base —
+o fix real é um piso de luz ambiente, que é fase formal com relatório, não
+ajuste de textura (medido: zona do tronco (44,47,46) antes e depois).
+Frames 240×240 meio-dia: forest 10%, water 13%, beach 12%, overlook 51% de
+pixels movidos vs o passe anterior (céu + HUD); suíte fast verde (200 s).
+
 ## Passe de ícones Beta 1.7.3 (2026-10-05)
 
 Item 5.19 da auditoria visual (P1): `draw_item_icon` lia o recorte central

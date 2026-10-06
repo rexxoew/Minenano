@@ -3063,6 +3063,14 @@ void game_update(Game *game, uint32_t held, uint32_t pressed, float dt) {
     }
     if (game->break_cooldown > 0.0f) game->break_cooldown -= dt;
     if (game->place_cooldown > 0.0f) game->place_cooldown -= dt;
+    /* Beta item-name popup: any selection change re-arms a short label window.
+       Runs on every update (menus included) so the timer cannot stall open. */
+    if (game->selected_block != game->label_block) {
+        game->label_block = game->selected_block;
+        game->label_timer = 2.5f;
+    } else if (game->label_timer > 0.0f) {
+        game->label_timer -= dt;
+    }
     game->modifier_held = (held & INPUT_MODIFIER) != 0;
     /* Default to still every update: menus, pause, inventory and the frozen
        window all return early below, and still is what lets the distant fill
