@@ -109,6 +109,13 @@ static const Config configs[] = {
     {"n30",    60, 30.0f, 30.0f, 0},
     {"n24_hi", 240, 24.0f, 24.0f, 0},
     {"n30_hi", 240, 30.0f, 30.0f, 0},
+    /* Shipping NORMAL vs the 28-block candidate (skip ON both, as shipped):
+       fog 24->28 keeps a 5-block margin to the measured 33-block resident
+       window edge (24 has 9, the rejected 30 has 3); 34 steps still cover
+       28 blocks at >= 1 block per step, so the fog keeps hiding the
+       budget stop by the same construction. */
+    {"ship24", 30, 24.0f, 24.0f, 1},
+    {"n28",    34, 28.0f, 28.0f, 1},
 };
 #define CONFIG_COUNT ((int)(sizeof(configs) / sizeof(configs[0])))
 
@@ -123,6 +130,7 @@ static const Pair pairs[] = {
     {"n15_vs_n30",    0, 2},
     {"n24_vs_n30",    1, 2},   /* coherent presets, the two candidates */
     {"n24hi_vs_n30hi", 3, 4},  /* the fog distance alone, budget non-binding */
+    {"ship24_vs_n28", 5, 6},   /* shipping NORMAL vs the 28-block candidate */
 };
 #define PAIR_COUNT ((int)(sizeof(pairs) / sizeof(pairs[0])))
 

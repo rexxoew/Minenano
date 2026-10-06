@@ -114,7 +114,7 @@ NEW_BLOCK_COLORS = {
     80: (227, 233, 237),  # snow block
     81: (68, 153, 55),    # cactus
     82: (183, 171, 131),  # clay
-    83: (80, 152, 61),    # sugar cane
+    83: (120, 184, 72),   # sugar cane
     84: (130, 95, 57),    # jukebox
     85: (147, 111, 68),   # fence
     86: (226, 132, 40),   # pumpkin
@@ -331,14 +331,11 @@ def alpha_for(tile: int, x: int, y: int, rgb: tuple[int, int, int]) -> int:
                 return 255
             return 0
         if tile == 83:
-            # Sugar cane like the era's: solid stalks, no flying pixels.
-            # A wide main stalk plus two offset shoots, each running to the
-            # tile's bottom edge so a lone block never shows hovering bits;
-            # joints break the vertical every 4 rows.
-            stalk = x in (6, 7, 8, 9) and y >= 1
-            off = x in (11, 12) and y >= 5
-            lean = x in (3, 4) and y >= 8
-            return 255 if (stalk or off or lean) else 0
+            # Cana Beta retinha: 3 talos retos de 2px, altura total, sem
+            # brotos laterais flutuantes. Topo (y=0) == fundo (y=15) por
+            # coluna, então blocos empilhados conectam sem linha
+            # transparente — era o "desconexa empilhada" do print.
+            return 255 if x in (2, 3, 7, 8, 12, 13) else 0
         return 255 if blade or side else 0
     if tile == 30:  # cobweb: sparse strands
         return 255 if ((x + y) % 4 == 0 or (x - y) % 5 == 0) else 0
@@ -532,12 +529,11 @@ def plank_pixel(x: int, y: int, n: int,
 # multiply comes out twice as saturated as the colormap ever was, which is the
 # mint the flat captures show.
 #
-# The base sits at 0.58 of white. It used to sit at 0.65, which still read
-# neon/mint against the Beta refs (Beta_1.7.3.png, Beta_Mountain.png): the
-# multiply is faithful at either level, so the extra white only washed the hue.
-# The era's own grass_top averaged about 0.57 — this lands the tint multiply
-# on the olive green of the refs instead of on lime.
-GRASS_DETAIL = 148
+# The base sits at 0.63 of white. Era grass_top averaged about 0.57, but
+# the multiply chain (detail x colormap, no display gamma in this pipeline)
+# lands olive-dark against the Beta screenshots; 0.63 keeps the olive hue
+# while reading sunlit instead of muddy. Above this the lime returns.
+GRASS_DETAIL = 160
 # Foliage, per species. The three leaf tiles share one colormap colour, so the
 # species have to read apart by sprite rather than by hue — the era's birch and
 # spruce leaves did exactly that, darker or lighter tiles under the same
@@ -781,12 +777,24 @@ def special_color(tile: int, x: int, y: int, base: tuple[int, int, int],
         t = (12 - y) * 3 + n * 2
         return shade((88, 152, 56), t)
     if tile == 83:
-        t = (14 - y) * 4 + n * 2
-        if y in (4, 8, 12):
-            # Reed segment joints, like the Beta cane rings: a darker band
-            # with a bright rim below it, reading as a node on the stalk.
-            t -= 34
-        return shade((72, 146, 48), t)
+        # Cana Beta retinha e empilhavel: SEM gradiente vertical (o antigo
+        # (14-y)*4 dava +60 de salto na emenda, o outro motivo do
+        # "desconexa"). Base unica proxima do fallback do renderer
+        # (110,180,75), shading cilindrico por talo e juntas a cada 4px
+        # com periodo exato (y%4==3 inclui y=15, escondendo a fronteira).
+        if x in (2, 7, 12):
+            t = n - 18      # borda esquerda do talo, sombra
+        elif x in (3, 8, 13):
+            t = n + 12      # borda direita do talo, luz
+        else:
+            t = n           # fora do talo (alpha 0, cor irrelevante)
+        if y % 4 == 3:
+            # No/anel de cana, como os aneis da Beta.
+            t -= 28
+        elif y % 4 == 0:
+            # Rim claro logo abaixo do no: le como segmento, nao como faixa.
+            t += 10
+        return shade((120, 184, 72), t)
     if tile == 32:
         v = variation(x, y, 32, 6)
         return shade((156, 112, 58), n * 2 + (-30 if v == 0 else 0))

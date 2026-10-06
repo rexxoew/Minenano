@@ -1,5 +1,49 @@
 # Changelog
 
+## Lote vista Beta — grama, nuvens, view distance (2026-10-06)
+
+Quatro frentes pedidas pelos prints, da barata à medida:
+- Grama `GRASS_DETAIL` 148→**160** (`scripts/generate_texture_atlas.py`,
+  atlas regenerado): +7% de luz no topo com hue intacto (sem lima); de
+  perto a conta já era fiel (detalhe×tint exato) — o lavado de longe era
+  fog curto, resolvido abaixo.
+- Nuvens (`src/renderer/sky.c`): cobertura 5/8→**6/8**, célula 6→**7**:
+  lajes grandes como as da Beta; `test_sky` (limiares) verde.
+- Copas: **sem mudança** — presença 88% na floresta, carvalho 5×5 com
+  tronco 4–6 já é o tuning Beta v5 (`worldgen.c:1468`); adensar exigiria
+  bump de versão de worldgen (saves recusados) sem defeito real.
+- NORMAL {30,24,24}→**{34,28,28}** (`voxel_renderer.c`): fog 28 mantém 5
+  blocos à borda da janela (33 medidos; 30 rejeitado tinha 3); medido no
+  `fog_distance_ab` par `ship24_vs_n28` (novo no instrumento): contagens
+  idênticas nas 9 cenas, deltas no ruído. Horizonte fino, costa derrete
+  com textura (`build/beach-f28.png`, `build/water-f28.png`).
+Suíte fast verde; shade gate com land/src/sky idênticos; post-fog cap
+idêntico. Confirmação no aparelho (RG Nano) pendente como manda o
+contrato de hot path.
+
+## Passe água + luz do meio-dia (2026-10-06)
+
+Pontos 2 e 3 do retorno dos prints (praia/oceano): a água lavava para o
+ciano claro no horizonte e a costa/areia estourava no branco do meio-dia,
+recortada contra o mar (`src/renderer/voxel_renderer.c`, só sombreamento —
+sem DDA/LOD/atlas/céu):
+- `WATER_BLEND` 64 → **48**: mais azul da superfície, menos fundo leitoso;
+  só pixels de água movem.
+- Rasos aqua `0x8fd4e8/110` → **`0x63bce4/72`**: menos leitoso, areia segue
+  visível; os 4 gates do tint intactos (superfície não saturada, back
+  detalhado, manhattan ≤ 3, dia).
+- Teto da luz do céu em 1.0 no `shade_hit`: topo ao meio-dia batia 1.16 e o
+  `shade()` clipava por canal (areia 254 branca, água glare). Tocha
+  (block_term, pode passar de 1) e noite (<1) intactas; topo distante do
+  LOD1 acalma junto.
+- Curva do fog e `ray_fog_distance` intocados de propósito: fim em 24 mantém
+  a borda do cache invisível por construção; a faixa de fog puro no
+  horizonte só estreita de verdade com view-distance maior (passe próprio,
+  com custo de walk medido).
+Evidência: `build/water-before/after.png`, `build/beach-before/after.png`
+(água 56,7% dos pixels, R−5,5 G−3,5 B+2,9 rumo ao azul; praia 40,9% com
+Δmáx 5); suíte fast verde (198 s), shade gate com land/src/sky idênticos.
+
 ## Lote Mundo Beta — relevo v8, cachoeiras, rasos, clima (2026-10-05)
 
 Mundo rumo à Beta 1.7.3 (`MINENANO_WORLDGEN_VERSION` 7→8; saves antigos

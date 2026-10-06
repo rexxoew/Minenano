@@ -136,7 +136,7 @@ int main(int argc, char **argv) {
     if (!frame_a || !samples || !pool_a || !pool_b) return 6;
 
     (void)printf("# palette cost A/B: %dx%d, seed 0x51ed2701, hud off, lighting "
-                 "on, NORMAL preset (steps 30, fog 24)\n", size, size);
+                 "on, NORMAL preset (steps 34, fog 28)\n", size, size);
     (void)printf("# interleaved: %d repetitions x %d frames per arm, the two "
                  "atlases alternated inside one process\n", reps, block);
     (void)printf("# DESKTOP BENCHMARK - no RG Nano number is implied\n");

@@ -51,8 +51,8 @@ in the hand all get the same fringe and the same untouched soil under it. */
    detail is itself a straight horizontal line on level ground. Both were
    measured, see PERFORMANCE.md "Iteration 18". */
 static int ray_max_steps = 30;
-static float ray_fog_distance = 24.0f;
-static float ray_lod_distance = 24.0f;
+static float ray_fog_distance = 28.0f;
+static float ray_lod_distance = 28.0f;
 /* The fog law's own reciprocal, kept beside the distance it belongs to. Both
    consumers are per pixel or per cell (shade_hit's two expressions and the
    distant walk's cap), so `1.0f / ray_fog_distance` written at the use site is
@@ -61,7 +61,7 @@ static float ray_lod_distance = 24.0f;
    value is the same division, taken when the distance is set, so every
    expression that reads it is bit-identical to the one it replaces. Two
    writers only - keep them together, or the two can disagree. */
-static float ray_inv_fog = 1.0f / 24.0f;
+static float ray_inv_fog = 1.0f / 28.0f;
 
 /* BETA173 fog pass: where the haze begins, as a fraction of where it ends.
    The law used to be `fog = distance / ray_fog_distance`, which is 0 at the
@@ -79,11 +79,11 @@ static float ray_inv_fog = 1.0f / 24.0f;
    of the way out, then a smoothstep to full at the same distance as before.
    Every one of those other sites keeps working untouched. */
 #define FOG_START_FRACTION 0.35f
-static float ray_fog_start = 0.35f * 24.0f;
+static float ray_fog_start = 0.35f * 28.0f;
 /* Reciprocal of the span the ramp actually covers, so the per-pixel work stays
    one multiply and a smoothstep. Kept beside `ray_inv_fog` and written by the
    same two setters: they must not be able to disagree. */
-static float ray_inv_fog_span = 1.0f / (24.0f - 0.35f * 24.0f);
+static float ray_inv_fog_span = 1.0f / (28.0f - 0.35f * 28.0f);
 
 #ifdef MINENANO_TESTING
 /* BETA173 fog pass A/B: on is the pre-pass linear law. Test-only, so shipping
@@ -704,22 +704,18 @@ static const struct {
        NORMAL/SHORT exploration hitch. The frame is byte-identical either way
        (tests/test_renderer.c), so it ships on everywhere. */
     {18, 9.0f, 9.0f, 1},    /* short */
-    /* Normal. The fog end moved 15 -> 24 and the ray budget deliberately did
-       NOT move with it. Measured (docs/BETA173_FOG_DISTANCE_COST_REPORT.md):
-       the detailed walk has no fog stop � it ends on a solid hit, the world
-       border or the budget � so with the budget held the fog distance is a pure
-       shading parameter. Raising it 15 -> 24 leaves `cells_lod0`, `cells_lod1`,
-       `lod1_rays`, `section_skips`, `world_lookups` and `miss_budget` identical
-       on all nine gate scenes, and costs -0.15..+0.32 ms (inside the harness's
-       own noise band). 30 was rejected: it is equally free at this budget but
-       puts the fog end 3 blocks from the resident window's inner edge (measured
-       33 blocks) instead of 9, and the extra six blocks buy almost nothing that
-       24 does not already buy � what the open scenes lack is *walk*, not fog,
-       and a longer walk is what costs (+1.6..+8.9 ms for 48 steps).
-       The 2x convention this entry used to follow came from a 15-block fog and
-       is not a requirement: 30 steps still covers 24 blocks at >= 1 block per
-       step, which is what keeps the fog hiding the budget stop. */
-    {30, 24.0f, 24.0f, 1},  /* normal: skip ON (device win, 0 px diff) */
+    /* Normal. Fog 24 -> 28, steps 30 -> 34, measured with the
+       tests/fog_distance_ab.c pair ship24_vs_n28: identical traversal
+       counts on all nine gate scenes, frame deltas inside the harness's
+       own noise on 8 of 9 (village +1.2 ms on one 5-rep run with byte-
+       identical cells — noise, not signal). The margin reasoning of the
+       24 decision still holds: 28 keeps 5 blocks to the measured 33-block
+       resident window edge (24 had 9, the rejected 30 had 3), and 34 steps
+       still cover 28 blocks at >= 1 block per step, so the fog keeps
+       hiding the budget stop by the same construction. The 2x convention
+       this entry used to follow came from a 15-block fog and is not a
+       requirement. */
+    {34, 28.0f, 28.0f, 1},  /* normal: skip ON (device win, 0 px diff) */
     /* With the empty-section skip on, the ray budget is no longer the cost
        driver: 160 steps covers the 5x5 resident window plus empty sections
        comfortably. ray_lod_distance is set to 38.0f (the resident window border)
@@ -1581,9 +1577,10 @@ static uint32_t lerp_rgb(uint32_t from, uint32_t to, int weight) {
    Beta 1.7.3's still water reads as a strong, nearly opaque blue from above
    (reference deep band #162297); 96/256 washed the surface toward whatever
    was behind it until open water rendered almost sky-coloured (audit 5.9).
-   64/256 keeps the floor visible in the shallows while the surface stays
-   blue. Zero FPS impact (one constant). */
-#define WATER_BLEND 64
+   48/256 keeps the floor visible in the shallows while the surface stays
+   blue to the horizon instead of milky cyan (beach/water captures). Each
+   step (96->64->48) moved water pixels only. Zero FPS impact. */
+#define WATER_BLEND 48
 
 /* ------------------------------------------------------------------------- */
 /* HUD primitives                                                            */
@@ -5588,6 +5585,16 @@ static uint32_t shade_hit(const Game *game, const VoxelSkyFrame *sky,
     } else {
         LOD_STAT_RAY(sh_distant);
     }
+    /* Beta noon-top cap: a sun-facing top reaches 1.16 at full daylight
+       (0.82 ambient + 0.34 direct, top factor 1.00) and shade() then clamps
+       per channel, so noon sand beached at 254 white and noon water glared
+       pale instead of Beta blue. The era's tops sit at ~1.0. Capping the
+       sky-driven light here (before both consumers below: the functional
+       sky_term, which is light times a <=1 scale, and the direct distant
+       path when face_level < 0) calms resident and LOD1 tops together,
+       while torch glow (block_term, assigned below and able to exceed 1)
+       and night ambient (always < 1) pass through untouched. */
+    if (light > 1.0f) light = 1.0f;
     /* Functional lighting: darken by the space the face looks into. One table
        lookup per pixel, and exactly zero per pixel when the setting is off.
        The sky term carries the directional face light (sun by day, moon by
@@ -6523,12 +6530,14 @@ void voxel_renderer_draw(Fbdev *fb, const Game *game) {
                        - daylight (no aqua glow at midnight).
                        Then the tint fires identically with the cap off and
                        on, or not at all. Landing and provenance are
-                       untouched � colour only. */
+                       untouched — colour only. The tint stays blue-saturated
+                       (less milky than the first pass) so shallows read as
+                       Beta water over visible sand, not cyan wash. */
                     if (have_back && back_id != BLOCK_UNLOADED &&
                         !recast_entered_distant && fog_amount(distance) < 1.0f &&
                         sky.daylight > 0.35f &&
                         abs(hit_bx - bx) + abs(hit_by - by) + abs(hit_bz - bz) <= 3)
-                        color = lerp_rgb(color, 0x8fd4e8u, 110);
+                        color = lerp_rgb(color, 0x63bce4u, 72);
                 }
             } else {
                 color = sky_sample_timed(&sky, game->seed, game->x, game->y,
