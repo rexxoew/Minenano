@@ -1,5 +1,28 @@
 # Changelog
 
+## Lote Mundo Beta — relevo v8, cachoeiras, rasos, clima (2026-10-05)
+
+Mundo rumo à Beta 1.7.3 (`MINENANO_WORLDGEN_VERSION` 7→8; saves antigos
+recusados como manda o contrato): faces íngremes viram pedra (slope ≥ 3
+via alturas memorizadas), crags com V-valleys + terraceamento 3 blocos só
+acima de ridge 0,5 (baixadas ficam byte-idênticas à v7), 19 cachoeiras de
+água corrente em penhascos (1/32 colunas, queda ≥ 5, âncora por coluna —
+oráculo e stamp concordam por construção), e cabanas toleram encosta 6
+para não sumirem no relevo novo. Água rasa ganha tom aqua perto do fundo
+(tint com 4 gates: superfície não saturada, back detalhado, manhattan ≤ 3,
+dia — preserva a identidade do post-fog cap, provada pelo gate).
+Clima Beta só-visual e determinístico por hash: chuva/neve por bioma do
+jogador, overcast que escala o daylight do céu inteiro, streaks em
+screen-space sem estado; harnesses nunca veem (timer inicial 20 s) e o
+preview aceita `weather` em argv[22]. Cenas novas `falls`/`shallows`.
+Evidência: suíte fast verde + `test_worldgen` (cobertura de biomas) +
+`test_worldgen_integrity` (0 divergências, 54 seeds) verdes; renders
+`build/beta3-{falls,overlook,water,beach,shallows,rain2,snow2}.png`.
+Achaque de percurso: `tests/run.ps1` só rebuildava `.c` modificado e
+ignorava headers — bump de versão gerava árvore mista (manifesto v7 com
+geração v8) e falhas fantasma em persistência/hotbar; agora headers disparam
+rebuild. Detalhes de cada sub-decisão nos comentários do código.
+
 ## Passe Beta 2 — HUD limpo, nuvens em laje, title de terra, mão menor (2026-10-05)
 
 Segunda leva da aproximação Beta 1.7.3, sobre o passe de textura anterior:

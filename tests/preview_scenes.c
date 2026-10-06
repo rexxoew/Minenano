@@ -751,6 +751,100 @@ int preview_setup_scene(Game *game, const char *name) {
               (float)cz2 + 0.5f,
               atan2f((float)(tx - cx2), (float)(tz - cz2)), 0.10f);
         if (!recenter_caches(game)) return -2;
+    } else if (strcmp(name, "falls") == 0) {
+        /* Beta postcard: stand before a waterfall. Scans the map for a
+           flowing-water stack above its surface (a spring pour, not sea
+           or lake fill), then stands off on open air looking at its
+           middle. Deterministic: first stack in scan order wins. */
+        int fx = -1, fz = -1, fy0 = -1, fy1 = -1;
+        for (int z = 8; z < WORLD_DEPTH - 8 && fx < 0; z += 2)
+            for (int x = 8; x < WORLD_WIDTH - 8 && fx < 0; x += 2) {
+                const int h = surface_h(game, x, z);
+                int top = -1, bot = -1;
+                for (int y = h + 1; y <= h + 14; ++y) {
+                    uint8_t id = BLOCK_AIR;
+                    if (worldgen_block_at(game->seed,
+                                          MINENANO_WORLDGEN_VERSION,
+                                          x, y, z, &id) != WORLDGEN_OK)
+                        break;
+                    if (id == BLOCK_FLOWING_WATER) {
+                        if (top < 0) top = y;
+                        bot = y;
+                    } else if (top >= 0) {
+                        break;
+                    }
+                }
+                if (top >= 0 && bot - top >= 2) {
+                    fx = x;
+                    fz = z;
+                    fy0 = top;
+                    fy1 = bot;
+                }
+            }
+        if (fx < 0) {
+            fputs("no waterfall found for the falls scene\n", stderr);
+            return -1;
+        }
+        {
+            static const int DX[4] = {1, -1, 0, 0};
+            static const int DZ[4] = {0, 0, 1, -1};
+            /* Stand where the pour is actually visible: the water hugs the
+               face, so the camera needs a clear air corridor to the fall
+               column at eye height — an open spot alone still photographs
+               the hill in front of it. Tries every side, near to far. */
+            const int my = (fy0 + fy1) / 2;
+            int cx = fx + 14, cz = fz, found = 0;
+            float vpit = -0.08f;
+            for (int r = 12; r <= 22 && !found; r += 2) {
+                for (int d = 0; d < 4 && !found; ++d) {
+                    const int x = fx + DX[d] * r, z = fz + DZ[d] * r;
+                    int hc, ey, t, clear;
+                    float feet;
+                    uint8_t id;
+                    if (x < 4 || z < 4 || x >= WORLD_WIDTH - 4 ||
+                        z >= WORLD_DEPTH - 4)
+                        continue;
+                    hc = surface_h(game, x, z);
+                    feet = (float)my - PLAYER_EYE_HEIGHT;
+                    if (feet < (float)hc + 1.05f)
+                        feet = (float)hc + 1.05f;
+                    ey = (int)(feet + PLAYER_EYE_HEIGHT);
+                    clear = 1;
+                    for (t = 2; t <= r && clear; ++t) {
+                        const float ft = (float)t / (float)r;
+                        const int px = (int)((float)x + (float)(fx - x) * ft);
+                        const int pz = (int)((float)z + (float)(fz - z) * ft);
+                        const int py = ey + (int)(((float)my - (float)ey) * ft);
+                        if (worldgen_block_at(game->seed,
+                                              MINENANO_WORLDGEN_VERSION,
+                                              px, py, pz, &id) != WORLDGEN_OK)
+                            clear = 0;
+                        else if (t < r - 2 && id != BLOCK_AIR)
+                            clear = 0;
+                        else if (t >= r - 2 && id != BLOCK_AIR &&
+                                 id != BLOCK_FLOWING_WATER)
+                            clear = 0;
+                    }
+                    if (clear) {
+                        cx = x;
+                        cz = z;
+                        vpit = atan2f((float)my - (feet + PLAYER_EYE_HEIGHT),
+                                      (float)r);
+                        if (vpit < -0.5f) vpit = -0.5f;
+                        if (vpit > 0.3f) vpit = 0.3f;
+                        place(game, (float)cx + 0.5f, feet, (float)cz + 0.5f,
+                              atan2f((float)(fx - cx), (float)(fz - cz)),
+                              vpit);
+                        found = 1;
+                    }
+                }
+            }
+            if (!found)
+                place(game, (float)cx + 0.5f, (float)my - PLAYER_EYE_HEIGHT,
+                      (float)cz + 0.5f,
+                      atan2f((float)(fx - cx), (float)(fz - cz)), -0.08f);
+        }
+        if (!recenter_caches(game)) return -2;
     } else {
         return 0;
     }

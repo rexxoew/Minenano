@@ -30,6 +30,11 @@ uint32_t voxel_sky_sample(const VoxelSkyFrame *frame, uint32_t world_seed,
    built-in procedural celestial sprites. The sky renderer never frees it. */
 void voxel_sky_set_catalog_environment(const uint8_t *rgba, int width,
                                        int height);
+/* Beta weather overcast, 0 = clear, 1 = full storm. Scales the frame's
+   daylight once in voxel_sky_prepare, so sky colours, clouds, stars and
+   face light all follow together. Defaults to 0; harnesses never set it,
+   so every existing capture and gate is untouched. */
+void voxel_sky_set_overcast(float amount);
 
 #ifdef MINENANO_TESTING
 #include <stdint.h>

@@ -448,6 +448,15 @@ enum {
     GAME_MODE_COUNT
 };
 
+/* Beta weather states. RAIN falls everywhere but the desert; SNOW falls on
+   the cold highlands. Deserts stay dry. */
+enum {
+    WEATHER_CLEAR = 0,
+    WEATHER_RAIN,
+    WEATHER_SNOW,
+    WEATHER_COUNT
+};
+
 /* Settings entries shown by the startup menu's SETTINGS page, in menu order. */
 extern const uint8_t MAIN_SETTINGS_ITEMS[];
 extern const int MAIN_SETTINGS_ITEM_COUNT;
@@ -668,6 +677,11 @@ typedef struct Game {
        fields and never touches it (memset-zeroed at alloc like the rest). */
     float label_timer;
     uint8_t label_block;
+    /* Beta weather (visual only): clear spells and rain/snow spells picked
+       by hash in game_update, never RNG. Transient, never serialized: a load
+       starts clear, like a fresh morning. */
+    uint8_t weather;
+    float weather_timer;
     float autosave_timer;
     /* Animation clock (seconds since world creation). Transient, never
        serialized: save.c writes explicit manifest fields and never touches it.

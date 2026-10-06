@@ -2,6 +2,7 @@
 #include "game.h"
 #include "preview_scenes.h"
 #include "voxel_renderer.h"
+#include "worldgen.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -50,11 +51,16 @@ int main(int argc, char **argv) {
              is the shipping smoothstep-from-a-start-offset law; 1 is the
              pre-pass linear law. Both captures of a fog A/B come from THIS
              binary with only this flag differing. Test build only.
+       weather 0/1/2 (argv[22]): Beta weather override for showcase
+             captures (0 clear, 1 rain, 2 snow). Absent leaves the shipping
+             state machine alone (a fresh game starts clear); present pins
+             the weather and freezes its timer, with anim_time fixed so the
+             streaks land deterministically. Capture-only.
        Camera scenes (overlay slot): seam, region, worldgen, flat, low, high,
             far, sky, climbing, descending, water, border, grass, beach,
-            overlook, forest, cave, village - see tests/preview_scenes.c.
-            UI overlays stay in this file. */
-    if (argc < 3 || argc > 22) return 2;
+            overlook, forest, cave, village, falls - see
+            tests/preview_scenes.c. UI overlays stay in this file. */
+    if (argc < 3 || argc > 23) return 2;
     if (!voxel_renderer_load_atlas(argv[2])) return 3;
     const char *visual_catalog = getenv("MINENANO_VISUAL_CATALOG");
     if (visual_catalog && visual_catalog[0] &&
@@ -84,6 +90,8 @@ int main(int argc, char **argv) {
     if (argc > 20) voxel_renderer_set_face_shade_pass1(atoi(argv[20]) != 0);
     if (argc > 21) voxel_renderer_set_fog_legacy(atoi(argv[21]) != 0);
     Fbdev fb = {0};
+    int force_weather = -1;
+    if (argc > 22) force_weather = atoi(argv[22]);
     fb.width = 240;
     fb.height = 240;
     fb.pixels = (uint32_t *)calloc((size_t)fb.width * fb.height,
@@ -107,6 +115,14 @@ int main(int argc, char **argv) {
        all. Absent in normal use. */
     if (getenv("MINENANO_NO_LIGHTING")) game.settings.lighting = 0;
     game_apply_lighting(&game);
+    /* Pinned weather for showcase captures (argv[22]). The timer is frozen
+       far out so no roll can fire, and anim_time is fixed so the streaks
+       land on the same pixels every run. */
+    if (force_weather >= 0 && force_weather < WEATHER_COUNT) {
+        game.weather = (uint8_t)force_weather;
+        game.weather_timer = 3600.0f;
+        game.anim_time = 12.0f;
+    }
     for (int i = 0; i < 300000; ++i) {
         const WorldStepResult r = game_load_progress(&game);
         if (r == WORLD_STEP_READY || r == WORLD_STEP_ERROR) break;
@@ -186,6 +202,37 @@ int main(int argc, char **argv) {
             game.break_particles[i].vy = 1.2f - 0.3f * (float)i;
             game.break_particles[i].vz = 0.4f;
         }
+    } else if (argc > 6 && strcmp(argv[6], "shallows") == 0) {
+        /* Shallow-water showcase: a banked 2-deep pool over sand on the
+           live terrain, camera outside above the banks looking in so the
+           floor shows through the surface. The Beta shallows tint fires
+           here and nowhere foggy. */
+        const int cx = 432, cz = 432;
+        int h = worldgen_surface_height(game.seed, MINENANO_WORLDGEN_VERSION,
+                                        cx, cz);
+        if (h < 1) h = 1;
+        if (h > WORLD_HEIGHT - 8) h = WORLD_HEIGHT - 8;
+        for (int z = cz - 7; z <= cz + 7; ++z)
+            for (int x = cx - 7; x <= cx + 7; ++x) {
+                const int rim = x <= cx - 6 || x >= cx + 6 || z <= cz - 6 ||
+                                z >= cz + 6;
+                for (int y = h + 1; y <= h + 7; ++y)
+                    (void)game_set_block(&game, x, y, z, BLOCK_AIR);
+                (void)game_set_block(&game, x, h, z, BLOCK_SAND);
+                if (rim) {
+                    (void)game_set_block(&game, x, h + 1, z, BLOCK_SAND);
+                    (void)game_set_block(&game, x, h + 2, z, BLOCK_SAND);
+                } else {
+                    (void)game_set_block(&game, x, h + 1, z, BLOCK_WATER);
+                    (void)game_set_block(&game, x, h + 2, z, BLOCK_WATER);
+                }
+            }
+        game.x = (float)(cx + 10) + 0.5f;
+        game.z = (float)cz + 0.5f;
+        game.y = (float)(h + 8) + PLAYER_EYE_HEIGHT;
+        game.yaw = -1.5708f;
+        game.pitch = -0.5f;
+        game.grounded = 1;
     } else if (argc > 6 && strcmp(argv[6], "crafting") == 0) {
         game.crafting_open = 1;
         game.crafting_selection = CRAFT_RECIPE_WOOD_STAIRS;

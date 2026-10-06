@@ -53,6 +53,14 @@ void voxel_sky_get_stats(SkyStats *out) {
 static uint8_t cloud_field[CLOUD_TILE_CELLS * CLOUD_TILE_CELLS];
 static uint32_t cloud_field_seed;
 static int cloud_field_ready;
+/* See sky.h: storm dimmer for Beta weather. Plain float, default clear. */
+static float sky_overcast;
+
+void voxel_sky_set_overcast(float amount) {
+    if (!(amount > 0.0f)) amount = 0.0f;
+    if (amount > 1.0f) amount = 1.0f;
+    sky_overcast = amount;
+}
 static const uint8_t *catalog_environment_rgba;
 static int catalog_environment_width;
 static int catalog_environment_height;
@@ -163,6 +171,10 @@ void voxel_sky_prepare(float day_phase, VoxelSkyFrame *frame) {
 
     const float sun_height = frame->sun_direction[1];
     frame->daylight = smoothstep(-0.14f, 0.18f, sun_height);
+    /* Storm dimmer: one scale on daylight carries the whole frame (sky,
+       clouds, stars, face light) into overcast together. Zero when clear,
+       so every existing capture is bit-identical. */
+    frame->daylight *= 1.0f - 0.45f * sky_overcast;
     frame->night = 1.0f - smoothstep(-0.18f, 0.12f, sun_height);
     /* Beta 1.7.3 clouds read as hard white quads at ~0.80 in daylight; at
        the old 0.90 the layer piled into a soft mass (BETA173 visual audit

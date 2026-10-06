@@ -28,8 +28,17 @@
    Placement hashes ignore the version (WORLDGEN_LAYOUT_VERSION, frozen
    at 6), so no tower, tree or pyramid moves with the bump — only the two
    rules above change bytes. A full reseed of existing saves is still the
-   price, as with every terrain change. */
-#define MINENANO_WORLDGEN_VERSION 7u
+   price, as with every terrain change.
+
+   Version 8 is the "Beta country" generator over version 7's rules: steep
+   faces shed grass and snow and show rock (the era's cliff bands), and rare
+   springs pour waterfalls down cliff faces as flowing water. Both rules read
+   neighbour heights through the memoized surface function, so the oracle and
+   the section stamp agree by construction; tree, structure and lake
+   placement hashes are untouched (layout still frozen at 6). Older worlds
+   are refused, as agreed, because their region records hold terrain this
+   build cannot reproduce. */
+#define MINENANO_WORLDGEN_VERSION 8u
 
 #define WORLDGEN_OK 0
 #define WORLDGEN_UNSUPPORTED_VERSION (-1)

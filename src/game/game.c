@@ -1730,6 +1730,10 @@ int game_alloc(Game *game) {
     game->anim_time = 0.0f;
     game->tick_div = 0;
     game->smoke_timer = 0.0f;
+    /* Every world starts under a clear sky: the first weather roll comes
+       after this stretch, so short harness runs never see a cloudburst. */
+    game->weather = WEATHER_CLEAR;
+    game->weather_timer = 20.0f;
     game->target_x = -1;
     game->target_y = -1;
     game->target_z = -1;
@@ -1887,6 +1891,8 @@ int game_new_world(Game *game, uint32_t seed) {
     game->anim_time = 0.0f;
     game->tick_div = 0;
     game->smoke_timer = 0.0f;
+    game->weather = WEATHER_CLEAR;
+    game->weather_timer = 20.0f;
     game->menu_confirm = 0;
     game->target_x = -1;
     game->target_y = -1;
@@ -3139,6 +3145,42 @@ void game_update(Game *game, uint32_t held, uint32_t pressed, float dt) {
     if (game->smoke_timer <= 0.0f) {
         game->smoke_timer = TORCH_SMOKE_INTERVAL;
         torch_smoke_update(game);
+    }
+    /* Beta weather (visual only): clear spells and rain/snow spells picked
+       by hash, never RNG, so every harness replays them bit for bit. The
+       type comes from the player's own column biome: deserts stay dry, cold
+       highlands snow, everything else gets rain. Runs on play frames only
+       (menus, pause and streaming drains returned above), so drains can
+       never diverge on it. */
+    game->weather_timer -= dt;
+    if (game->weather_timer <= 0.0f) {
+        uint32_t epoch = (uint32_t)(game->anim_time / 300.0f);
+        uint32_t wh =
+            game->seed + epoch * 0x9e3779b9u + 0x51ed2701u;
+        wh ^= wh >> 16;
+        wh *= 0x7feb352du;
+        wh ^= wh >> 15;
+        if (game->weather == WEATHER_CLEAR) {
+            int bx = minenano_floorf(game->x);
+            int bz = minenano_floorf(game->z);
+            uint8_t biome = BIOME_PLAINS;
+            if (bx >= 0 && bx < WORLD_WIDTH && bz >= 0 && bz < WORLD_DEPTH)
+                biome = worldgen_biome_at(game->seed,
+                                          MINENANO_WORLDGEN_VERSION, bx, bz);
+            if (biome != BIOME_DESERT && (wh % 100u) < 35u) {
+                game->weather =
+                    (biome == BIOME_TAIGA || biome == BIOME_TUNDRA ||
+                     biome == BIOME_ICE_PLAINS || biome == BIOME_MOUNTAINS)
+                        ? WEATHER_SNOW
+                        : WEATHER_RAIN;
+                game->weather_timer = 45.0f + (float)(wh % 80u);
+            } else {
+                game->weather_timer = 60.0f + (float)(wh % 120u);
+            }
+        } else {
+            game->weather = WEATHER_CLEAR;
+            game->weather_timer = 90.0f + (float)(wh % 150u);
+        }
     }
 
     /* Prefetch the window toward the movement direction before the player

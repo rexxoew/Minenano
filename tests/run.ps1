@@ -85,9 +85,34 @@ $platformSources = @('input_map', 'input_events') |
 function Build-Object {
     param([string]$Source, [string]$Directory, [bool]$Testing)
     $object = Join-Path $Directory ((Split-Path -Leaf $Source) -replace '\.c$', '.o')
-    if ((Test-Path $object) -and
-        ((Get-Item $object).LastWriteTime -gt (Get-Item $Source).LastWriteTime)) {
-        return $object
+    # Header tracking: several version/registry constants live in headers
+    # (MINENANO_WORLDGEN_VERSION, block/item enums), so a header-only bump
+    # must rebuild every object that includes it. The old rule compared the
+    # object against its own .c only, which left stale constants baked into
+    # untouched objects — a worldgen bump then produced a mixed tree (save
+    # stamping v7 while generation guarded v8) and phantom test failures.
+    $headers = @()
+    foreach ($dir in @((Join-Path $root 'src\game'),
+                       (Join-Path $root 'src\renderer'),
+                       (Join-Path $root 'src\platform\rg_nano'),
+                       (Join-Path $root 'include'))) {
+        if (Test-Path $dir) {
+            $headers += Get-ChildItem -Path $dir -Filter *.h -File |
+                ForEach-Object { $_.FullName }
+        }
+    }
+    if (Test-Path $object) {
+        $objectTime = (Get-Item $object).LastWriteTime
+        $stale = (Get-Item $Source).LastWriteTime -gt $objectTime
+        if (-not $stale) {
+            foreach ($header in $headers) {
+                if ((Get-Item $header).LastWriteTime -gt $objectTime) {
+                    $stale = $true
+                    break
+                }
+            }
+        }
+        if (-not $stale) { return $object }
     }
     # One array, splatted once. Splatting three arrays where one is empty makes
     # PowerShell 5.1 pass a null argument, which shifts everything after it:

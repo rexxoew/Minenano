@@ -5,8 +5,8 @@
 #include "worldgen.h"
 /* For `calib_mix32`, the small index mix the harness-only measurement stages
    below share with src/game/calib.c. calib.h is header-only from the
-   renderer's point of view — the mix is a `static inline` and none of the
-   module's functions is called from here — so this pulls in no link
+   renderer's point of view � the mix is a `static inline` and none of the
+   module's functions is called from here � so this pulls in no link
    dependency, which is why the ARM build can leave calib.c out entirely. */
 #include "calib.h"
 
@@ -68,7 +68,7 @@ static float ray_inv_fog = 1.0f / 24.0f;
    camera: a surface three blocks away was already 20% horizon colour and one
    nine blocks away 60%. Measured on the gate at NORMAL, that left 96% of the
    terrain pixels more than half fogged, and the far field (mean luminance 149)
-   brighter than the near field (60) — the "washed out" reading, as a number.
+   brighter than the near field (60) � the "washed out" reading, as a number.
 
    The end is deliberately NOT moved. `MAX_FOG` saturating at exactly
    `ray_fog_distance` is what makes the cache edge invisible by construction:
@@ -114,7 +114,7 @@ void voxel_renderer_set_fog_legacy(int enabled) {
        avoid.
    `t*t` is flat at the start (no knee, and the near field is untouched) and
    stays below the line all the way, so terrain at 90% of the fog distance is
-   ~69% fogged instead of 90% — it keeps its own colour further out. It does
+   ~69% fogged instead of 90% � it keeps its own colour further out. It does
    reach MAX_FOG exactly at `ray_fog_distance`, which is what keeps the cache
    edge invisible; the last stretch is steeper than the old line, and that is
    the trade this curve makes. One multiply more than the old law cost. */
@@ -169,8 +169,8 @@ void voxel_renderer_set_lod_enabled(int enabled) {
 /* LOD2 distant fallback (PROTOTYPE, default OFF). When on, a ray whose LOD1
    walk ends in a cache gap (BLOCK_UNLOADED: the chunk is outside the LOD1
    window or not resident yet) gets a second chance in LOD2 space before the
-   haze is accepted. Every other LOD1 outcome — terrain hit, fog-cap stop,
-   finite-world miss, budget haze — is returned untouched, so with this flag
+   haze is accepted. Every other LOD1 outcome � terrain hit, fog-cap stop,
+   finite-world miss, budget haze � is returned untouched, so with this flag
    off the frame is bit-identical to the frozen LOD1 baseline by construction
    (one integer check on the haze path only). LOD2 never runs inside the
    LOD0/LOD1 traversal: it starts its own coarse walk from the camera and
@@ -248,7 +248,7 @@ static int cast_lod2_early(const Game *game, float rx, float ry, float rz,
                            float *distance, int *hit_bx, int *hit_by,
                            int *hit_bz);
 
-/* NOTE: a distant fog cap was implemented and measured here — stop a level or
+/* NOTE: a distant fog cap was implemented and measured here � stop a level or
    descending LOD1 ray once the pixel has already reached MAX_FOG. It removed
    22% more of the distant walk than the occupancy skip, but changed 5.3% of
    the pixels in the horizon band (max channel delta 20) by pulling the horizon
@@ -258,8 +258,8 @@ static int cast_lod2_early(const Game *game, float rx, float ry, float rz,
    A/B are in PERFORMANCE.md, "Iteration 18". */
 
 
-/* Suppresses the cosmetic overlays — debris, the view model, the HUD and the
-   panels — so a test can assert on the world pass alone. The overlays are drawn
+/* Suppresses the cosmetic overlays � debris, the view model, the HUD and the
+   panels � so a test can assert on the world pass alone. The overlays are drawn
    over the world by design and would otherwise overwrite the very pixels a test
    wants to compare. Defined in every build because the draw path reads it in
    every build, and read as a constant 1 in release, where the branch folds away
@@ -281,7 +281,7 @@ static const World *frame_col_world = NULL;
 static int frame_col_cx = 0, frame_col_cz = 0;
 static WorldColumnView frame_col_view;
 
-/* Water re-cast continuation: ON is the shipping path — the re-cast resumes at
+/* Water re-cast continuation: ON is the shipping path � the re-cast resumes at
    the water cell the primary cast stopped in instead of re-walking the cells
    before the surface. OFF restores the walk from the camera origin, so a test
    can require the two to produce a byte-identical frame; that equality is the
@@ -290,7 +290,7 @@ static WorldColumnView frame_col_view;
    that the compiler folds away. */
 static int water_resume_enabled = 1;
 
-/* Incremental block index in the detailed walk (NOT ADOPTED — default OFF,
+/* Incremental block index in the detailed walk (NOT ADOPTED � default OFF,
    measured and kept only so the A/B can be re-run; see
    docs/LOD0_PRIMARY_CAST_REPORT.md). ON carries the index across a plain
    single-axis step instead of rebuilding it from the coordinates every
@@ -298,7 +298,7 @@ static int water_resume_enabled = 1;
    row (16) along z or one layer (256) along y, and the 256 holds across a
    section crossing too ((y>>4)*4096 + (y&15)*256 advances by 256 when y goes
    15 -> 16). A jump or a chunk re-resolve still rebuilds it absolutely, so
-   the walk is untouched and the two arms of the A/B are bit-identical — but
+   the walk is untouched and the two arms of the A/B are bit-identical � but
    the absolute rebuild turned out to be straight-line ALU work that fills
    idle ports behind the DDA's branches, while the carried form adds a branch
    and a select per iteration and measured a small, consistent LOSS wherever
@@ -327,7 +327,7 @@ static int lod0_vertical_skip_enabled = 0;
 /* Conditional section-entry vertical occupancy (FASE section-entry, ADOPTED
    default ON in FAR only, via the preset below). Previous phase proved min/max
    correct and simulation bit-exact (0 px) but per-voxel testing/simulation cost
-   +0,40…+1,16 ms in 6 scenes (NOT ADOPTED). This phase keeps the same metadata
+   +0,40�+1,16 ms in 6 scenes (NOT ADOPTED). This phase keeps the same metadata
    and bit-exact simulation for execution, but decides ONCE per section entry
    instead of per voxel: on entry, if the ray's Y-interval through the section
    cannot intersect [gmin,gmax], skip the whole section via simulation (no loads
@@ -352,7 +352,7 @@ static int lod0_section_entry_vertical_enabled = 1;
    budget is long enough that the unskipped walk would have covered the same
    ground anyway. A skipped cell is not free: the simulation walks it, one
    DDA step per cell, and it keeps walking while the cell is outside the band
-   — past the fog, where the pixel is already the fog colour. On the FAR
+   � past the fog, where the pixel is already the fog colour. On the FAR
    preset (240 steps / 96-block fog) that trade wins; on SHORT (18/9) and
    NORMAL (30/15) the walk covers a few cells before it stops, so the
    simulation is pure added work. Measured interleaved on the host, five
@@ -378,8 +378,8 @@ static int shape_hit_enabled = 1;
    already resolved instead of resolving it a second time, and the reuse is
    guarded by the same `(x >> 4) == view.chunk_x` test the neighbouring
    accessors already use, so it is byte-identical rather than approximately
-   so. Off is the pre-change renderer — two extra `world_resolve_column` /
-   `world_get_biome` calls per shaded pixel — and is what the 0-px gate and
+   so. Off is the pre-change renderer � two extra `world_resolve_column` /
+   `world_get_biome` calls per shaded pixel � and is what the 0-px gate and
    the interleaved cost A/B compare against. Outside the testing guard so the
    shipping path reads a folded constant; the setter is test-only. */
 static int column_reuse_enabled = 1;
@@ -392,8 +392,8 @@ static int lod_stats_enabled = 0;
 /* Occupancy-cache invariant check (FASE conditional occupancy). On, every
    iteration of the detailed walk re-derives the occupancy flag from the
    section table itself and counts a disagreement in `occ_stale`. A stale
-   "all air" is not a slow frame but a hole in the image, so this counter —
-   not the byte-identity comparison — is what proves the OCC_REFRESH() call
+   "all air" is not a slow frame but a hole in the image, so this counter �
+   not the byte-identity comparison � is what proves the OCC_REFRESH() call
    sites in cast_impl are complete. Off in every shipping build. */
 static int occ_check_enabled = 0;
 void voxel_renderer_set_occ_check(int enabled) { occ_check_enabled = enabled; }
@@ -425,7 +425,7 @@ static int water_recast_prefix = 0;
 /* Cells this one re-cast walked before it reached the water surface. Subtracted
    per re-cast, because the depth buckets ask how far the back surface sat
    behind the water and a walk that starts at the camera pays for the prefix
-   too — without this the two arms of the A/B would bucket different
+   too � without this the two arms of the A/B would bucket different
    quantities and a resumed walk would look shallower than it is. */
 static uint64_t water_recast_prefix_run = 0;
 void voxel_renderer_set_frame_column_cache(int enabled) {
@@ -559,7 +559,7 @@ void voxel_renderer_get_landing_map(uint8_t *blocks, float *distances,
 #define LOD_STAT_WORLD_LOOKUP() LOD_STAT_RAY(world_lookups)
 /* One sample in the per-ray step histogram: how many detailed-walk iterations
    a cast used before it stopped, whichever way it stopped. Called at every
-   exit of cast_impl, and only for the primary cast — a water re-cast continues
+   exit of cast_impl, and only for the primary cast � a water re-cast continues
    somebody else's ray and would skew the shape. */
 static void lod_stat_steps_record(int steps) {
     if (!lod_stats_enabled || water_recast_active) return;
@@ -664,6 +664,17 @@ static uint64_t sh_detail_t0;
 #define SH_TACC(field) ((void)0)
 #endif
 
+/* Re-cast provenance for the shallow-water tint (shipping): set while a
+   water re-cast runs, latched when its walk leaves the resident window.
+   A back found through distant space is coarse 2-block geometry under a
+   fog-cap-sensitive walk, so it must never drive a proximity tint � the
+   tint would then differ between cap OFF and ON and break the post-fog
+   identity. Detailed backs are exact and cap-independent. One
+   well-predicted branch per window exit; water pixels pay two stores. Lives
+   outside the testing guard above: the tint is shipping behaviour. */
+static int recast_active = 0;
+static int recast_entered_distant = 0;
+
 /* SKY PIXEL profile: voxel_sky_sample() with a timed sub-region and a call
    count. Colours are identical in every build: in shipping builds both
    macros fold away and LOD_STAT_RAY is a no-op, so this is a plain call. */
@@ -685,7 +696,7 @@ static const struct {
     int skip_empty;
 } render_dist_presets[RENDER_DIST_COUNT] = {
     /* Empty-section skipping on the RG Nano (Cortex-A7): one jump costs ~240 ns
-       against ~28 ns per DDA cell, so any skip longer than ~9 cells wins — and
+       against ~28 ns per DDA cell, so any skip longer than ~9 cells wins � and
        an empty 16^3 section skips up to 16+ cells at once. The old "net loss
        below 45 steps" was a host-only measurement (out-of-order desktop core);
        on the device the skip saves ~19 ms (27% of the frame) even on the idle
@@ -695,15 +706,15 @@ static const struct {
     {18, 9.0f, 9.0f, 1},    /* short */
     /* Normal. The fog end moved 15 -> 24 and the ray budget deliberately did
        NOT move with it. Measured (docs/BETA173_FOG_DISTANCE_COST_REPORT.md):
-       the detailed walk has no fog stop — it ends on a solid hit, the world
-       border or the budget — so with the budget held the fog distance is a pure
+       the detailed walk has no fog stop � it ends on a solid hit, the world
+       border or the budget � so with the budget held the fog distance is a pure
        shading parameter. Raising it 15 -> 24 leaves `cells_lod0`, `cells_lod1`,
        `lod1_rays`, `section_skips`, `world_lookups` and `miss_budget` identical
        on all nine gate scenes, and costs -0.15..+0.32 ms (inside the harness's
        own noise band). 30 was rejected: it is equally free at this budget but
        puts the fog end 3 blocks from the resident window's inner edge (measured
        33 blocks) instead of 9, and the extra six blocks buy almost nothing that
-       24 does not already buy — what the open scenes lack is *walk*, not fog,
+       24 does not already buy � what the open scenes lack is *walk*, not fog,
        and a longer walk is what costs (+1.6..+8.9 ms for 48 steps).
        The 2x convention this entry used to follow came from a 15-block fog and
        is not a requirement: 30 steps still covers 24 blocks at >= 1 block per
@@ -787,7 +798,7 @@ static void debug_lod1_note_chunk(int chunk_x, int chunk_z) {
 }
 #endif
 
-/* LOD1 post-fog cap. DEFAULT ON — adopted after the phase's 12-scene A/B:
+/* LOD1 post-fog cap. DEFAULT ON � adopted after the phase's 12-scene A/B:
    0 differing pixels everywhere, work removed in every terrain scene
    (interleaved median -2.5 ms far/high on the host, about -12.7 ms projected
    on the RG Nano model). ON stops a level or descending
@@ -796,7 +807,7 @@ static void debug_lod1_note_chunk(int chunk_x, int chunk_z) {
    Why that point and only that point: fog = distance * (1/ray_fog_distance)
    is clamped to MAX_FOG (1.00) at exactly distance = ray_fog_distance, and
    shade() then returns the fog colour regardless of the block, the light or
-   the texture — so every outcome a continued walk could produce for a
+   the texture � so every outcome a continued walk could produce for a
    DESCENDING ray (terrain hit, UNKNOWN haze, budget haze) is the same colour
    the stopped ray reports. Two outcomes are not, which is why the rules are
    what they are:
@@ -837,7 +848,7 @@ static void apply_render_dist(uint8_t mode) {
     section_skip_enabled = render_dist_presets[mode].skip_empty;
     /* Entry-vertical follows the same preset: FAR only (skip_empty=1). SHORT /
        NORMAL keep both OFF, preserving step-budget reach (a skip covers many
-       cells in 1 budget step) and avoiding entry-test cost on short budgets —
+       cells in 1 budget step) and avoiding entry-test cost on short budgets �
        the same reason the section skip is preset-gated (PERFORMANCE.md
        Iteration 15). */
     lod0_section_entry_vertical_enabled = render_dist_presets[mode].skip_empty;
@@ -1243,7 +1254,7 @@ static int visual_draw_font_character(Fbdev *fb, int x, int y, char character,
     return 1;
 }
 
-/* Materials whose atlas detail layer is neutral — grass and foliage, the two
+/* Materials whose atlas detail layer is neutral � grass and foliage, the two
    families the era tinted. Kept in one place because the same list has to
    answer three questions: whether a world face multiplies its tint, whether
    the held cube does, and whether a hotbar icon does. */
@@ -1254,8 +1265,8 @@ static int material_is_neutral(uint8_t id) {
 
 /* Wears the biome tint the way the era's colormap did: the atlas tile is a
    neutral detail layer, so the tint *multiplies* it and the mottle survives at
-   full contrast. A fixed-weight blend — the honest model for a face that has no
-   texels to preserve — pulls every texel a third of the way toward one green,
+   full contrast. A fixed-weight blend � the honest model for a face that has no
+   texels to preserve � pulls every texel a third of the way toward one green,
    which is how a mottled tile turns into a flat one. */
 static Color tint_neutral(Color base, uint32_t tint) {
     const int tr = (int)((tint >> 16) & 0xffu);
@@ -1270,7 +1281,7 @@ static Color tint_neutral(Color base, uint32_t tint) {
 
 /* The biome tint for a pixel that has no position: a hotbar icon and the held
    cube stand at the player, not at a column, so they wear the colour of the
-   default biome. Nothing in the world path calls this — a world face knows
+   default biome. Nothing in the world path calls this � a world face knows
    where it is and asks biome_tint instead. */
 static uint32_t item_tint(uint8_t id) {
     if (id == BLOCK_GRASS) return worldgen_grass_tint((uint8_t)BIOME_PLAINS);
@@ -1291,9 +1302,9 @@ static uint32_t item_tint(uint8_t id) {
    applied for the two neutral families. The table used to be hand-tuned and had
    drifted: the flat grass was 0.68 of the plains tint where the textured grass
    averaged 0.80, so the two disagreed by 18% at the cutoff. Note that the
-   visible effect of this table is nil in the shipping presets — the texture
+   visible effect of this table is nil in the shipping presets � the texture
    cutoff equals the fog end, so the face that would wear a flat colour is
-   already the fog colour — which is exactly why it was worth keeping honest
+   already the fog colour � which is exactly why it was worth keeping honest
    rather than hand-tuned. */
 static Color block_color(uint8_t id) {
     switch (id) {
@@ -1446,7 +1457,7 @@ static int atlas_alpha(unsigned tile, int tx, int ty) {
    tile_for_block(id, 1, 1) for grass, because that names the bottom face and a
    grass block's bottom is bare soil: the 8x8 icon shows the top and reads as
    grass, and the held cube, which has the room, shows the side and reads as a
-   block — soil wearing the overhang. */
+   block � soil wearing the overhang. */
 static unsigned item_tile(uint8_t id, int held_cube) {
     if (id == BLOCK_GRASS)
         return held_cube ? GRASS_SIDE_TILE : GRASS_TOP_TILE;
@@ -1789,7 +1800,7 @@ static void draw_panel(Fbdev *fb, int left, int top, int width, int height) {
     if (!visual_draw_panel(fb, left, top, width, height))
         rectangle(fb, left, top, width, height, PANEL_BG);
     /* Era bevel on the same 2 px structure: light top/left, dark
-       bottom/right — no gradient, no rounding, no shadow. */
+       bottom/right � no gradient, no rounding, no shadow. */
     rectangle(fb, left, top, width, 2, PANEL_EDGE_LIGHT);
     rectangle(fb, left, top + height - 2, width, 2, PANEL_EDGE);
     rectangle(fb, left, top, 2, height, PANEL_EDGE_LIGHT);
@@ -1840,7 +1851,7 @@ static void tool_label(const Game *game, char *out, size_t out_size) {
 }
 
 /* Survival health, drawn above the hotbar in the Beta style: ten hearts, each
-   standing for two of the twenty points the player has. HEALTH ONLY — this
+   standing for two of the twenty points the player has. HEALTH ONLY � this
    game has no hunger bar, no stamina and no thirst, and the `food` field that
    gates regeneration is deliberately not shown here.
 
@@ -1887,7 +1898,7 @@ static void draw_health(Fbdev *fb, const Game *game) {
 
 /* The aiming reticle. It is the one HUD element drawn straight over the world
    with no backing bar, and at 240 px a 1-px light cross disappears against
-   snow, sand or a bright sky — the exact failure the dark bars exist to
+   snow, sand or a bright sky � the exact failure the dark bars exist to
    prevent for every label. Each arm therefore gets a 1-px dark border first
    (13 reticle pixels, 117 dark ones), so the cross reads on any terrain. The
    colour still carries the targeting state (gold = a block is in reach,
@@ -2078,7 +2089,7 @@ static void draw_menu(Fbdev *fb, const Game *game) {
        off-screen and clipped away: the tallest panel in the game had no
        frame. Deriving the pitch keeps the panel inside the display at any
        size, and the cap keeps the previous, looser spacing on a taller screen.
-       The glyph size is unchanged — only the padding between rows moves. */
+       The glyph size is unchanged � only the padding between rows moves. */
     const int margin = 8;                 /* 4 px above and below */
     int row_height = (fb->height - margin - header_height - footer_height) /
                      MENU_COUNT;
@@ -2525,13 +2536,13 @@ static void draw_inventory_screen(Fbdev *fb, const Game *game, int tab) {
     /* The hint has to name the keys that exist on THIS pane. The craft pane is
        the one screen in the game where up/down and left/right do different
        things (one recipe vs a page of them), and it was the only pane whose
-       hint did not mention navigation at all — a player who opened it from a
+       hint did not mention navigation at all � a player who opened it from a
        table had no way to learn that the recipe could be changed. */
     const int hint_y = top + height - 15;
     if (game->status_message != STATUS_NONE) {
         /* A refusal takes this line while it is live. The message used to be
-           drawn only by the world HUD, so one raised from inside a panel — a
-           hotbar pin with no stock, a recipe with no materials — expired
+           drawn only by the world HUD, so one raised from inside a panel � a
+           hotbar pin with no stock, a recipe with no materials � expired
            unseen: the timer ran down while the panel covered the only place
            the message could appear, and the player's action looked like
            nothing had happened. This band is the panel's own reserved line, so
@@ -2733,7 +2744,7 @@ static void face_uv_box(const Game *game, int bx, int by, int bz, int face_axis,
 /* The metadata of the last cell the detailed walk hit AS A SHAPE, carried out
    of cast_impl so the shading does not re-resolve the column once per pixel.
    The cell travels with it and is checked, so a hit that did not come through
-   the shape branch — a cutout sprite, a water re-cast — falls back to a lookup
+   the shape branch � a cutout sprite, a water re-cast � falls back to a lookup
    instead of inheriting a stale value. */
 static uint8_t last_shape_meta = 0;
 static int last_shape_cx = -1, last_shape_cy = -1, last_shape_cz = -1;
@@ -2798,7 +2809,7 @@ static int hit_shape_box(const Game *game, uint8_t id, int bx, int by, int bz,
    they almost always share the already-resolved column; reading it directly
    avoids four out-of-line world_get_block calls per hit pixel. Probes that
    cross into a neighbouring chunk fall back to the accessor.
-   `unloaded` says the column holding the face is known not to be resident —
+   `unloaded` says the column holding the face is known not to be resident �
    every probe inside the world then reads UNLOADED, which this function counts
    as solid, so the four lookups can only reproduce a constant. That is the
    LOD1 horizon case, and it was the single largest avoidable per-pixel cost
@@ -2931,8 +2942,8 @@ typedef struct {
  *
  * A LOD1 cell covers 2x2x2 blocks and is generated from the seed, so this can
  * show terrain far outside the resident window without a single extra
- * detailed column. The DDA runs in LOD units — the origin is halved, the
- * direction is unchanged, so a t of 1 is 2 blocks — and starts from the exact
+ * detailed column. The DDA runs in LOD units � the origin is halved, the
+ * direction is unchanged, so a t of 1 is 2 blocks � and starts from the exact
  * cell the ray already occupies rather than re-walking from the origin.
  *
  * An ungenerated cell returns haze, never air: a hole in the horizon cache
@@ -3034,7 +3045,7 @@ static int cast_lod1_impl(const Game *game, float rx, float ry, float rz,
         /* Past this distance the shading has already clamped to MAX_FOG. The
            step is still counted: with the cap OFF these counters are the pool
            the cap could remove (lod1_fog_steps_down is 0 with the cap ON by
-           construction — those steps are stopped above), and lod1_fog_steps_up
+           construction � those steps are stopped above), and lod1_fog_steps_up
            is the climbing pool the cap must never touch. */
         if (travelled * lod1_cell_f >= fog_cap_blocks) {
             LOD_STAT_RAY(lod1_fog_steps);
@@ -3046,7 +3057,7 @@ static int cast_lod1_impl(const Game *game, float rx, float ry, float rz,
            air and advance to the plane where the ray leaves the section. The
            flag is only ever set when the whole section is air, and the probe
            returns the cell value from the same chunk lookup, so a skipping
-           step is byte-identical to the plain one — proven by the A/B in
+           step is byte-identical to the plain one � proven by the A/B in
            tests/lod_benchmark.c. Most of the distant walk is the open sky
            above the terrain, which is where its length actually was. */
         int section_empty = 0;
@@ -3146,7 +3157,7 @@ static int cast_lod1_impl(const Game *game, float rx, float ry, float rz,
                faces, in cell units, measured from the same origin the tx/ty/tz
                walk uses. Same tie-break order as the one-cell path below, and
                the same guard against a graze that would compute the exit we
-               already sit on — jumping only on strict progress means the
+               already sit on � jumping only on strict progress means the
                fallback one-cell step always advances, so the walk can never
                stall or cycle. */
             const int sec_x = cx & ~(LOD1_SECTION_CELLS - 1);
@@ -3262,7 +3273,7 @@ static int cast_lod1_impl(const Game *game, float rx, float ry, float rz,
 }
 
 /* LOD2 coarse walk (PROTOTYPE): same DDA shape as cast_lod1_impl, one level
-   up — 4-block cells, 2 stacked 16^3-cell occupancy sections, same fog-cap
+   up � 4-block cells, 2 stacked 16^3-cell occupancy sections, same fog-cap
    predicate (level/descending only; climbing rays sample sky on UNLOADED and
    must never be capped). Reads cached LOD2 bytes only: generation (which may
    derive via lod1_derive_cell, a pure function) never runs here, and no LOD0
@@ -3450,7 +3461,7 @@ static int cast_lod2_impl(const Game *game, float rx, float ry, float rz,
    the entry distance itself (measured by the equivalence gate). Entry face
    is the argmax back plane (mirror tie-break). Budget: LOD2_MAX_STEPS
    minus the camera-to-giveup Manhattan distance in LOD2 cells (exact DDA
-   step count between the cells), clamped at zero — conservative vs the
+   step count between the cells), clamped at zero � conservative vs the
    restart's jump-shortened iteration count (documented, gated). */
 static int cast_lod2_early(const Game *game, float rx, float ry, float rz,
                            int pass_water, float giveup_blocks,
@@ -3498,7 +3509,7 @@ static int cast_lod2_early(const Game *game, float rx, float ry, float rz,
        never win); the argMIN mirrors the forward DDA tie-break.
        travelled rewinds to the entry point, so the first probe runs the
        restart's own hit test (d + 0.001 >= giveup) with the entry
-       distance — no special starting-cell rule needed. */
+       distance � no special starting-cell rule needed. */
     const float gbx = (float)(cx * LOD2_CELL), gby = (float)(cy * LOD2_CELL),
                 gbz = (float)(cz * LOD2_CELL);
     const float adx = rx < 0.0f ? -rx : rx;
@@ -3688,6 +3699,7 @@ static int handoff_distant(const Game *game, float rx, float ry, float rz,
        the haze standing in for "no data there". A re-cast must not resume
        from coordinates the detailed walk never stood in. */
     if (landing != NULL) landing->distant = 1;
+    if (recast_active) recast_entered_distant = 1;
     if (lod_enabled && game->lod) {
         PROF_ENTER_LOD1();
         const int result = cast_lod1_impl(
@@ -3839,7 +3851,7 @@ static int cast_impl(const Game *game, float rx, float ry, float rz,
     /* A continuation inherits the primary's REMAINING budget instead of a
        fresh one. The cells before the water would have consumed iterations in
        the walk-from-origin path, so a fresh budget would let the re-cast reach
-       a back surface the old path never had steps for — a different image
+       a back surface the old path never had steps for � a different image
        under the short and normal render-distance presets, where the budget
        rather than the geometry decides what lies behind the water (measured:
        1992 differing pixels at SHORT, 6255 at NORMAL, 0 at FAR before this
@@ -3870,14 +3882,14 @@ static int cast_impl(const Game *game, float rx, float ry, float rz,
     /* Conditional occupancy cache (FASE conditional occupancy). The section a
        cell belongs to is the pair (column, y>>4). The column only changes on a
        chunk re-resolve and y>>4 only changes on a Y step, a jump or the loop
-       entry — and the loop already visits every one of those. Holding the flag
+       entry � and the loop already visits every one of those. Holding the flag
        in a register therefore removes a shift, a pointer dereference and an L1
        byte load from every DDA iteration, without removing any jump: the walk
        still skips exactly the same sections, in exactly the same cells, so the
        frame is unchanged by construction.
        OCC_REFRESH() is the only writer. Its call sites are the loop entry, the
        Y-section crossing, the column re-resolve and every jump that moves the
-       walk to a different cell — the same events the entry-test state
+       walk to a different cell � the same events the entry-test state
        (`ent_valid`) is invalidated on, plus the vertical-skip adoption below,
        which historically adopted a simulated position without invalidating
        anything. A stale flag is not a slow frame but a hole in the image (an
@@ -3916,7 +3928,7 @@ static int cast_impl(const Game *game, float rx, float ry, float rz,
         /* Invariant check (see the cache comment above): the cached flag must
            equal a fresh read of the section table for the cell the walk is
            standing on. A stale 1 lets a ray pass through solid blocks, so this
-           counter — not the frame comparison — is what proves the refresh
+           counter � not the frame comparison � is what proves the refresh
            sites are complete. Off in every shipping build. */
         if (occ_check_enabled) {
             const int fresh = view.section_empty != NULL &&
@@ -4133,7 +4145,7 @@ static int cast_impl(const Game *game, float rx, float ry, float rz,
             }
         }
         /* Partial shapes (FASE shapes). A cell whose block does not fill it can
-           be missed by the ray, and a miss has to keep marching — the same
+           be missed by the ray, and a miss has to keep marching � the same
            contract the cutout branch above already implements for sprites.
            The torch never arrives here: it is a cutout and was settled above,
            and it is non-solid, so it neither stops a ray nor blocks a body.
@@ -4411,15 +4423,15 @@ static int cast_impl(const Game *game, float rx, float ry, float rz,
             /* The exit t is measured from the camera origin, not from where
                the ray currently stands. When the origin sits exactly on a
                section face (x or z a multiple of 16) the exit of the box the
-               ray merely grazes computes to the t we already have — often
-               -0.0 — and the jump lands back inside the box it just left: the
+               ray merely grazes computes to the t we already have � often
+               -0.0 � and the jump lands back inside the box it just left: the
                skip then fires again at the same t and the walk cycles forever
                between two cells. Jump only when the exit is strictly ahead;
                otherwise fall through to the one-cell step, which always moves
                and never skips anything (the section is all air anyway). */
             if (exit_t > travelled) {
                 travelled = exit_t;
-                /* The crossed axis lands exactly one cell past its face — computed
+                /* The crossed axis lands exactly one cell past its face � computed
                    directly, because adding an epsilon to t and re-flooring is not
                    robust: at world-scale coordinates the epsilon falls below the
                    float resolution and the ray would never leave the section.
@@ -4476,7 +4488,7 @@ static int cast_impl(const Game *game, float rx, float ry, float rz,
                their hit tests is safe; the DDA state after the loop is
                bit-identical to N single steps (same floats, same order), so
                travelled/tx/ty/tz/cell/face match the unskipped walk exactly
-               — no division, no floor, no tie guard, 0px by construction.
+               � no division, no floor, no tie guard, 0px by construction.
                The outer bounds/chunk/index handling below runs unchanged. */
 #ifdef MINENANO_TESTING
             if (lod_stats_enabled) ++lod_stats.vertical_pool;
@@ -4563,7 +4575,7 @@ static int cast_impl(const Game *game, float rx, float ry, float rz,
 #endif
                         jumped = 1;
                         /* The simulated position can sit in a different section
-                           — or a different column — than the one the entry-test
+                           � or a different column � than the one the entry-test
                            state and the occupancy cache were taken from. Both
                            are invalidated here. This path historically adopted
                            the position without clearing `ent_valid`, which was
@@ -4576,7 +4588,7 @@ static int cast_impl(const Game *game, float rx, float ry, float rz,
                     } else {
                         /* simmed==1: adopt the single simulated step (identical
                            to what the single-cell path below would do) so the
-                           outer step is skipped — no duplicate work, no skip
+                           outer step is skipped � no duplicate work, no skip
                            counted (nothing saved, but nothing wasted either
                            beyond the stop checks, which are a few integer
                            compares). */
@@ -4606,7 +4618,7 @@ static int cast_impl(const Game *game, float rx, float ry, float rz,
                of this chunk column (world.c, conservative: any non-air id
                counts as occupied, expanded on placement, never shrunk on
                removal). Hence y outside [cmin,cmax] of the CURRENT (x,z) is
-               air for that cell, and only for that cell — never a heightfield.
+               air for that cell, and only for that cell � never a heightfield.
                Execution: advance the DDA with the EXACT same operations and
                tie-break as the single-cell path below (tx<ty&&tx<tz / ty<tz /
                else, travelled=tx/ty/tz, cell+=step, t+=dd), but without block
@@ -4616,7 +4628,7 @@ static int cast_impl(const Game *game, float rx, float ry, float rz,
                their hit tests is safe; the DDA state after the loop is
                bit-identical to N single steps (same floats, same order), so
                travelled/tx/ty/tz/cell/face match the unskipped walk exactly
-               — no division, no floor, no plane jump, 0px by construction.
+               � no division, no floor, no plane jump, 0px by construction.
                The outer bounds/chunk/index handling below runs unchanged.
                Adoption invalidates ent_valid and refreshes the occupancy
                cache (a simulated landing can sit in another section). */
@@ -4670,7 +4682,7 @@ static int cast_impl(const Game *game, float rx, float ry, float rz,
                         ++simmed;
                         /* Stop at the first cell needing inspection. Order:
                            bounds first (no tables outside), then chunk change
-                           (next column needs a re-resolve — never read its
+                           (next column needs a re-resolve � never read its
                            band from this view), then section exit, then the
                            landing cell's own certificate. */
                         if (nx < 0 || nx >= WORLD_WIDTH || ny < 0 ||
@@ -5103,7 +5115,7 @@ static int cast_impl(const Game *game, float rx, float ry, float rz,
             }
             blocks = view.blocks;
             /* The cached flag belonged to the previous column's occupancy
-               table, so the refresh has to follow the resolve — which is why
+               table, so the refresh has to follow the resolve � which is why
                it is not next to the `ent_valid = 0` above. */
             OCC_REFRESH();
             rebuild = 1;
@@ -5143,7 +5155,7 @@ static int cast(const Game *game, float rx, float ry, float rz, int pass_water,
 /* Continue a ray from where a detailed cast stopped, at no cost for the cells
    already walked. Only the water re-cast does this: every other caller wants a
    fresh ray from the camera, and a distant-level landing has no detailed cell
-   to resume from. pass_water is fixed for the same reason — the whole point of
+   to resume from. pass_water is fixed for the same reason � the whole point of
    the continuation is to look past the water surface the primary stopped on. */
 static int cast_resume(const Game *game, float rx, float ry, float rz,
                        const CastLanding *start, uint8_t *block,
@@ -5241,7 +5253,7 @@ static int fence_filter_boxes(const Game *game, int bx, int by, int bz,
    and the target outline. `distance` is measured from the camera origin. */
 /* Biome-border tint blending. DEFAULT ON (adopted provisionally in the
    exploration pass: interiors byte-identical with it on/off, borders blend
-   over a plus-shaped ±2 sample). The setter exists for the A/B that proves
+   over a plus-shaped �2 sample). The setter exists for the A/B that proves
    the fast path and measures the border cost. The game never calls this. */
 static int biome_blend_enabled = 1;
 
@@ -5249,8 +5261,8 @@ void voxel_renderer_set_biome_blend(int enabled) {
     biome_blend_enabled = enabled != 0;
 }
 
-/* One biome read. `world_get_biome` resolves the column — bounds, slot,
-   READY state, coordinate match — and then reads ONE byte of the same mask the
+/* One biome read. `world_get_biome` resolves the column � bounds, slot,
+   READY state, coordinate match � and then reads ONE byte of the same mask the
    view points at, so reading the view directly is the same byte under the same
    guard, and the guard is exactly the case where that resolve would have
    succeeded. Returns 0 without writing `out` when the cell is not in the view
@@ -5278,10 +5290,10 @@ static int biome_read(const Game *game, const WorldColumnView *view,
    with an O(1) lookup; no noise runs in the per-pixel loop. `resident` says
    the hit is inside the detailed window: when it is not (the LOD1 horizon)
    there is no mask to read and the answer is the plains tint, which is what
-   the accessor would have fallen back to — so the lookup is skipped rather
+   the accessor would have fallen back to � so the lookup is skipped rather
    than repeated.
    Border blending: hard one-column biome borders paint a visible tint line
-   across meadows. A plus-shaped sample (±2 blocks) averages the tint where
+   across meadows. A plus-shaped sample (�2 blocks) averages the tint where
    neighbours disagree; interiors take a fast path with exactly the old
    single lookup, so flatland pays nothing. Unloaded/outside neighbours
    read as the centre column (never the plains default), so window borders
@@ -5395,7 +5407,7 @@ static float block_light_scale(int block) {
 /* Shifts a sampled colour toward the biome tint without losing texture
    detail: a fixed-weight blend, no division-heavy per-channel scaling.
 
-   This is the path for a face that has no texels to preserve — the flat
+   This is the path for a face that has no texels to preserve � the flat
    material colour an untextured distant face is drawn in. Everything whose
    atlas detail is neutral takes tint_neutral instead. */
 static Color apply_tint(Color base, uint32_t tint) {
@@ -5412,7 +5424,7 @@ static Color apply_tint(Color base, uint32_t tint) {
 
 /* Which texels a biome tint is allowed to touch. Leaves wear it everywhere;
 grass wears it on its top face and on the overhang of its side faces, and
-nowhere else — a grass block's side was ordinary dirt with a grass overlay, and
+nowhere else � a grass block's side was ordinary dirt with a grass overlay, and
 the soil under the fringe never took the biome's colour. The overhang's shape is
 the atlas's own (GRASS_FRINGE_TILE), not a second copy of it here. A face far
 enough away to be untextured has no texels to ask about, so it is tinted whole,
@@ -5481,7 +5493,7 @@ static uint32_t shade_hit(const Game *game, const VoxelSkyFrame *sky,
        carries the sun/moon angle and is the only per-frame lighting value the
        world shading reads, and this adds the part that must NOT move with the
        sun. Without it the ambient term is the same number for a top face and
-       for an underside that faces nothing — 0.82 at noon — so a block's bottom
+       for an underside that faces nothing � 0.82 at noon � so a block's bottom
        was exactly as bright as an unlit side, and the only thing giving a
        block its shape was where the sun happened to be. At noon the sun term
        also blows the top face past 1.0 (0.82 + 0.34), which `shade()` clamps,
@@ -5493,8 +5505,8 @@ static uint32_t shade_hit(const Game *game, const VoxelSkyFrame *sky,
        reference 2x, and a side-to-side spread wide enough to read as shape
        rather than as noise. Indexed [axis][face_step + 1], the same way the
        table itself is; `face_step < 0` on the Y axis is the top face (the same
-       convention `tint_covers` uses), and a step of 0 — which the DDA does not
-       produce — falls in the neutral middle column.
+       convention `tint_covers` uses), and a step of 0 � which the DDA does not
+       produce � falls in the neutral middle column.
 
        Cost: one table lookup and one multiply per shaded pixel, from a 3x3
        constant table indexed by the face the DDA already produced. No
@@ -5504,13 +5516,13 @@ static uint32_t shade_hit(const Game *game, const VoxelSkyFrame *sky,
        bottom 0.52) was measured on the gate captures and read flat: at noon
        `face_light` is 1.16 on a top face and 0.82 on every other face, so the
        spread the eye actually receives is top 1.16, N-S 0.689, E-W 0.558,
-       bottom 0.426 — only 2.7x from the brightest face to the darkest, and
+       bottom 0.426 � only 2.7x from the brightest face to the darkest, and
        that is before the fog blend flattens it further. The era's look needs
        a wider spread than that, and the honest lever is the table, not the
        ambient: the ambient lives in `sky.c` and moving it would move the sky.
 
-       So the top is left exactly where it was — nothing about the sun's
-       response, the zenith or the clamp on a bright top face changes — and
+       So the top is left exactly where it was � nothing about the sun's
+       response, the zenith or the clamp on a bright top face changes � and
        the two side groups and the underside are pulled down around it:
        top 1.00, N-S 0.74, E-W 0.58, bottom 0.42. The factor product becomes
        top 1.16, N-S 0.607, E-W 0.476, bottom 0.344, i.e. 3.4x top to bottom
@@ -5555,7 +5567,7 @@ static uint32_t shade_hit(const Game *game, const VoxelSkyFrame *sky,
        It also settles a visual bug the captures exposed: probing an aggregated
        distant cell reports every neighbour as UNLOADED, and the probe counts
        UNLOADED as solid, so the whole horizon came out 28% darker than the
-       field in front of it — a flat, uniformly dark band with a straight edge,
+       field in front of it � a flat, uniformly dark band with a straight edge,
        which is exactly the "rectangular barrier" the device photo shows. With
        no neighbours to consult, the honest answer is no contact shading, which
        is also what a surface standing in the open has. Measured on the FAR
@@ -5946,8 +5958,8 @@ static void draw_break_particles(uint32_t *target, int w, int h,
         int tx = (int)((salt >> 8) & 15u);
         int ty = (int)((salt >> 12) & 15u);
         /* A fragment of a tinted material wears the same colormap multiply the
-           face it came off wore, overhang and all: it has no biome of its own —
-           it is one or two pixels of debris — so it wears the default one,
+           face it came off wore, overhang and all: it has no biome of its own �
+           it is one or two pixels of debris � so it wears the default one,
            exactly as the held cube and the icons do. */
         Color sample;
         unsigned particle_tile = visual_particle_tile(p->block_id);
@@ -6035,7 +6047,7 @@ static void draw_held_cube(uint32_t *target, int w, int h, int x, int y,
 /* First-person view model: the selected block drawn large in the lower right,
    offset by a walk bob and a mining/placing swing. This is what makes the
    camera feel attached to a body instead of floating through the world. */
-/* The held block in the player's hand — a fixed-size view model authored in
+/* The held block in the player's hand � a fixed-size view model authored in
    DISPLAY pixels.
 
    It used to be authored in render pixels (`size = 44`, offsets `-2` and
@@ -6044,7 +6056,7 @@ static void draw_held_cube(uint32_t *target, int w, int h, int x, int y,
    that, both wrong: the cube was 44/240 of the frame at 240 but 44/144 of it at
    144, so it grew to ~73 panel pixels as the resolution went down; and its
    corner offset was measured from a smaller origin, so at 144 it landed at
-   (98, 76) — the middle of the screen rather than the corner. The hand is part
+   (98, 76) � the middle of the screen rather than the corner. The hand is part
    of the presentation, not of the world, so it is now specified in the panel's
    own pixels and converted once: `w / dw` is how many render pixels one panel
    pixel is worth at this internal resolution. */
@@ -6078,6 +6090,51 @@ static void draw_held_tool(uint32_t *target, int w, int h, int x, int y,
             if (atlas_alpha(tile, sx, sy) < 128) continue;
             row[dx] = pack(atlas_sample(tile, sx, sy));
         }
+    }
+}
+
+/* Beta weather precipitation: screen-space streaks over the world, under
+   the HUD. Positions are a pure function of (seed, drop, anim_time), so the
+   fall is deterministic and costs no state: ~70 clipped 1-px rectangles.
+   Rain streaks fast and straight, snow drifts slow with a sway. Cover
+   overhead (twelve blocks up, leaves included) keeps caves and houses dry,
+   the way the era's roof check does. anim_time only advances on play
+   frames, so pause and menus freeze the fall mid-air like everything else. */
+static void draw_precip(Fbdev *fb, const Game *game) {
+    int px, py, pz, k, i;
+    int snow;
+    uint32_t color;
+    if (game->weather == WEATHER_CLEAR || !game->world_ready) return;
+    px = minenano_floorf(game->x);
+    py = minenano_floorf(game->y);
+    pz = minenano_floorf(game->z);
+    for (k = 1; k <= 12; ++k) {
+        if (game_block_is_solid(game_block(game, px, py + k, pz))) return;
+    }
+    snow = game->weather == WEATHER_SNOW;
+    color = snow ? 0xe6edf4u : 0x9fb9cbu;
+    for (i = 0; i < 70; ++i) {
+        uint32_t h =
+            (uint32_t)(i + 1) * 0x9e3779b1u ^ game->seed;
+        int x, y, len;
+        float span, yy;
+        h ^= h >> 15;
+        h *= 0x85ebca6bu;
+        h ^= h >> 13;
+        x = (int)(h % (uint32_t)fb->width);
+        len = snow ? 2 : 5;
+        span = (float)(fb->height + len);
+        yy = game->anim_time * (snow ? 26.0f : 170.0f) +
+             (float)((h >> 9) & 1023u);
+        y = (int)fmodf(yy, span) - len;
+        if (snow) {
+            x += (int)(sinf(game->anim_time * 1.6f +
+                            (float)(h & 255u) * 0.0245f) *
+                       5.0f);
+            if (x < 0) x = 0;
+            if (x >= fb->width) x = fb->width - 1;
+        }
+        rectangle(fb, x, y, 1, len, color);
     }
 }
 
@@ -6118,8 +6175,8 @@ static void draw_held_item(uint32_t *target, int w, int h, int dw, int dh,
 }
 
 /* Shown while the requested window streams (game->world_ready == 0). The
-   counter is the real progress — resident columns out of the window the
-   camera needs — because a spinner on a 240x240 panel cannot tell a player
+   counter is the real progress � resident columns out of the window the
+   camera needs � because a spinner on a 240x240 panel cannot tell a player
    whether the microSD is slow or the process is wedged. */
 static void draw_loading_screen(Fbdev *fb, const Game *game) {
     rectangle(fb, 0, 0, fb->width, fb->height, 0x0b1218);
@@ -6163,7 +6220,7 @@ void voxel_renderer_draw(Fbdev *fb, const Game *game) {
     }
     /* Creating or loading a world streams a whole 5x5 window before gameplay
        resumes. Every unloaded cell reads as bedrock, so a frame drawn during
-       that window is mostly haze and says nothing about progress — the player
+       that window is mostly haze and says nothing about progress � the player
        cannot tell loading from a hang. The window streams one unit per frame,
        so the honest thing to draw is the load. */
     if (!game->world_ready) {
@@ -6191,6 +6248,7 @@ void voxel_renderer_draw(Fbdev *fb, const Game *game) {
     const int native = (w == fb->width && h == fb->height);
     uint32_t *const target = native ? fb->pixels : render_buffer;
     VoxelSkyFrame sky;
+    voxel_sky_set_overcast(game->weather == WEATHER_CLEAR ? 0.0f : 1.0f);
     voxel_sky_prepare(game->day_phase, &sky);
     if (visual_catalog_enabled && visual_ensure_environment())
         voxel_sky_set_catalog_environment(visual_environment_sheet.pixels,
@@ -6366,6 +6424,7 @@ void voxel_renderer_draw(Fbdev *fb, const Game *game) {
                     int bx = 0, by = 0, bz = 0;
                     float back_dist = 0.0f;
                     uint32_t back;
+                    int have_back = 0;
 #ifdef MINENANO_TESTING
                     LOD_STAT_RAY(water_pixels);
                     water_recast_active = 1;
@@ -6383,8 +6442,8 @@ void voxel_renderer_draw(Fbdev *fb, const Game *game) {
                        the cells before the surface were already walked, and
                        re-walking them is exactly the prefix the audit
                        measured. A water hit the distant level produced has no
-                       detailed cell to resume from — its coordinates are LOD1
-                       cells — so those pixels keep the walk from the camera
+                       detailed cell to resume from � its coordinates are LOD1
+                       cells � so those pixels keep the walk from the camera
                        origin, byte for byte as before. */
                     const CastLanding *const resume =
                         (landing.distant || !water_resume_enabled) ? NULL
@@ -6394,6 +6453,8 @@ void voxel_renderer_draw(Fbdev *fb, const Game *game) {
                        shade (AO/resolve/tint/fetch) and compose with haze
                        directly. Climbing UNLOADED is sky, not fog, and must
                        still shade. 0px; derrubar se blend_ab diferir. */
+                    recast_active = 1;
+                    recast_entered_distant = 0;
                     if (cast_resume(game, rx, ry, rz, resume, &back_id,
                                     &back_axis, &back_step, &back_dist, &bx, &by,
                                     &bz)) {
@@ -6409,11 +6470,12 @@ void voxel_renderer_draw(Fbdev *fb, const Game *game) {
                                     back = lerp_rgb(back, 0x000000u, wgt);
                                 }
                             }
-                        } else {
-                            back = shade_hit(game, &sky, use_texture, back_id,
+                    } else {
+                        back = shade_hit(game, &sky, use_texture, back_id,
                                              back_axis, back_step, back_dist,
                                              bx, by, bz, rx, ry, rz);
-                        }
+                    }
+                    have_back = 1;
 #ifdef MINENANO_TESTING
                         back_found = 1;
 #endif
@@ -6445,7 +6507,28 @@ void voxel_renderer_draw(Fbdev *fb, const Game *game) {
                         }
                     }
 #endif
+                    recast_active = 0;
                     color = lerp_rgb(color, back, WATER_BLEND);
+                    /* Beta shallows: water standing over a near floor reads
+                       pale aqua instead of deep blue. Four gates, all
+                       load-bearing:
+                       - the surface is not fog-saturated (the cap only ever
+                         stops past-fog rays, so it cannot have touched this
+                         pixel's primary);
+                       - the back came from the detailed walk (distant backs
+                         are approximate and fog-cap-sensitive);
+                       - the back cell sits within 3 cells of the surface
+                         cell (true shallows; a same-level shore a hundred
+                         blocks out is not one);
+                       - daylight (no aqua glow at midnight).
+                       Then the tint fires identically with the cap off and
+                       on, or not at all. Landing and provenance are
+                       untouched � colour only. */
+                    if (have_back && back_id != BLOCK_UNLOADED &&
+                        !recast_entered_distant && fog_amount(distance) < 1.0f &&
+                        sky.daylight > 0.35f &&
+                        abs(hit_bx - bx) + abs(hit_by - by) + abs(hit_bz - bz) <= 3)
+                        color = lerp_rgb(color, 0x8fd4e8u, 110);
                 }
             } else {
                 color = sky_sample_timed(&sky, game->seed, game->x, game->y,
@@ -6498,7 +6581,7 @@ void voxel_renderer_draw(Fbdev *fb, const Game *game) {
         /* Modifier feedback. L is only the modifier once a chord partner has
            been pressed during the L press, so the hint changes with it: while
            the chord is live the panel shows the [L] marker and the chord
-           list. At rest nothing is shown — the era's screen has no permanent
+           list. At rest nothing is shown � the era's screen has no permanent
            control strip, and the full bindings live in the pause menu and the
            inventory screen, which is where a lost player looks. */
         if (game->modifier_held) {
@@ -6507,6 +6590,9 @@ void voxel_renderer_draw(Fbdev *fb, const Game *game) {
             draw_text_bar(fb, fb->width - text_width(chord, 1) - 6, 8, chord,
                           0xc7d0d5, 1);
         }
+        /* Weather streaks sit over the world but under every label, so the
+           hotbar, hearts and toasts stay readable in a storm. */
+        draw_precip(fb, game);
         /* Status feedback is the one line the player must not miss, so it is
            drawn a size up from the reference hints. */
         if (game->loading_window) {
@@ -6540,7 +6626,7 @@ void voxel_renderer_draw_boot(Fbdev *fb, const char *title, const char *subtitle
 
 
 /* ------------------------------------------------------------------------- */
-/* Runtime self-calibration — HARNESS ONLY                                   */
+/* Runtime self-calibration � HARNESS ONLY                                   */
 /* ------------------------------------------------------------------------- */
 
 /* Nothing below this line is part of the game. There is no calibration screen,
@@ -6553,7 +6639,7 @@ void voxel_renderer_draw_boot(Fbdev *fb, const char *title, const char *subtitle
 
 /* Chunk sizes: the work one `voxel_renderer_calibrate` call does before the
    caller gets to look at the clock, redraw and decide whether to keep going.
-   Sized so a chunk stays well below a frame on the slowest target — a chunk
+   Sized so a chunk stays well below a frame on the slowest target � a chunk
    that overran the budget would make the caller stop responding, which is the
    one thing a self-measuring harness must not do. */
 #define CALIB_PIXEL_CHUNK 8192u
@@ -6631,7 +6717,7 @@ static int calib_pixel_chunk(Fbdev *fb, uint32_t *units) {
 
 /* One shaded pixel: the light/fog/clamp arithmetic `shade()` performs on every
    pixel of every frame, textured or not. Measured on its own because it is
-   hidden inside `shade_hit` and cannot be seen from the cell counts — and
+   hidden inside `shade_hit` and cannot be seen from the cell counts � and
    because leaving it out is what made the first version of the calibrated
    model land 40% under the frame it was predicting. */
 static int calib_shade_chunk(uint32_t *units) {
@@ -6724,8 +6810,8 @@ static int calib_probe_chunk(const Game *game, uint32_t *units) {
 
 /* Advances `steps` cells of the detailed DDA and returns how many steps stayed
    inside the finite world. The arithmetic is the inner loop of `cast_impl`
-   step for step — incremental t, the same axis tie-break, the same
-   section-local index rebuild — because the unit being measured is the
+   step for step � incremental t, the same axis tie-break, the same
+   section-local index rebuild � because the unit being measured is the
    per-cell cost of that loop. It is a standalone walk rather than a call into
    `cast_impl` because a chunk has to be a fixed number of steps; the cast
    stage beside it measures the real entry point, and the two together are the
@@ -6771,8 +6857,8 @@ static uint32_t calib_dda_walk(int x, int y, int z, float px, float py, float pz
    attempts, and the first real device profile is what exposed the need for the
    second: it reported 569 ns for one empty-section jump on a Cortex-A7, which
    is not the cost of the handful of multiplies and divides the jump performs.
-   The original harness called `sinf`/`cosf` four times per measured *ray* — and
-   once per measured *jump* — inside the timed region. Moving the fan to the top
+   The original harness called `sinf`/`cosf` four times per measured *ray* � and
+   once per measured *jump* � inside the timed region. Moving the fan to the top
    of the chunk only narrowed it to once per 32 rays, because the timer belongs
    to the caller: whatever a stage does first is counted as the stage. The frame
    loop computes four transcendentals per *frame*. */
@@ -6781,7 +6867,7 @@ static float calib_dirs[CALIB_DIRECTIONS][3];
 
 /* The Game the frame stages draw. Built by prepare, untimed, so that neither
    the calibration panel nor the copy that suppresses it is part of the frame
-   being measured. It is 4,208 bytes — about 2.9 us on the RG Nano, which is
+   being measured. It is 4,208 bytes � about 2.9 us on the RG Nano, which is
    0.005% of a 57.8 ms frame. Small, but small is not the same as outside the
    clock, and the rule has to hold without an argument about magnitude. */
 static Game calib_frame_probe;
@@ -6801,7 +6887,7 @@ void voxel_renderer_calibrate_prepare(int stage, const Game *game, Fbdev *fb) {
             calib_dirs[i][2] = cosf(game->yaw + spread) * cos_p;
         }
         /* The entry-test stage reads live section tables, so its column is
-           resolved here — outside the clock — and the chunk refuses to run
+           resolved here � outside the clock � and the chunk refuses to run
            when there is no resident world rather than timing lookups. */
         calib_entry_view_ok = 0;
         if (stage == VOXEL_CALIB_ENTRY_TEST && game->world) {
@@ -6952,7 +7038,7 @@ static int calib_section_chunk(const Game *game, uint32_t *units) {
 
 /* One section-entry vertical interval test, mirroring the decision in
    `cast_impl`: the three occupancy loads, the band compares, the away/level
-   fast path, and — on the toward path only — the exit-time mults off the
+   fast path, and � on the toward path only � the exit-time mults off the
    precomputed step reciprocals plus the Y-at-exit margin check. No divisions,
    no floors, no column resolve (the column was resolved in prepare); what is
    timed is the decision the walk runs once per section traversal. The
@@ -7071,7 +7157,7 @@ int voxel_renderer_calibrate(int stage, const Game *game, Fbdev *fb,
     *units_done = 0;
     /* The caller must have run this stage's setup before it started its clock,
        or the per-unit figure would include that setup. Returning 0 marks the
-       stage unavailable, which the profile writes as a named gap — a visible
+       stage unavailable, which the profile writes as a named gap � a visible
        failure instead of a quiet one. */
     if (stage != calib_prepared) return 0;
     switch (stage) {
@@ -7105,7 +7191,7 @@ int voxel_renderer_calibrate(int stage, const Game *game, Fbdev *fb,
 }
 
 #ifdef MINENANO_TESTING
-/* One real ray — detailed window, handoff, LOD1 traversal, all of it — without
+/* One real ray � detailed window, handoff, LOD1 traversal, all of it � without
    rendering a frame, so a test can assert on the exact landing cell. */
 int voxel_renderer_debug_cast(const Game *game, float rx, float ry, float rz,
                               int pass_water, uint8_t *block, int *face_axis,

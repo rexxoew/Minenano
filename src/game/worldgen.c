@@ -571,9 +571,45 @@ int worldgen_surface_height(uint32_t seed, uint32_t version, int global_x,
         float beach_ramp = dist * 16.0f;
         if (beach_ramp > 2.0f) beach_ramp = 2.0f;
 
+        /* v8 crags: jagged high country in the era's stepped profile. Two
+           parts, both gated on high ridge under the hill gate so beaches,
+           plains and the spawn countryside keep their v7 bytes bit for
+           bit — only the high country changes:
+           - a ridged noise at ~9-block wavelength whose V valleys fall
+             2-3 blocks per column where the smooth terms never exceed
+             one;
+           - terracing to 3-block strata on the same gate, which stacks
+             those gradients into the era's staircase faces.
+           Those faces are what the slope rule turns to stone and what the
+           springs pour over. Amplitudes fit under the old maximum (no new
+           pressure on the 121 clamp). No libm in this unit: the absolute
+           value and the stratum floor are by hand (wg_floorf). */
+        float crag = 0.0f;
+        float ridge_weight = 1.0f;
+        float crag_w = 0.0f;
+        if (ridge_gate > 0.0f && ridge > 0.5f) {
+            float w = (ridge - 0.5f) * 3.0f;
+            float cn, ax;
+            if (w > 1.0f) w = 1.0f;
+            cn = noise2(fx * 0.11f + 11.0f, fz * 0.11f + 7.0f,
+                        seed ^ 0xc9a6u);
+            ax = 2.0f * cn - 1.0f;
+            if (ax < 0.0f) ax = -ax;
+            crag = (1.0f - ax - 0.55f) * 22.0f * w;
+            ridge_weight = 1.0f - 0.4f * w;
+            crag_w = w;
+        }
         height = (float)WORLD_SEA_LEVEL + beach_ramp + detail * (2.0f + 3.0f * blend) +
-                 ridge_gate * (ridge * ridge * 22.0f) +
+                 ridge_gate * (ridge * ridge * 22.0f * ridge_weight + crag) +
                  blend * dist * (SHORE_SLOPE - 16.0f);
+        if (crag_w > 0.0f && height > (float)(WORLD_SEA_LEVEL + 4)) {
+            /* Stratum snap: pull the column down to its 3-block ledge when
+               it sits in the lower part of one, leaving the risers sharp. */
+            float q = (height - (float)WORLD_SEA_LEVEL) / 3.0f;
+            float qi = (float)wg_floorf(q);
+            if (q - qi < 0.45f)
+                height = (float)WORLD_SEA_LEVEL + qi * 3.0f;
+        }
     }
     int result = (int)(height + 0.5f);
     if (result < HEIGHT_MIN) result = HEIGHT_MIN;
@@ -766,8 +802,30 @@ static int snow_covered(int gx, int gz, int height, uint8_t biome,
    thins upward into grass), and sand/gravel dabs spill a few blocks above
    the waterline on any biome, so coasts read as patches rather than as a
    painted stripe. All of it is one hash per column. */
+/* Steepest height step to the four neighbours, in blocks. Reads through the
+   memoized surface function, so repeated columns cost nothing and the oracle
+   and the section stamp always agree. */
+static int column_slope(uint32_t seed, uint32_t version, int gx, int gz,
+                        int height) {
+    static const int DX[4] = {1, -1, 0, 0};
+    static const int DZ[4] = {0, 0, 1, -1};
+    int slope = 0;
+    for (int n = 0; n < 4; ++n) {
+        const int hx = gx + DX[n], hz = gz + DZ[n];
+        int h, d;
+        if (hx < 0 || hx >= WORLD_WIDTH || hz < 0 || hz >= WORLD_DEPTH)
+            continue;
+        h = worldgen_surface_height(seed, version, hx, hz);
+        if (h < 0) continue;
+        d = height - h;
+        if (d < 0) d = -d;
+        if (d > slope) slope = d;
+    }
+    return slope;
+}
+
 static uint8_t column_surface_block(int gx, int gz, int height, uint8_t biome,
-                                    uint32_t seed) {
+                                    uint32_t seed, uint32_t version) {
     if (height <= WORLD_SEA_LEVEL)
         return (biome == BIOME_TAIGA || biome == BIOME_TUNDRA ||
                 biome == BIOME_ICE_PLAINS)
@@ -792,6 +850,14 @@ static uint8_t column_surface_block(int gx, int gz, int height, uint8_t biome,
                        : BLOCK_GRASS;
         return BLOCK_SAND;
     }
+    /* v8 crags: a steep face sheds grass and snow and shows rock, the way the
+       era's cliffs band grey across green hills. Gated above the shore so
+       beaches and the sea floor never pay the four neighbour reads. The
+       measured high-country face distribution peaks at steps of 1-2, so 3
+       catches the steepest hundredth while 4 would catch almost nothing. */
+    if (height > WORLD_SEA_LEVEL + 1 &&
+        column_slope(seed, version, gx, gz, height) >= 3)
+        return BLOCK_STONE;
     if (snow_covered(gx, gz, height, biome, seed)) return BLOCK_SNOW_BLOCK;
     if (biome == BIOME_MOUNTAINS && height >= MOUNTAIN_LEVEL) return BLOCK_STONE;
     if (height >= WORLD_SEA_LEVEL + 2 && height <= WORLD_SEA_LEVEL + 5) {
@@ -1001,6 +1067,85 @@ static int lake_disc_cell(uint32_t seed, uint32_t version, const LakeDisc *d,
         return 1;
     }
     return 0;
+}
+
+/* ------------------------------------------------------------------------- */
+/* Waterfalls                                                                */
+/* ------------------------------------------------------------------------- */
+
+/* Mountain springs in the era's style: a rare chunk candidate pours a
+   one-wide column of flowing water down a cliff face, from the lip to the
+   base. The lakes above refuse bank-less bowls ("no waterfalls"); this is
+   the complementary feature that puts falling water on cliffs instead.
+   Pure (seed, version, coordinates): the oracle scans the 3x3 chunk
+   neighbourhood per cell, the section stamp walks the candidate's clamped
+   column, both through fall_cell below. Only air and leaves are replaced,
+   so a fall carves through a canopy the way the era's do without ever
+   erasing a trunk, a build or another water body. */
+typedef struct {
+    int x, z;       /* fall column */
+    int top;        /* lip level (inclusive) */
+    int bottom;     /* base level (inclusive) */
+} FallLine;
+
+/* Column-anchored springs: the lip column itself rolls the dice (1 in 32),
+   so steep lips anywhere on the map can pour without a chunk scan. Measured
+   on the release seed, drops of 5+ over three columns exist on a few hundred
+   high-country columns — rare enough to stay special, common enough to find.
+   Downhill is measured three out so the lip stands back from the edge
+   instead of pouring onto its own slope; the water hugs the face one step
+   down from the lip. */
+static int fall_for_column(uint32_t seed, uint32_t version, int gx, int gz,
+                           FallLine *out) {
+    static const int DX[4] = {1, -1, 0, 0};
+    static const int DZ[4] = {0, 0, 1, -1};
+    int lip, best = -1, best_drop = 0, n;
+    int fx, fz, surf, floor;
+    if (!out || gx < 0 || gx >= WORLD_WIDTH || gz < 0 || gz >= WORLD_DEPTH)
+        return 0;
+    if (hash3(gx, 0, gz, seed ^ 0xfa11u) % 32u != 0u) return 0;
+    lip = worldgen_surface_height(seed, version, gx, gz);
+    if (lip <= WORLD_SEA_LEVEL + 8 || lip > HEIGHT_MAX - 3) return 0;
+    for (n = 0; n < 4; ++n) {
+        const int hx = gx + 3 * DX[n], hz = gz + 3 * DZ[n];
+        int hh, drop;
+        if (hx < 0 || hx >= WORLD_WIDTH || hz < 0 || hz >= WORLD_DEPTH)
+            continue;
+        hh = worldgen_surface_height(seed, version, hx, hz);
+        if (hh < 0) continue;
+        drop = lip - hh;
+        if (drop > best_drop) {
+            best_drop = drop;
+            best = n;
+        }
+    }
+    if (best < 0 || best_drop < 5) return 0;
+    fx = gx + DX[best];
+    fz = gz + DZ[best];
+    surf = worldgen_surface_height(seed, version, fx, fz);
+    if (surf < 0) return 0;
+    /* Visible length above the base (or above the sea, when the cliff meets
+       the ocean): stubs under four blocks read as leaks, not falls. */
+    floor = surf > WORLD_SEA_LEVEL ? surf : WORLD_SEA_LEVEL;
+    if (lip - floor < 4) return 0;
+    out->x = fx;
+    out->z = fz;
+    out->top = lip;
+    out->bottom = surf + 1;
+    return 1;
+}
+
+/* 1 + claims the cell (writes *out), 0 = untouched. */
+static int fall_cell(const FallLine *fall, int gx, int gy, int gz,
+                     uint8_t cur, uint8_t *out) {
+    if (gx != fall->x || gz != fall->z || gy < fall->bottom ||
+        gy > fall->top)
+        return 0;
+    if (cur != BLOCK_AIR && cur != BLOCK_LEAVES &&
+        cur != BLOCK_BIRCH_LEAVES && cur != BLOCK_SPRUCE_LEAVES)
+        return 0;
+    *out = BLOCK_FLOWING_WATER;
+    return 1;
 }
 
 /* ------------------------------------------------------------------------- */
@@ -1832,10 +1977,14 @@ static int feature_for_cell(uint32_t seed, uint32_t version, int ax, int az,
                   (int)((hh >> 20) % (uint32_t)(room > 0 ? room : 1));
     if (x < 0 || x + span >= WORLD_WIDTH || z < 0 || z + span >= WORLD_DEPTH)
         return 0;
-    /* Sample the footprint: reject water and steep village sites. */
+    /* Sample the footprint: reject water and steep village sites. Cabins
+       take hillsides (6, like a dead tree): v8 crags would otherwise refuse
+       every cabin site on a mountain seed, and a log cabin on a slope is
+       exactly the Beta-mountain postcard. */
     const int max_slope = type == FEATURE_VILLAGE ? 3
                           : type == FEATURE_PYRAMID ? 3
                           : type == FEATURE_RUIN ? 5
+                          : type == FEATURE_CABIN ? 6
                           : type == FEATURE_DEAD_TREE ? 6
                           : type == FEATURE_ICE_SPIKE ? 5 : 4;
     const int step = span > 4 ? span / 4 : 1;
@@ -2504,7 +2653,7 @@ static int feature_template_cell(const WorldFeature *f, uint32_t seed,
             ground > WORLD_SEA_LEVEL &&
             (hash3(gx, 0, gz, f->id ^ 0x0a515u) % 3u) == 0u) {
             const uint8_t biome = worldgen_biome_at(seed, version, gx, gz);
-            if (column_surface_block(gx, gz, ground, biome, seed) ==
+            if (column_surface_block(gx, gz, ground, biome, seed, version) ==
                 BLOCK_SAND) {
                 *out = BLOCK_SUGAR_CANE;
                 return 1;
@@ -2701,7 +2850,7 @@ int worldgen_block_at(uint32_t seed, uint32_t version, int x, int y, int z,
       WG_END(WG_BIOME); }
     uint8_t surface_block;
     { WG_BEGIN(WG_SURFACE_BLOCK);
-      surface_block = column_surface_block(x, z, height, biome, seed);
+      surface_block = column_surface_block(x, z, height, biome, seed, version);
       WG_END(WG_SURFACE_BLOCK); }
     int frozen;
     { WG_BEGIN(WG_FROZEN);
@@ -2763,6 +2912,23 @@ int worldgen_block_at(uint32_t seed, uint32_t version, int x, int y, int z,
                         value = fill;
                 }
             }
+        }
+    }
+    /* Waterfalls pour after lakes and before trees: trunks still win over a
+       fall and leaves only fill air, exactly like the section stamp below.
+       A fall column sits one step downhill of its lip, so the oracle checks
+       the four neighbours as candidate lips. */
+    {
+        static const int DX[4] = {1, -1, 0, 0};
+        static const int DZ[4] = {0, 0, 1, -1};
+        int n;
+        for (n = 0; n < 4; ++n) {
+            FallLine fall;
+            uint8_t wf = BLOCK_AIR;
+            if (!fall_for_column(seed, version, x - DX[n], z - DZ[n],
+                                 &fall))
+                continue;
+            if (fall_cell(&fall, x, y, z, value, &wf)) value = wf;
         }
     }
     WgFeatureCtx wg_ctx;
@@ -2879,7 +3045,7 @@ int worldgen_generate_section(uint32_t seed, uint32_t version, int chunk_x,
             biomes[lz][lx] = biome;
             surfaces[lz][lx] = h < 0 ? BLOCK_GRASS
                                      : column_surface_block(gx, gz, h, biome,
-                                                            seed);
+                                                            seed, version);
         }
     }
     for (int ly = 0; ly < 16; ++ly) {
@@ -2997,6 +3163,33 @@ int worldgen_generate_section(uint32_t seed, uint32_t version, int chunk_x,
                             blocks[i] = fill;
                     }
                 }
+            }
+        }
+    }
+    /* Stamp waterfalls: every column of the section plus a one-cell border
+       is a candidate lip (a lip just outside can still pour into the
+       section), mirroring the oracle's neighbour check above. Each lip is
+       evaluated once; falls landing outside this section are skipped. */
+    for (int olz = -1; olz <= 16; ++olz) {
+        for (int olx = -1; olx <= 16; ++olx) {
+            FallLine fall;
+            int gy0, gy1, gy;
+            size_t i;
+            if (!fall_for_column(seed, version, base_x + olx, base_z + olz,
+                                 &fall))
+                continue;
+            if (fall.x < base_x || fall.x > base_x + 15 ||
+                fall.z < base_z || fall.z > base_z + 15)
+                continue;
+            gy0 = fall.bottom < base_y ? base_y : fall.bottom;
+            gy1 = fall.top > base_y + 15 ? base_y + 15 : fall.top;
+            for (gy = gy0; gy <= gy1; ++gy) {
+                uint8_t wf = BLOCK_AIR;
+                i = (size_t)(gy - base_y) * 256 +
+                    (size_t)(fall.z - base_z) * 16 +
+                    (size_t)(fall.x - base_x);
+                if (fall_cell(&fall, fall.x, gy, fall.z, blocks[i], &wf))
+                    blocks[i] = wf;
             }
         }
     }
