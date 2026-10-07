@@ -176,14 +176,18 @@ static int sync_file(FILE *file) {
 #endif
 }
 
+static int path_is_separator(char c) {
+#ifdef _WIN32
+    return c == '/' || c == '\\';
+#else
+    return c == '/';
+#endif
+}
+
 static int parent_directory(const char *path, char *out, size_t out_size) {
     const char *last = NULL;
     for (const char *p = path; *p; ++p) {
-        if (*p == '/' ||
-#ifdef _WIN32
-            *p == '\\' ||
-#endif
-            0) last = p;
+        if (path_is_separator(*p)) last = p;
     }
     if (!last) {
         if (out_size < 2) return 0;
@@ -445,6 +449,102 @@ SaveProgress game_save_progress(const Game *game) {
     return SAVE_COMPLETE;
 }
 
+/* Reads the appended manifest tail (game mode, generator version, tool kind,
+   hotbar) and applies the hotbar to `game`. Returns 0 when the manifest names
+   a generator this build cannot reproduce; a manifest that ends early keeps
+   every default (older builds simply end the file earlier). */
+static int read_manifest_tail(FILE *file, uint8_t pickaxe_tier,
+                              uint8_t *game_mode, uint8_t *tool_kind,
+                              Game *game) {
+    /* Game mode was appended after the furnace block: an older MNR2 manifest
+       ends at the furnaces and is read back as survival mode. */
+    *game_mode = GAME_MODE_SURVIVAL;
+    if (read_bytes(file, game_mode, sizeof(*game_mode))) {
+        if (*game_mode >= GAME_MODE_COUNT) *game_mode = GAME_MODE_SURVIVAL;
+    } else {
+        *game_mode = GAME_MODE_SURVIVAL;
+    }
+    /* A manifest that names a generator this build cannot reproduce is refused
+       outright: its region records belong to foreign terrain. Older manifests
+       end at game_mode and stay loadable. */
+    uint32_t gen_version = MINENANO_WORLDGEN_VERSION;
+    if (read_u32(file, &gen_version) &&
+        gen_version != MINENANO_WORLDGEN_VERSION)
+        return 0;
+    /* Appended after the generator version (B4). A manifest that ends here
+       predates the tool set, so the equipped tool can only have been the
+       pickaxe the tier and durability already describe. */
+    uint8_t saved_tool = TOOL_NONE;
+    if (read_bytes(file, &saved_tool, sizeof(saved_tool))) {
+        if (saved_tool >= TOOL_COUNT) saved_tool = TOOL_PICKAXE;
+    } else {
+        saved_tool = pickaxe_tier == PICKAXE_NONE ? TOOL_NONE : TOOL_PICKAXE;
+    }
+    *tool_kind = saved_tool;
+    /* Appended after the tool kind: a manifest that ends at the tool kind
+       predates assignable hotbars, so the default list applies. Stored ids are
+       validated — anything outside the catalog falls back to the default list
+       rather than refusing the world. */
+    uint8_t saved_hotbar[9];
+    uint8_t saved_focus = 0;
+    int hotbar_ok = 1;
+    if (read_bytes(file, saved_hotbar, sizeof(saved_hotbar)) &&
+        read_bytes(file, &saved_focus, sizeof(saved_focus))) {
+        for (int i = 0; i < 9; ++i)
+            if (saved_hotbar[i] >= BLOCK_COUNT) hotbar_ok = 0;
+        if (saved_focus >= 9) hotbar_ok = 0;
+    } else {
+        hotbar_ok = 0;
+    }
+    if (hotbar_ok) {
+        memcpy(game->hotbar, saved_hotbar, sizeof(game->hotbar));
+        game->hotbar_index = saved_focus;
+    } else {
+        game_hotbar_reset_default(game);
+    }
+    return 1;
+}
+
+/* Re-keys streaming to the loaded world and resets the transient gameplay
+   state. Physics stays frozen until the requested window is resident. */
+static void game_resume_loaded_world(Game *game, uint32_t seed, float x,
+                                     float z, uint8_t game_mode) {
+    /* Region records are keyed by this seed from here on: columns stamped
+       by a previous world read back as missing and regenerate. */
+    game_note_region_key(seed, MINENANO_WORLDGEN_VERSION);
+    world_set_seed(game->world, seed);
+    world_request_window(game->world, (int)x >> 4, (int)z >> 4);
+    game->mining_progress = 0.0f;
+    game->mining_x = game->mining_y = game->mining_z = -1;
+    game->mining_block = BLOCK_AIR;
+    game->paused = 0;
+    game->inventory_open = 0;
+    game->furnace_open = 0;
+    game->crafting_open = 0;
+    game->exit_requested = 0;
+    game->menu_confirm = 0;
+    game->autosave_timer = 90.0f; /* AUTOSAVE_SECONDS lives in game.c. */
+    game->game_mode = game_mode;
+    /* Freeze physics until the requested window is resident; game_load_progress
+       clears this once the stream finishes. */
+    game->world_ready = 0;
+    game->moving = 0;
+    /* Pose recovery needs the window resident: defer ALL of it to
+       game_load_progress. world_set_seed above discarded every resident
+       column, so recovering here would read bedrock everywhere, declare the
+       embedded pose unsafe, and teleport the player to the world-centre
+       fallback — losing the saved position on every load. With physics frozen
+       there is also no fall to prevent in the meantime. */
+    game->needs_pose_recovery = 1;
+    /* Re-key the distant LOD to the loaded seed. The world cache was re-keyed
+       above; leaving the LOD cache on the previous seed would keep rendering
+       the old world's horizon around the newly loaded terrain. */
+    if (game->lod) lod_set_seed(game->lod, seed);
+    /* LOD2 is visual-only and never saved: rebuild it from the loaded seed
+       like LOD1 so the horizon matches the newly loaded terrain. */
+    if (game->lod2) lod2_set_seed(game->lod2, seed);
+}
+
 int game_load(Game *game) {
     if (!game || !game->world) return 0;
     char path[PATH_LIMIT];
@@ -515,57 +615,12 @@ int game_load(Game *game) {
         pickaxe_tier <= TIER_SHEARS && health <= MAX_PLAYER_HEALTH &&
         food <= MAX_PLAYER_FOOD &&
         furnace_count <= FURNACE_ENTITY_LIMIT;
-    /* Game mode was appended after the furnace block: an older MNR2 manifest
-       ends at the furnaces and is read back as survival mode. */
     uint8_t game_mode = GAME_MODE_SURVIVAL;
     if (ok) {
-        if (read_bytes(file, &game_mode, sizeof(game_mode))) {
-            if (game_mode >= GAME_MODE_COUNT) game_mode = GAME_MODE_SURVIVAL;
-        } else {
-            game_mode = GAME_MODE_SURVIVAL;
-        }
-        /* A manifest that names a generator this build cannot reproduce is
-           refused outright: its region records belong to foreign terrain.
-           Older manifests end at game_mode and stay loadable. */
-        uint32_t gen_version = MINENANO_WORLDGEN_VERSION;
-        if (read_u32(file, &gen_version) &&
-            gen_version != MINENANO_WORLDGEN_VERSION) {
+        if (!read_manifest_tail(file, pickaxe_tier, &game_mode, &tool_kind,
+                                game)) {
             fclose(file);
             return 0;
-        }
-        /* Appended after the generator version (B4). A manifest that ends here
-           predates the tool set, so the equipped tool can only have been the
-           pickaxe the tier and durability already describe. */
-        uint8_t saved_tool = TOOL_NONE;
-        if (read_bytes(file, &saved_tool, sizeof(saved_tool))) {
-            if (saved_tool >= TOOL_COUNT) saved_tool = TOOL_PICKAXE;
-        } else {
-            saved_tool = pickaxe_tier == PICKAXE_NONE ? TOOL_NONE : TOOL_PICKAXE;
-        }
-        tool_kind = saved_tool;
-        /* Appended after the tool kind: a manifest that ends at the tool
-           kind predates assignable hotbars, so the default list applies.
-           Stored ids are validated — anything outside the catalog falls
-           back to the default list rather than refusing the world. */
-        {
-            uint8_t saved_hotbar[9];
-            uint8_t saved_focus = 0;
-            int hotbar_ok = 1;
-            if (read_bytes(file, saved_hotbar, sizeof(saved_hotbar)) &&
-                read_bytes(file, &saved_focus, sizeof(saved_focus))) {
-                for (int i = 0; i < 9; ++i) {
-                    if (saved_hotbar[i] >= BLOCK_COUNT) hotbar_ok = 0;
-                }
-                if (saved_focus >= 9) hotbar_ok = 0;
-            } else {
-                hotbar_ok = 0;
-            }
-            if (hotbar_ok) {
-                memcpy(game->hotbar, saved_hotbar, sizeof(game->hotbar));
-                game->hotbar_index = saved_focus;
-            } else {
-                game_hotbar_reset_default(game);
-            }
         }
         for (uint8_t i = 0; i < furnace_count; ++i) {
             const FurnaceEntity *f = &furnaces[i];
@@ -585,9 +640,6 @@ int game_load(Game *game) {
     fclose(file);
     if (!ok) return 0;
 
-    /* Region records are keyed by this seed from here on: columns stamped
-       by a previous world read back as missing and regenerate. */
-    game_note_region_key(seed, MINENANO_WORLDGEN_VERSION);
     game->seed = seed;
     game->x = x; game->y = y; game->z = z;
     game->yaw = yaw; game->pitch = pitch;
@@ -616,40 +668,7 @@ int game_load(Game *game) {
     for (int i = 0; i < ITEM_ENTITY_LIMIT; ++i)
         if (game->items[i].alive) game->item_count = (uint8_t)(i + 1);
 
-    /* Re-key the streaming window to the loaded seed and request the spawn
-       neighborhood; the caller pumps game_load_progress until the window is
-       ready before gameplay resumes. */
-    world_set_seed(game->world, seed);
-    world_request_window(game->world, (int)x >> 4, (int)z >> 4);
-    game->mining_progress = 0.0f;
-    game->mining_x = game->mining_y = game->mining_z = -1;
-    game->mining_block = BLOCK_AIR;
-    game->paused = 0;
-    game->inventory_open = 0;
-    game->furnace_open = 0;
-    game->crafting_open = 0;
-    game->exit_requested = 0;
-    game->menu_confirm = 0;
-    game->autosave_timer = 90.0f; /* AUTOSAVE_SECONDS lives in game.c. */
-    game->game_mode = game_mode;
-    /* Freeze physics until the requested window is resident; game_load_progress
-       clears this once the stream finishes. */
-    game->world_ready = 0;
-    game->moving = 0;
-    /* Pose recovery needs the window resident: defer ALL of it to
-       game_load_progress. world_set_seed above discarded every resident
-       column, so recovering here would read bedrock everywhere, declare the
-       embedded pose unsafe, and teleport the player to the world-centre
-       fallback — losing the saved position on every load. With physics frozen
-       there is also no fall to prevent in the meantime. */
-    game->needs_pose_recovery = 1;
-    /* Re-key the distant LOD to the loaded seed. The world cache was re-keyed
-       above; leaving the LOD cache on the previous seed would keep rendering
-       the old world's horizon around the newly loaded terrain. */
-    if (game->lod) lod_set_seed(game->lod, seed);
-    /* LOD2 is visual-only and never saved: rebuild it from the loaded seed
-       like LOD1 so the horizon matches the newly loaded terrain. */
-    if (game->lod2) lod2_set_seed(game->lod2, seed);
+    game_resume_loaded_world(game, seed, x, z, game_mode);
     return 1;
 }
 const char *game_save_dir(void) {
@@ -662,13 +681,29 @@ const char *game_save_dir(void) {
 /* ------------------------------------------------------------------------- */
 
 /* One open region store at a time; world.c only ever touches a 5x5 window,
-   so reopen-on-region-change during a stream step stays cheap. */
-static RegionStore *g_store = NULL;
-static int g_store_rx = -1, g_store_rz = -1;
-/* Session I/O totals for the SD scheduler phase (docs/SD_IO_SCHEDULER).
-   Region handles are short-lived (one cached at a time), so every switch,
-   close and poll drains the open handle into these; nothing is lost. */
-static RegionIoStats g_io;
+   so reopen-on-region-change during a stream step stays cheap. Session I/O
+   totals for the SD scheduler phase (docs/SD_IO_SCHEDULER) live here too:
+   handles are short-lived (one cached at a time), so every switch, close and
+   poll drains the open handle into `io`; nothing is lost. Grouping all of the
+   single-open-handle state in one struct keeps the session mutable state in
+   one named place (and one instance, which is all a single-threaded handheld
+   has). `version` starts at the current generator so a read before the first
+   explicit key is not mis-stamped. */
+typedef struct {
+    RegionStore *store;
+    int rx, rz;
+    RegionIoStats io;
+    uint32_t seed;
+    uint32_t version;
+} SaveSession;
+
+static SaveSession g_session = {
+    .store = NULL,
+    .rx = -1,
+    .rz = -1,
+    .seed = 0,
+    .version = MINENANO_WORLDGEN_VERSION,
+};
 
 #ifdef _WIN32
 /* windows.h already included above. */
@@ -694,67 +729,65 @@ static uint64_t save_now_ns(void) {
 
 static void io_note_save(int kind, uint64_t ns) {
     if (kind == 0) {
-        g_io.read_ns += ns;
-        ++g_io.reads;
+        g_session.io.read_ns += ns;
+        ++g_session.io.reads;
     } else if (kind == 1) {
-        g_io.write_ns += ns;
-        ++g_io.writes;
+        g_session.io.write_ns += ns;
+        ++g_session.io.writes;
     } else {
-        g_io.open_ns += ns;
-        ++g_io.opens;
+        g_session.io.open_ns += ns;
+        ++g_session.io.opens;
     }
-    if (ns > g_io.max_stall_ns) {
-        g_io.max_stall_ns = ns;
-        g_io.max_stall_kind = kind;
+    if (ns > g_session.io.max_stall_ns) {
+        g_session.io.max_stall_ns = ns;
+        g_session.io.max_stall_kind = kind;
     }
 }
-/* World key the resident world belongs to. Records stamped with another key
-   are another world's terrain and must regenerate, never render. */
-static uint32_t g_region_seed = 0;
-static uint32_t g_region_version = MINENANO_WORLDGEN_VERSION;
 
 void game_note_region_key(uint32_t seed, uint32_t version) {
     /* A re-key means a different world takes over this session (new world /
        load). Any column write of the previous world still in flight must be
        dropped, or the next begin on the same open handle refuses and wedges
        the new world's first flush. The orphaned bytes are never indexed. */
-    if (g_store) region_store_abandon_write_column(g_store);
-    g_region_seed = seed;
-    g_region_version = version;
+    if (g_session.store) region_store_abandon_write_column(g_session.store);
+    g_session.seed = seed;
+    g_session.version = version;
 }
 
 static RegionStatus store_for(int rx, int rz, RegionStore **out) {
-    if (g_store && g_store_rx == rx && g_store_rz == rz) {
-        *out = g_store;
-        region_store_set_identity(g_store, g_region_seed, g_region_version);
+    if (g_session.store && g_session.rx == rx && g_session.rz == rz) {
+        *out = g_session.store;
+        region_store_set_identity(g_session.store, g_session.seed,
+                                  g_session.version);
         return REGION_OK;
     }
-    if (g_store) {
-        region_store_drain_io_stats(g_store, &g_io);
-        region_store_close(g_store);
+    if (g_session.store) {
+        region_store_drain_io_stats(g_session.store, &g_session.io);
+        region_store_close(g_session.store);
     }
-    g_store = NULL;
-    g_store_rx = -1;
-    g_store_rz = -1;
+    g_session.store = NULL;
+    g_session.rx = -1;
+    g_session.rz = -1;
     const uint64_t t0 = save_now_ns();
     const RegionStatus status = region_store_open(game_save_dir(), rx, rz, out);
     io_note_save(3, save_now_ns() - t0);
     if (status == REGION_OK) {
-        g_store = *out;
-        g_store_rx = rx;
-        g_store_rz = rz;
-        region_store_set_identity(g_store, g_region_seed, g_region_version);
+        g_session.store = *out;
+        g_session.rx = rx;
+        g_session.rz = rz;
+        region_store_set_identity(g_session.store, g_session.seed,
+                                  g_session.version);
     }
     return status;
 }
 
 static void close_store(void) {
-    if (g_store) {
-        region_store_drain_io_stats(g_store, &g_io);
-        region_store_close(g_store);
-        g_store = NULL;
-        g_store_rx = -1;
-        g_store_rz = -1;
+    if (g_session.store) {
+        region_store_drain_io_stats(g_session.store, &g_session.io);
+        region_store_close(g_session.store);
+        g_session.store = NULL;
+        g_session.rx = -1;
+        g_session.rz = -1;
     }
 }
 
@@ -773,17 +806,17 @@ const char *game_io_op_name(int kind) {
 void game_io_stats(Game *game, GameIoStats *out) {
     if (!out) return;
     memset(out, 0, sizeof(*out));
-    if (g_store) region_store_drain_io_stats(g_store, &g_io);
-    out->read_ns = g_io.read_ns;
-    out->write_ns = g_io.write_ns;
-    out->fsync_ns = g_io.fsync_ns;
-    out->open_ns = g_io.open_ns;
-    out->reads = g_io.reads;
-    out->writes = g_io.writes;
-    out->fsyncs = g_io.fsyncs;
-    out->opens = g_io.opens;
-    out->max_stall_ns = g_io.max_stall_ns;
-    out->max_stall_kind = g_io.max_stall_kind;
+    if (g_session.store) region_store_drain_io_stats(g_session.store, &g_session.io);
+    out->read_ns = g_session.io.read_ns;
+    out->write_ns = g_session.io.write_ns;
+    out->fsync_ns = g_session.io.fsync_ns;
+    out->open_ns = g_session.io.open_ns;
+    out->reads = g_session.io.reads;
+    out->writes = g_session.io.writes;
+    out->fsyncs = g_session.io.fsyncs;
+    out->opens = g_session.io.opens;
+    out->max_stall_ns = g_session.io.max_stall_ns;
+    out->max_stall_kind = g_session.io.max_stall_kind;
     if (game && game->world) {
         out->queue_read = world_load_pending(game->world);
         out->queue_write = world_dirty_count(game->world);

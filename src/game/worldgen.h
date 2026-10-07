@@ -37,8 +37,17 @@
    the section stamp agree by construction; tree, structure and lake
    placement hashes are untouched (layout still frozen at 6). Older worlds
    are refused, as agreed, because their region records hold terrain this
-   build cannot reproduce. */
-#define MINENANO_WORLDGEN_VERSION 8u
+   build cannot reproduce.
+
+   Version 9 keeps version 8's terrain and fixes one structure defect at the
+   rules: a ruin wall stone now requires the stone below it to exist. The ruin
+   floor has 18% gaps and its height reference is the centre column's surface,
+   so on a sloped site a wall stone could survive over a gap and stand as a
+   single block above the local surface (the one proven above-surface float the
+   structure audit reported). Placement hashes are untouched (layout still at
+   6), so no site moves; the only byte that changes is the strutted wall stone,
+   which is now absent. Older worlds are refused, as with every terrain change. */
+#define MINENANO_WORLDGEN_VERSION 9u
 
 #define WORLDGEN_OK 0
 #define WORLDGEN_UNSUPPORTED_VERSION (-1)

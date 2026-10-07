@@ -65,8 +65,7 @@ int world_region_coords(int chunk, int *region, int *local) {
 /* Window slot mapping (O(1))                                                */
 /* ------------------------------------------------------------------------- */
 
-static void window_origin(const World *world, int center_x, int center_z,
-                          int *ox, int *oz) {
+static void window_origin(int center_x, int center_z, int *ox, int *oz) {
     int wx = center_x - (WORLD_CACHE_SIDE / 2);
     int wz = center_z - (WORLD_CACHE_SIDE / 2);
     if (wx < 0) wx = 0;
@@ -75,7 +74,6 @@ static void window_origin(const World *world, int center_x, int center_z,
         wx = WORLD_CHUNKS_X - WORLD_CACHE_SIDE;
     if (wz > WORLD_CHUNKS_Z - WORLD_CACHE_SIDE)
         wz = WORLD_CHUNKS_Z - WORLD_CACHE_SIDE;
-    (void)world;
     *ox = wx;
     *oz = wz;
 }
@@ -207,7 +205,7 @@ void world_request_window(World *world, int center_chunk_x,
     world->want_x = center_chunk_x;
     world->want_z = center_chunk_z;
     int ox, oz;
-    window_origin(world, center_chunk_x, center_chunk_z, &ox, &oz);
+    window_origin(center_chunk_x, center_chunk_z, &ox, &oz);
     if (ox == world->window_x && oz == world->window_z) {
         world->window_valid = 1;
         return;
@@ -817,55 +815,53 @@ int world_light_pending(const World *world) {
     return count;
 }
 
-WorldStepResult world_stream_step(World *world) {
-    if (!world) return WORLD_STEP_ERROR;
-    if (world->error) return WORLD_STEP_ERROR;
-    if (!world->window_valid) return WORLD_STEP_IDLE;
-
-    /* Continue any in-flight column first. */
-    if (world->active_column >= 0) {
-        WorldChunkColumn *column = &world->columns[world->active_column];
-        if (world->active_mode == 0) {
-            if (!load_one_section(world, column, world->active_section))
-                return WORLD_STEP_ERROR;
-            update_section_empty(column, world->active_section);
-            ++column->sections_ready;
-            ++world->active_section;
-            if (world->active_section >= WORLD_SECTIONS_PER_COLUMN) {
-                column->state = WORLD_CHUNK_READY;
-                derive_biome(world, column);
-                derive_column_range(column);
-                /* A fresh column needs its light volume before the player can
-                   see it, and its neighbours need theirs refreshed so light
-                   crosses the new border. */
-                if (world->lighting) {
-                    column->light_dirty = 2;
-                    mark_light_neighbours(world, column);
-                }
-                world->active_column = -1;
-            }
-            return WORLD_STEP_PENDING;
-        }
-        if (!write_one_section(world, column, world->active_section))
+/* Continues an in-flight column (load/generate or write), one section per
+   call, and publishes the column when its last section lands. */
+static WorldStepResult world_stream_advance_active(World *world) {
+    WorldChunkColumn *column = &world->columns[world->active_column];
+    if (world->active_mode == 0) {
+        if (!load_one_section(world, column, world->active_section))
             return WORLD_STEP_ERROR;
+        update_section_empty(column, world->active_section);
+        ++column->sections_ready;
         ++world->active_section;
         if (world->active_section >= WORLD_SECTIONS_PER_COLUMN) {
-            column->dirty = 0;
+            column->state = WORLD_CHUNK_READY;
+            derive_biome(world, column);
+            derive_column_range(column);
+            /* A fresh column needs its light volume before the player can
+               see it, and its neighbours need theirs refreshed so light
+               crosses the new border. */
+            if (world->lighting) {
+                column->light_dirty = 2;
+                mark_light_neighbours(world, column);
+            }
             world->active_column = -1;
-            return WORLD_STEP_PENDING;
         }
-        /* Read preemption (scheduler v1): a column the player is waiting on
-           outranks the rest of this flush. The orphaned partial record is
-           never indexed; the next begin abandons it and the retry
-           regenerates from RAM, so no edit is lost — only already-written
-           bytes are repeated. Legacy order (setter off) finishes the flush
-           before looking at loads. */
-        if (scheduler_phased && has_pending_load(world))
-            world->active_column = -1;
         return WORLD_STEP_PENDING;
     }
+    if (!write_one_section(world, column, world->active_section))
+        return WORLD_STEP_ERROR;
+    ++world->active_section;
+    if (world->active_section >= WORLD_SECTIONS_PER_COLUMN) {
+        column->dirty = 0;
+        world->active_column = -1;
+        return WORLD_STEP_PENDING;
+    }
+    /* Read preemption (scheduler v1): a column the player is waiting on
+       outranks the rest of this flush. The orphaned partial record is
+       never indexed; the next begin abandons it and the retry
+       regenerates from RAM, so no edit is lost — only already-written
+       bytes are repeated. Legacy order (setter off) finishes the flush
+       before looking at loads. */
+    if (scheduler_phased && has_pending_load(world))
+        world->active_column = -1;
+    return WORLD_STEP_PENDING;
+}
 
-    /* Pick the next column needing work. */
+/* Picks the next column needing work and starts it (a fresh generation, a
+   dirty flush, a relight or the publication of an assigned column). */
+static WorldStepResult world_stream_start_work(World *world) {
     const int index = pick_next_column(world);
     if (index < 0) return WORLD_STEP_READY;
     WorldChunkColumn *column = &world->columns[index];
@@ -927,6 +923,14 @@ WorldStepResult world_stream_step(World *world) {
         return WORLD_STEP_PENDING;
     }
     return WORLD_STEP_READY;
+}
+
+WorldStepResult world_stream_step(World *world) {
+    if (!world) return WORLD_STEP_ERROR;
+    if (world->error) return WORLD_STEP_ERROR;
+    if (!world->window_valid) return WORLD_STEP_IDLE;
+    if (world->active_column >= 0) return world_stream_advance_active(world);
+    return world_stream_start_work(world);
 }
 
 /* ------------------------------------------------------------------------- */

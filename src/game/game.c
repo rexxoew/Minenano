@@ -3059,341 +3059,91 @@ static void inventory_ensure_selection(Game *game) {
 /* Frame update                                                              */
 /* ------------------------------------------------------------------------- */
 
-void game_update(Game *game, uint32_t held, uint32_t pressed, float dt) {
-    if (dt < 0.0f) dt = 0.0f;
-    if (dt > 0.1f) dt = 0.1f;
-
+/* Ages the transient on-screen timers and re-arms the held-item name popup.
+   Runs on every update, menus included, so a toast or label cannot stall open
+   while a screen owns the frame. */
+static void game_update_frame_timers(Game *game, float dt) {
     if (game->status_timer > 0.0f) {
         game->status_timer -= dt;
         if (game->status_timer <= 0.0f) game->status_message = STATUS_NONE;
     }
     if (game->break_cooldown > 0.0f) game->break_cooldown -= dt;
     if (game->place_cooldown > 0.0f) game->place_cooldown -= dt;
-    /* Beta item-name popup: any selection change re-arms a short label window.
-       Runs on every update (menus included) so the timer cannot stall open. */
+    /* Beta item-name popup: any selection change re-arms a short label window. */
     if (game->selected_block != game->label_block) {
         game->label_block = game->selected_block;
         game->label_timer = 2.5f;
     } else if (game->label_timer > 0.0f) {
         game->label_timer -= dt;
     }
-    game->modifier_held = (held & INPUT_MODIFIER) != 0;
-    /* Default to still every update: menus, pause, inventory and the frozen
-       window all return early below, and still is what lets the distant fill
-       run. The movement block sets it when translation input is live. */
-    game->moving = 0;
+}
 
-    /* There is no calibration screen and no `Game` state for one. The runtime
-       self-calibration module (src/game/calib.c) and its host self-test remain
-       as harness code for re-measuring the device, but nothing in the game
-       links or calls them, and the ARM sources leave calib.c out. Gameplay is
-       never interrupted by an instrument; the only one the game exposes is the
-       PERF overlay in the pause menu. */
-
-    /* The startup menu owns all input until a world is chosen; the world
-       simulation does not run behind it. The status toast above still ages. */
-    if (game->main_menu) {
-        main_menu_update(game, pressed);
-        return;
-    }
-
-    if (pressed & INPUT_MENU) {
-        game->inventory_open = 0;
-        game->furnace_open = 0;
-        game->crafting_open = 0;
-        game->paused = !game->paused;
-        game->menu_confirm = 0;
-        game->nav_repeat_timer = -1.0f;
-        return;
-    }
-    if (game->paused) {
-        menu_update(game, pressed |
-                    navigation_repeat(game, held, pressed, dt));
-        return;
-    }
-
-    /* Freeze the simulation while the requested window is still streaming:
-       unloaded cells read as bedrock, so running physics here would stand the
-       player on nothing and could apply spurious fall damage. */
-    if (!game->world_ready) return;
-
-    game->day_phase += dt / DAY_CYCLE_SECONDS;
-    if (game->day_phase >= 1.0f) game->day_phase -= 1.0f;
-    /* Animation clock: play frames only (menus/pause/loading returned above). */
-    game->anim_time += dt;
-    /* Deferred batch every 3rd play frame with dt*3. furnace_tick accumulates
-       dt*20 ticks through a while loop so a 3x step runs up to 3x smelt ticks;
-       autosave_update is a linear countdown so 3x is exact; break particles are
-       cosmetic Euler so 3x only coarsens the arc. Survival, item entities,
-       movement and collision below stay per-frame. The batch runs when
-       tick_div==0 BEFORE advancing, so the first play frame after a load runs
-       it and the long-run average is ceil(n/3)*3*dt ~= n*dt (at most one batch
-       fast, never one batch slow, which is what keeps the 100x0.1s furnace
-       gate green). */
-    if (game->tick_div == 0) {
-        furnace_tick(game, dt * 3.0f);
-        autosave_update(game, dt * 3.0f);
-        /* Debris only ages during play: pause and inventory frames already
-           returned above, matching the item-entity behavior. */
-        break_particles_update(game, dt * 3.0f);
-    }
-    game->tick_div = (uint8_t)((game->tick_div + 1) % 3);
-    survival_tick(game, dt);
-    item_entities_update(game, dt);
-    /* Torch/lava smoke: cosmetic, ~0.5 s cadence, bounded 7x5x7 scan. */
-    game->smoke_timer -= dt;
-    if (game->smoke_timer <= 0.0f) {
-        game->smoke_timer = TORCH_SMOKE_INTERVAL;
-        torch_smoke_update(game);
-    }
-    /* Beta weather (visual only): clear spells and rain/snow spells picked
-       by hash, never RNG, so every harness replays them bit for bit. The
-       type comes from the player's own column biome: deserts stay dry, cold
-       highlands snow, everything else gets rain. Runs on play frames only
-       (menus, pause and streaming drains returned above), so drains can
-       never diverge on it. */
+/* Beta weather (visual only): clear spells and rain/snow spells picked by
+   hash, never RNG, so every harness replays them bit for bit. The type comes
+   from the player's own column biome: deserts stay dry, cold highlands snow,
+   everything else gets rain. Play frames only (callers returned earlier for
+   menus/pause/streaming drains), so drains can never diverge on it. */
+static void game_update_weather(Game *game, float dt) {
     game->weather_timer -= dt;
-    if (game->weather_timer <= 0.0f) {
-        uint32_t epoch = (uint32_t)(game->anim_time / 300.0f);
-        uint32_t wh =
-            game->seed + epoch * 0x9e3779b9u + 0x51ed2701u;
-        wh ^= wh >> 16;
-        wh *= 0x7feb352du;
-        wh ^= wh >> 15;
-        if (game->weather == WEATHER_CLEAR) {
-            int bx = minenano_floorf(game->x);
-            int bz = minenano_floorf(game->z);
-            uint8_t biome = BIOME_PLAINS;
-            if (bx >= 0 && bx < WORLD_WIDTH && bz >= 0 && bz < WORLD_DEPTH)
-                biome = worldgen_biome_at(game->seed,
-                                          MINENANO_WORLDGEN_VERSION, bx, bz);
-            if (biome != BIOME_DESERT && (wh % 100u) < 35u) {
-                game->weather =
-                    (biome == BIOME_TAIGA || biome == BIOME_TUNDRA ||
-                     biome == BIOME_ICE_PLAINS || biome == BIOME_MOUNTAINS)
-                        ? WEATHER_SNOW
-                        : WEATHER_RAIN;
-                game->weather_timer = 45.0f + (float)(wh % 80u);
-            } else {
-                game->weather_timer = 60.0f + (float)(wh % 120u);
-            }
+    if (game->weather_timer > 0.0f) return;
+    const uint32_t epoch = (uint32_t)(game->anim_time / 300.0f);
+    uint32_t wh = game->seed + epoch * 0x9e3779b9u + 0x51ed2701u;
+    wh ^= wh >> 16;
+    wh *= 0x7feb352du;
+    wh ^= wh >> 15;
+    if (game->weather == WEATHER_CLEAR) {
+        const int bx = minenano_floorf(game->x);
+        const int bz = minenano_floorf(game->z);
+        uint8_t biome = BIOME_PLAINS;
+        if (bx >= 0 && bx < WORLD_WIDTH && bz >= 0 && bz < WORLD_DEPTH)
+            biome = worldgen_biome_at(game->seed,
+                                      MINENANO_WORLDGEN_VERSION, bx, bz);
+        if (biome != BIOME_DESERT && (wh % 100u) < 35u) {
+            game->weather =
+                (biome == BIOME_TAIGA || biome == BIOME_TUNDRA ||
+                 biome == BIOME_ICE_PLAINS || biome == BIOME_MOUNTAINS)
+                    ? WEATHER_SNOW
+                    : WEATHER_RAIN;
+            game->weather_timer = 45.0f + (float)(wh % 80u);
         } else {
-            game->weather = WEATHER_CLEAR;
-            game->weather_timer = 90.0f + (float)(wh % 150u);
+            game->weather_timer = 60.0f + (float)(wh % 120u);
         }
+    } else {
+        game->weather = WEATHER_CLEAR;
+        game->weather_timer = 90.0f + (float)(wh % 150u);
     }
+}
 
-    /* Prefetch the window toward the movement direction before the player
-       reaches an unloaded column. The window only re-centers when the player
-       leaves the inner 3x3 of the current one, so edits and arena fixtures
-       never churn resident chunks. */
-    if (game->world) {
-        const int pcx = minenano_floorf(game->x) >> 4;
-        const int pcz = minenano_floorf(game->z) >> 4;
-        int wx = 0, wz = 0;
-        world_window_origin(game->world, &wx, &wz);
-        const int inner_min_x = wx + 1, inner_max_x = wx + WORLD_CACHE_SIDE - 2;
-        const int inner_min_z = wz + 1, inner_max_z = wz + WORLD_CACHE_SIDE - 2;
-        if (pcx < inner_min_x || pcx > inner_max_x || pcz < inner_min_z ||
-            pcz > inner_max_z) {
-            int lead_x = pcx, lead_z = pcz;
-            if (held & INPUT_FORWARD) {
-                lead_x += (int)(sinf(game->yaw) * 1.9f);
-                lead_z += (int)(cosf(game->yaw) * 1.9f);
-            } else if (held & INPUT_BACK) {
-                lead_x -= (int)(sinf(game->yaw) * 1.9f);
-                lead_z -= (int)(cosf(game->yaw) * 1.9f);
-            }
-            if (held & INPUT_STRAFE_LEFT) --lead_x;
-            if (held & INPUT_STRAFE_RIGHT) ++lead_x;
-            world_request_window(game->world, lead_x, lead_z);
+/* Re-centres the streaming window toward the movement direction before the
+   player reaches an unloaded column. The window only re-centers once the
+   player leaves the inner 3x3, so edits and arena fixtures never churn
+   resident chunks. */
+static void game_update_prefetch_window(Game *game, uint32_t held) {
+    if (!game->world) return;
+    const int pcx = minenano_floorf(game->x) >> 4;
+    const int pcz = minenano_floorf(game->z) >> 4;
+    int wx = 0, wz = 0;
+    world_window_origin(game->world, &wx, &wz);
+    const int inner_min_x = wx + 1, inner_max_x = wx + WORLD_CACHE_SIDE - 2;
+    const int inner_min_z = wz + 1, inner_max_z = wz + WORLD_CACHE_SIDE - 2;
+    if (pcx < inner_min_x || pcx > inner_max_x || pcz < inner_min_z ||
+        pcz > inner_max_z) {
+        int lead_x = pcx, lead_z = pcz;
+        if (held & INPUT_FORWARD) {
+            lead_x += (int)(sinf(game->yaw) * 1.9f);
+            lead_z += (int)(cosf(game->yaw) * 1.9f);
+        } else if (held & INPUT_BACK) {
+            lead_x -= (int)(sinf(game->yaw) * 1.9f);
+            lead_z -= (int)(cosf(game->yaw) * 1.9f);
         }
+        if (held & INPUT_STRAFE_LEFT) --lead_x;
+        if (held & INPUT_STRAFE_RIGHT) ++lead_x;
+        world_request_window(game->world, lead_x, lead_z);
     }
+}
 
-    /* Keep the distant LOD centred on the player. Cheap and idempotent: it
-       only re-centres once the player leaves its inner window, so walking does
-       not churn the horizon cache. The interior prune follows the world on
-       its own (the cache is attached to it, see game_alloc), so no sync is
-       needed here. */
-    if (game->lod)
-        lod_request_window(game->lod, minenano_floorf(game->x),
-                           minenano_floorf(game->z));
-    if (game->lod2)
-        lod2_request_window(game->lod2, minenano_floorf(game->x),
-                            minenano_floorf(game->z));
-
-    if (game->inventory_open) {
-        const uint32_t nav_pressed = pressed |
-            navigation_repeat(game, held, pressed, dt);
-        if (nav_pressed & (INPUT_INVENTORY | INPUT_MENU_CANCEL)) {
-            game->inventory_open = 0;
-            game->nav_repeat_timer = -1.0f;
-            return;
-        }
-        /* SELECT walks the three panes. It used to be the crafting key, which
-           meant one button both summoned a screen and acted inside it; now the
-           screen has panes and the button that used to summon crafting is the
-           one that moves between them. */
-        if (pressed & INPUT_CRAFT) {
-            game->inventory_tab =
-                (uint8_t)((game->inventory_tab + 1) % INVENTORY_TAB_COUNT);
-            game->nav_repeat_timer = -1.0f;
-            return;
-        }
-        if (game->inventory_tab == INVENTORY_TAB_CRAFT) {
-            /* The recipe list owns up/down, and left/right jumps a page: the
-               catalog is past thirty entries and walking it one at a time on a
-               240x240 panel is not navigation, it is a chore. */
-            if (nav_pressed & INPUT_FORWARD)
-                game->crafting_selection =
-                    (uint8_t)((game->crafting_selection +
-                               MINENANO_CRAFT_RECIPE_COUNT - 1) %
-                              MINENANO_CRAFT_RECIPE_COUNT);
-            else if (nav_pressed & INPUT_BACK)
-                game->crafting_selection =
-                    (uint8_t)((game->crafting_selection + 1) %
-                              MINENANO_CRAFT_RECIPE_COUNT);
-            else if (nav_pressed & INPUT_STRAFE_LEFT)
-                game->crafting_selection =
-                    (uint8_t)((game->crafting_selection +
-                               MINENANO_CRAFT_RECIPE_COUNT - CRAFT_PAGE_STEP) %
-                              MINENANO_CRAFT_RECIPE_COUNT);
-            else if (nav_pressed & INPUT_STRAFE_RIGHT)
-                game->crafting_selection =
-                    (uint8_t)((game->crafting_selection + CRAFT_PAGE_STEP) %
-                              MINENANO_CRAFT_RECIPE_COUNT);
-            if (pressed & INPUT_MENU_CONFIRM)
-                game_notify(game,
-                            game_craft_recipe(game, game->crafting_selection)
-                                ? STATUS_CRAFTED
-                                : STATUS_NEED_MATERIALS);
-            return;
-        }
-        if (nav_pressed & INPUT_FORWARD) inventory_move_selection(game, -8);
-        else if (nav_pressed & INPUT_BACK) inventory_move_selection(game, 8);
-        /* Plain left/right keeps the legacy catalog step (±1, the playtest
-           walks the whole list this way). L-held arrows arrive as HOTBAR
-           bits (mirroring play, where L+arrows cycle the bar) and walk the
-           nine hotbar slots WITHOUT skipping empties: the focus is the
-           assignment target, so an empty slot must be reachable to be
-           filled. The selection follows onto stocked slots (always in
-           creative); A pins the catalog cursor's block into the focused
-           slot, Minecraft-style assignment without a mouse. HOTBAR bits
-           are checked first because a held-L press raises both. */
-        else if (nav_pressed & INPUT_HOTBAR_PREV) {
-            game->hotbar_index = (uint8_t)((game->hotbar_index + 9 - 1) % 9);
-            if (game->game_mode == GAME_MODE_CREATIVE ||
-                game->inventory[game->hotbar[game->hotbar_index]] > 0)
-                game->selected_block = game->hotbar[game->hotbar_index];
-        } else if (nav_pressed & INPUT_HOTBAR_NEXT) {
-            game->hotbar_index = (uint8_t)((game->hotbar_index + 1) % 9);
-            if (game->game_mode == GAME_MODE_CREATIVE ||
-                game->inventory[game->hotbar[game->hotbar_index]] > 0)
-                game->selected_block = game->hotbar[game->hotbar_index];
-        } else if (nav_pressed & INPUT_STRAFE_LEFT)
-            inventory_move_selection(game, -1);
-        else if (nav_pressed & INPUT_STRAFE_RIGHT)
-            inventory_move_selection(game, 1);
-        if (pressed & INPUT_MENU_CONFIRM) {
-            if (!game_hotbar_assign(game, game->hotbar_index,
-                                    game->selected_block))
-                game_notify(game, STATUS_NO_BLOCKS_LEFT);
-        }
-        return;
-    }
-    if (game->furnace_open) {
-        const uint32_t nav_pressed = pressed |
-            navigation_repeat(game, held, pressed, dt);
-        if (nav_pressed & INPUT_MENU_CANCEL) {
-            game->furnace_open = 0;
-            game->nav_repeat_timer = -1.0f;
-            return;
-        }
-        if (nav_pressed & (INPUT_FORWARD | INPUT_BACK))
-            game->furnace_selection = (uint8_t)((game->furnace_selection +
-                ((nav_pressed & INPUT_BACK) ? 1 : 2)) % 3);
-        if (nav_pressed & INPUT_MENU_CONFIRM) {
-            int hx, hy, hz, lx, ly, lz;
-            FurnaceEntity *f = NULL;
-            if (game_ray_target(game, &hx, &hy, &hz, &lx, &ly, &lz))
-                f = furnace_at(game, hx, hy, hz, 0);
-            if (f && furnace_transfer(game, f, game->furnace_selection))
-            {
-                ++game->changed_blocks;
-                mark_persistent_change(game);
-            }
-            else game_notify(game, STATUS_NEED_MATERIALS);
-        }
-        return;
-    }
-    if (game->crafting_open) {
-        const uint32_t nav_pressed = pressed |
-            navigation_repeat(game, held, pressed, dt);
-        if (nav_pressed & (INPUT_MENU_CANCEL | INPUT_CRAFT)) {
-            game->crafting_open = 0;
-            game->nav_repeat_timer = -1.0f;
-            return;
-        }
-        if (nav_pressed & INPUT_FORWARD)
-            game->crafting_selection = (uint8_t)((game->crafting_selection +
-                MINENANO_CRAFT_RECIPE_COUNT - 1) % MINENANO_CRAFT_RECIPE_COUNT);
-        else if (nav_pressed & INPUT_BACK)
-            game->crafting_selection = (uint8_t)((game->crafting_selection + 1) %
-                                                  MINENANO_CRAFT_RECIPE_COUNT);
-        /* The catalog passed thirty selectable recipes, which is far too many
-           to walk one at a time on a 240x240 panel: left/right jumps a page. */
-        else if (nav_pressed & INPUT_STRAFE_LEFT)
-            game->crafting_selection = (uint8_t)((game->crafting_selection +
-                MINENANO_CRAFT_RECIPE_COUNT - CRAFT_PAGE_STEP) %
-                MINENANO_CRAFT_RECIPE_COUNT);
-        else if (nav_pressed & INPUT_STRAFE_RIGHT)
-            game->crafting_selection = (uint8_t)((game->crafting_selection +
-                CRAFT_PAGE_STEP) % MINENANO_CRAFT_RECIPE_COUNT);
-        if (pressed & INPUT_MENU_CONFIRM)
-            game_notify(game, game_craft_recipe(game, game->crafting_selection)
-                                 ? STATUS_CRAFTED
-                                 : STATUS_NEED_MATERIALS);
-        return;
-    }
-    if (pressed & INPUT_INVENTORY) {
-        inventory_ensure_selection(game);
-        game->inventory_open = 1;
-        game->nav_repeat_timer = -1.0f;
-        return;
-    }
-    if (pressed & INPUT_CRAFT) {
-        int hx, hy, hz, lx, ly, lz;
-        if (game_ray_target(game, &hx, &hy, &hz, &lx, &ly, &lz) &&
-            game_block(game, hx, hy, hz) == BLOCK_CRAFTING_TABLE) {
-            game->crafting_open = 1;
-            game->crafting_selection = 0;
-            game->nav_repeat_timer = -1.0f;
-            return;
-        }
-        if (game_ray_target(game, &hx, &hy, &hz, &lx, &ly, &lz) &&
-            (game_block(game, hx, hy, hz) == BLOCK_FURNACE ||
-             game_block(game, hx, hy, hz) == BLOCK_LIT_FURNACE)) {
-            if (furnace_at(game, hx, hy, hz, 1)) {
-                game->furnace_open = 1;
-                game->furnace_selection = 0;
-                game->nav_repeat_timer = -1.0f;
-            } else game_notify(game, STATUS_INVENTORY_FULL);
-            return;
-        }
-        /* Not at a table and not at a furnace: Select opens the inventory on
-           the recipe pane for browsing. It never auto-crafts: the old 2x2
-           quick-craft fired from a button whose job is opening screens, which
-           meant one press could both summon and spend materials. The recipe
-           browser stays table-gated for crafting; L+Y still opens the
-           inventory on its current pane. */
-        inventory_ensure_selection(game);
-        game->inventory_open = 1;
-        game->inventory_tab = INVENTORY_TAB_CRAFT;
-        game->nav_repeat_timer = -1.0f;
-        return;
-    }
-
-    /* Camera rotation */
+/* Camera rotation from the look input, clamped to the pitch range. */
+static void game_update_camera(Game *game, uint32_t held, float dt) {
     const float speed_scale = game_sensitivity_scale(game->settings.sensitivity);
     const float yaw_sign = game->settings.invert_x ? -1.0f : 1.0f;
     const float pitch_sign = game->settings.invert_pitch ? -1.0f : 1.0f;
@@ -3403,8 +3153,10 @@ void game_update(Game *game, uint32_t held, uint32_t pressed, float dt) {
     if (held & INPUT_LOOK_DOWN) game->pitch -= 1.2f * speed_scale * dt * pitch_sign;
     if (game->pitch > MAX_PITCH) game->pitch = MAX_PITCH;
     if (game->pitch < -MAX_PITCH) game->pitch = -MAX_PITCH;
+}
 
-    /* Water state detection: feet, waist and eye level. */
+/* Water state detection at feet, waist and eye level. */
+static void game_update_water_state(Game *game) {
     const float feet_y = game->y - PLAYER_EYE_HEIGHT;
     const uint8_t feet_block = game_block(game, minenano_floorf(game->x),
                                           minenano_floorf(feet_y + 0.1f),
@@ -3421,11 +3173,14 @@ void game_update(Game *game, uint32_t held, uint32_t pressed, float dt) {
                       waist_block == BLOCK_FLOWING_WATER);
     game->head_in_water = (eye_block == BLOCK_WATER ||
                            eye_block == BLOCK_FLOWING_WATER);
+}
 
-    /* Movement. Translation input also raises the travel flag that pauses
-       the distant LOD fill (see game_load_progress): the fill cannot keep up
-       with a walking player on this hardware, so motion frames skip it and it
-       resumes when the player stops. Camera-only input never sets it. */
+/* Horizontal movement with collision-aware step-up / ledge descent, plus the
+   first-person bob phase. Raises game->moving while translation input is
+   live, which is what pauses the distant LOD fill (see game_load_progress):
+   the fill cannot keep up with a walking player on this hardware, so motion
+   frames skip it and it resumes when the player stops. */
+static void game_update_movement(Game *game, uint32_t held, float dt) {
     float forward = 0.0f, side = 0.0f;
     if (held & INPUT_FORWARD) forward += 1.0f;
     if (held & INPUT_BACK) forward -= 1.0f;
@@ -3524,13 +3279,14 @@ void game_update(Game *game, uint32_t held, uint32_t pressed, float dt) {
     }
 
     /* View-model bob: the phase only advances while actually walking on the
-       ground, so the hand is still while standing, falling or swimming. The
-       swing is driven further down, where mining and placing are handled. */
+       ground, so the hand is still while standing, falling or swimming. */
     if (game->grounded && (forward != 0.0f || side != 0.0f))
         game->walk_phase += (game->in_water ? 6.0f : 9.5f) * dt;
     if (game->walk_phase > 6.2831853f) game->walk_phase -= 6.2831853f;
+}
 
-    /* Jump and Gravity */
+/* Jump impulse and gravity integration, with the ceiling and floor contacts. */
+static void game_update_jump_gravity(Game *game, uint32_t pressed, float dt) {
     if ((pressed & INPUT_JUMP) && (game->grounded || game->in_water)) {
         game->vertical_velocity = game->in_water ? 3.0f : 5.6f;
         game->grounded = 0;
@@ -3554,8 +3310,10 @@ void game_update(Game *game, uint32_t held, uint32_t pressed, float dt) {
             game->grounded = 1;
         }
     }
+}
 
-    /* Targeted block detection for highlight and interaction */
+/* Targeted block detection for the highlight and all interaction. */
+static void game_update_target(Game *game) {
     int hx, hy, hz, lx, ly, lz;
     if (game_ray_target(game, &hx, &hy, &hz, &lx, &ly, &lz)) {
         game->target_x = (int16_t)hx;
@@ -3566,7 +3324,11 @@ void game_update(Game *game, uint32_t held, uint32_t pressed, float dt) {
         game->target_y = -1;
         game->target_z = -1;
     }
+}
 
+/* Progressive mining, placement, hotbar cycling and the first-person swing. */
+static void game_update_actions(Game *game, uint32_t held, uint32_t pressed,
+                                float dt) {
     /* Progressive mining: hold to accumulate hardness-based progress. An
        instant block still uses the short auto-repeat so soft plants feel
        snappy without deleting a whole tree in one held press. */
@@ -3654,6 +3416,306 @@ void game_update(Game *game, uint32_t held, uint32_t pressed, float dt) {
         game->held_swing -= dt * 4.5f;
         if (game->held_swing < 0.0f) game->held_swing = 0.0f;
     }
+}
+
+/* The inventory screen. Returns 1 while it owns the frame. */
+static int game_update_inventory_input(Game *game, uint32_t held,
+                                       uint32_t pressed, float dt) {
+    if (!game->inventory_open) return 0;
+    const uint32_t nav_pressed =
+        pressed | navigation_repeat(game, held, pressed, dt);
+    if (nav_pressed & (INPUT_INVENTORY | INPUT_MENU_CANCEL)) {
+        game->inventory_open = 0;
+        game->nav_repeat_timer = -1.0f;
+        return 1;
+    }
+    /* SELECT walks the three panes. It used to be the crafting key, which
+       meant one button both summoned a screen and acted inside it; now the
+       screen has panes and the button that used to summon crafting is the
+       one that moves between them. */
+    if (pressed & INPUT_CRAFT) {
+        game->inventory_tab =
+            (uint8_t)((game->inventory_tab + 1) % INVENTORY_TAB_COUNT);
+        game->nav_repeat_timer = -1.0f;
+        return 1;
+    }
+    if (game->inventory_tab == INVENTORY_TAB_CRAFT) {
+        /* The recipe list owns up/down, and left/right jumps a page: the
+           catalog is past thirty entries and walking it one at a time on a
+           240x240 panel is not navigation, it is a chore. */
+        if (nav_pressed & INPUT_FORWARD)
+            game->crafting_selection =
+                (uint8_t)((game->crafting_selection +
+                           MINENANO_CRAFT_RECIPE_COUNT - 1) %
+                          MINENANO_CRAFT_RECIPE_COUNT);
+        else if (nav_pressed & INPUT_BACK)
+            game->crafting_selection =
+                (uint8_t)((game->crafting_selection + 1) %
+                          MINENANO_CRAFT_RECIPE_COUNT);
+        else if (nav_pressed & INPUT_STRAFE_LEFT)
+            game->crafting_selection =
+                (uint8_t)((game->crafting_selection +
+                           MINENANO_CRAFT_RECIPE_COUNT - CRAFT_PAGE_STEP) %
+                          MINENANO_CRAFT_RECIPE_COUNT);
+        else if (nav_pressed & INPUT_STRAFE_RIGHT)
+            game->crafting_selection =
+                (uint8_t)((game->crafting_selection + CRAFT_PAGE_STEP) %
+                          MINENANO_CRAFT_RECIPE_COUNT);
+        if (pressed & INPUT_MENU_CONFIRM)
+            game_notify(game,
+                        game_craft_recipe(game, game->crafting_selection)
+                            ? STATUS_CRAFTED
+                            : STATUS_NEED_MATERIALS);
+        return 1;
+    }
+    if (nav_pressed & INPUT_FORWARD) inventory_move_selection(game, -8);
+    else if (nav_pressed & INPUT_BACK) inventory_move_selection(game, 8);
+    /* Plain left/right keeps the legacy catalog step (±1, the playtest
+       walks the whole list this way). L-held arrows arrive as HOTBAR
+       bits (mirroring play, where L+arrows cycle the bar) and walk the
+       nine hotbar slots WITHOUT skipping empties: the focus is the
+       assignment target, so an empty slot must be reachable to be
+       filled. The selection follows onto stocked slots (always in
+       creative); A pins the catalog cursor's block into the focused
+       slot, Minecraft-style assignment without a mouse. HOTBAR bits
+       are checked first because a held-L press raises both. */
+    else if (nav_pressed & INPUT_HOTBAR_PREV) {
+        game->hotbar_index = (uint8_t)((game->hotbar_index + 9 - 1) % 9);
+        if (game->game_mode == GAME_MODE_CREATIVE ||
+            game->inventory[game->hotbar[game->hotbar_index]] > 0)
+            game->selected_block = game->hotbar[game->hotbar_index];
+    } else if (nav_pressed & INPUT_HOTBAR_NEXT) {
+        game->hotbar_index = (uint8_t)((game->hotbar_index + 1) % 9);
+        if (game->game_mode == GAME_MODE_CREATIVE ||
+            game->inventory[game->hotbar[game->hotbar_index]] > 0)
+            game->selected_block = game->hotbar[game->hotbar_index];
+    } else if (nav_pressed & INPUT_STRAFE_LEFT)
+        inventory_move_selection(game, -1);
+    else if (nav_pressed & INPUT_STRAFE_RIGHT)
+        inventory_move_selection(game, 1);
+    if (pressed & INPUT_MENU_CONFIRM) {
+        if (!game_hotbar_assign(game, game->hotbar_index,
+                                game->selected_block))
+            game_notify(game, STATUS_NO_BLOCKS_LEFT);
+    }
+    return 1;
+}
+
+/* The furnace screen. Returns 1 while it owns the frame. */
+static int game_update_furnace_input(Game *game, uint32_t held,
+                                     uint32_t pressed, float dt) {
+    if (!game->furnace_open) return 0;
+    const uint32_t nav_pressed =
+        pressed | navigation_repeat(game, held, pressed, dt);
+    if (nav_pressed & INPUT_MENU_CANCEL) {
+        game->furnace_open = 0;
+        game->nav_repeat_timer = -1.0f;
+        return 1;
+    }
+    if (nav_pressed & (INPUT_FORWARD | INPUT_BACK))
+        game->furnace_selection = (uint8_t)((game->furnace_selection +
+            ((nav_pressed & INPUT_BACK) ? 1 : 2)) % 3);
+    if (nav_pressed & INPUT_MENU_CONFIRM) {
+        int hx, hy, hz, lx, ly, lz;
+        FurnaceEntity *f = NULL;
+        if (game_ray_target(game, &hx, &hy, &hz, &lx, &ly, &lz))
+            f = furnace_at(game, hx, hy, hz, 0);
+        if (f && furnace_transfer(game, f, game->furnace_selection)) {
+            ++game->changed_blocks;
+            mark_persistent_change(game);
+        } else {
+            game_notify(game, STATUS_NEED_MATERIALS);
+        }
+    }
+    return 1;
+}
+
+/* The crafting-table screen. Returns 1 while it owns the frame. */
+static int game_update_crafting_input(Game *game, uint32_t held,
+                                      uint32_t pressed, float dt) {
+    if (!game->crafting_open) return 0;
+    const uint32_t nav_pressed =
+        pressed | navigation_repeat(game, held, pressed, dt);
+    if (nav_pressed & (INPUT_MENU_CANCEL | INPUT_CRAFT)) {
+        game->crafting_open = 0;
+        game->nav_repeat_timer = -1.0f;
+        return 1;
+    }
+    if (nav_pressed & INPUT_FORWARD)
+        game->crafting_selection = (uint8_t)((game->crafting_selection +
+            MINENANO_CRAFT_RECIPE_COUNT - 1) % MINENANO_CRAFT_RECIPE_COUNT);
+    else if (nav_pressed & INPUT_BACK)
+        game->crafting_selection = (uint8_t)((game->crafting_selection + 1) %
+                                              MINENANO_CRAFT_RECIPE_COUNT);
+    /* The catalog passed thirty selectable recipes, which is far too many
+       to walk one at a time on a 240x240 panel: left/right jumps a page. */
+    else if (nav_pressed & INPUT_STRAFE_LEFT)
+        game->crafting_selection = (uint8_t)((game->crafting_selection +
+            MINENANO_CRAFT_RECIPE_COUNT - CRAFT_PAGE_STEP) %
+            MINENANO_CRAFT_RECIPE_COUNT);
+    else if (nav_pressed & INPUT_STRAFE_RIGHT)
+        game->crafting_selection = (uint8_t)((game->crafting_selection +
+            CRAFT_PAGE_STEP) % MINENANO_CRAFT_RECIPE_COUNT);
+    if (pressed & INPUT_MENU_CONFIRM)
+        game_notify(game, game_craft_recipe(game, game->crafting_selection)
+                             ? STATUS_CRAFTED
+                             : STATUS_NEED_MATERIALS);
+    return 1;
+}
+
+void game_update(Game *game, uint32_t held, uint32_t pressed, float dt) {
+    if (dt < 0.0f) dt = 0.0f;
+    if (dt > 0.1f) dt = 0.1f;
+
+    game_update_frame_timers(game, dt);
+    game->modifier_held = (held & INPUT_MODIFIER) != 0;
+    /* Default to still every update: menus, pause, inventory and the frozen
+       window all return early below, and still is what lets the distant fill
+       run. The movement block sets it when translation input is live. */
+    game->moving = 0;
+
+    /* There is no calibration screen and no `Game` state for one. The runtime
+       self-calibration module (src/game/calib.c) and its host self-test remain
+       as harness code for re-measuring the device, but nothing in the game
+       links or calls them, and the ARM sources leave calib.c out. Gameplay is
+       never interrupted by an instrument; the only one the game exposes is the
+       PERF overlay in the pause menu. */
+
+    /* The startup menu owns all input until a world is chosen; the world
+       simulation does not run behind it. The status toast above still ages. */
+    if (game->main_menu) {
+        main_menu_update(game, pressed);
+        return;
+    }
+
+    if (pressed & INPUT_MENU) {
+        game->inventory_open = 0;
+        game->furnace_open = 0;
+        game->crafting_open = 0;
+        game->paused = !game->paused;
+        game->menu_confirm = 0;
+        game->nav_repeat_timer = -1.0f;
+        return;
+    }
+    if (game->paused) {
+        menu_update(game, pressed |
+                    navigation_repeat(game, held, pressed, dt));
+        return;
+    }
+
+    /* Freeze the simulation while the requested window is still streaming:
+       unloaded cells read as bedrock, so running physics here would stand the
+       player on nothing and could apply spurious fall damage. */
+    if (!game->world_ready) return;
+
+    game->day_phase += dt / DAY_CYCLE_SECONDS;
+    if (game->day_phase >= 1.0f) game->day_phase -= 1.0f;
+    /* Animation clock: play frames only (menus/pause/loading returned above). */
+    game->anim_time += dt;
+    /* Deferred batch every 3rd play frame with dt*3. furnace_tick accumulates
+       dt*20 ticks through a while loop so a 3x step runs up to 3x smelt ticks;
+       autosave_update is a linear countdown so 3x is exact; break particles are
+       cosmetic Euler so 3x only coarsens the arc. Survival, item entities,
+       movement and collision below stay per-frame. The batch runs when
+       tick_div==0 BEFORE advancing, so the first play frame after a load runs
+       it and the long-run average is ceil(n/3)*3*dt ~= n*dt (at most one batch
+       fast, never one batch slow, which is what keeps the 100x0.1s furnace
+       gate green). */
+    if (game->tick_div == 0) {
+        furnace_tick(game, dt * 3.0f);
+        autosave_update(game, dt * 3.0f);
+        /* Debris only ages during play: pause and inventory frames already
+           returned above, matching the item-entity behavior. */
+        break_particles_update(game, dt * 3.0f);
+    }
+    game->tick_div = (uint8_t)((game->tick_div + 1) % 3);
+    survival_tick(game, dt);
+    item_entities_update(game, dt);
+    /* Torch/lava smoke: cosmetic, ~0.5 s cadence, bounded 7x5x7 scan. */
+    game->smoke_timer -= dt;
+    if (game->smoke_timer <= 0.0f) {
+        game->smoke_timer = TORCH_SMOKE_INTERVAL;
+        torch_smoke_update(game);
+    }
+    /* Beta weather (visual only): see game_update_weather. Runs on play
+       frames only (menus, pause and streaming drains returned above), so
+       drains can never diverge on it. */
+    game_update_weather(game, dt);
+
+    /* Prefetch the window toward the movement direction before the player
+       reaches an unloaded column (see game_update_prefetch_window). */
+    game_update_prefetch_window(game, held);
+
+    /* Keep the distant LOD centred on the player. Cheap and idempotent: it
+       only re-centres once the player leaves its inner window, so walking does
+       not churn the horizon cache. The interior prune follows the world on
+       its own (the cache is attached to it, see game_alloc), so no sync is
+       needed here. */
+    if (game->lod)
+        lod_request_window(game->lod, minenano_floorf(game->x),
+                           minenano_floorf(game->z));
+    if (game->lod2)
+        lod2_request_window(game->lod2, minenano_floorf(game->x),
+                            minenano_floorf(game->z));
+
+    if (game_update_inventory_input(game, held, pressed, dt)) return;
+    if (game_update_furnace_input(game, held, pressed, dt)) return;
+    if (game_update_crafting_input(game, held, pressed, dt)) return;
+    if (pressed & INPUT_INVENTORY) {
+        inventory_ensure_selection(game);
+        game->inventory_open = 1;
+        game->nav_repeat_timer = -1.0f;
+        return;
+    }
+    if (pressed & INPUT_CRAFT) {
+        int hx, hy, hz, lx, ly, lz;
+        if (game_ray_target(game, &hx, &hy, &hz, &lx, &ly, &lz) &&
+            game_block(game, hx, hy, hz) == BLOCK_CRAFTING_TABLE) {
+            game->crafting_open = 1;
+            game->crafting_selection = 0;
+            game->nav_repeat_timer = -1.0f;
+            return;
+        }
+        if (game_ray_target(game, &hx, &hy, &hz, &lx, &ly, &lz) &&
+            (game_block(game, hx, hy, hz) == BLOCK_FURNACE ||
+             game_block(game, hx, hy, hz) == BLOCK_LIT_FURNACE)) {
+            if (furnace_at(game, hx, hy, hz, 1)) {
+                game->furnace_open = 1;
+                game->furnace_selection = 0;
+                game->nav_repeat_timer = -1.0f;
+            } else game_notify(game, STATUS_INVENTORY_FULL);
+            return;
+        }
+        /* Not at a table and not at a furnace: Select opens the inventory on
+           the recipe pane for browsing. It never auto-crafts: the old 2x2
+           quick-craft fired from a button whose job is opening screens, which
+           meant one press could both summon and spend materials. The recipe
+           browser stays table-gated for crafting; L+Y still opens the
+           inventory on its current pane. */
+        inventory_ensure_selection(game);
+        game->inventory_open = 1;
+        game->inventory_tab = INVENTORY_TAB_CRAFT;
+        game->nav_repeat_timer = -1.0f;
+        return;
+    }
+
+    /* Camera rotation */
+    game_update_camera(game, held, dt);
+
+    /* Water state detection (see game_update_water_state). */
+    game_update_water_state(game);
+
+    /* Movement, collision and the view-model bob (see game_update_movement). */
+    game_update_movement(game, held, dt);
+
+    /* Jump and Gravity */
+    game_update_jump_gravity(game, pressed, dt);
+
+    /* Targeted block detection for highlight and interaction */
+    game_update_target(game);
+
+    /* Progressive mining, placement, hotbar cycling and the swing. */
+    game_update_actions(game, held, pressed, dt);
 }
 
 int game_can_craft_recipe(const Game *game, uint8_t recipe_id) {

@@ -24,6 +24,10 @@ _Static_assert(MAX_INPUTS == RG_NANO_MAX_INPUTS,
 /* Physics runs on a fixed step so a slow frame never turns into slow motion. */
 #define FIXED_STEP (1.0f / 60.0f)
 #define MAX_SUBSTEPS 5
+/* Upper bound on the synchronous drain a manual LOAD performs before the next
+   frame. The normal path reaches READY in a few hundred steps; the cap only
+   exists so a storage error or a corrupt window cannot spin forever. */
+#define LOAD_DRAIN_STEP_LIMIT 300000
 /* Adaptive resolution: the ladder goes from sharpest to lightest and is only
    used when the player selects RENDER SIZE: AUTO. */
 #define ADAPT_UP_SECONDS 0.032
@@ -180,6 +184,77 @@ static void consume_events(const struct pollfd *poll_fds, int fds[],
     rg_nano_input_map(state, dt, held, pressed);
 }
 
+/* Pushes the persisted render size into the renderer. RENDER_AUTO leaves the
+   adaptive ladder in charge, so this is a no-op for it. */
+static void apply_render_size(const Game *game) {
+    if (game->settings.render_size != RENDER_AUTO) {
+        const int pixels = game_render_size_pixels(game->settings.render_size);
+        voxel_renderer_set_size(pixels, pixels);
+    }
+}
+
+/* Cross-frame state for the RENDER_AUTO ladder. `index` walks adapt_ladder;
+   `total`/`samples` average the render cost over ADAPT_INTERVAL frames. */
+typedef struct {
+    int index;
+    double total;
+    int samples;
+} AdaptState;
+
+/* Averages the last ADAPT_INTERVAL frames and steps the ladder one rung when
+   the average crosses the (frame-budget-scaled) thresholds. */
+static void update_adaptive_resolution(AdaptState *adapt, double render_seconds,
+                                       double up_seconds, double down_seconds) {
+    adapt->total += render_seconds;
+    ++adapt->samples;
+    if (adapt->samples < ADAPT_INTERVAL) return;
+    const double average = adapt->total / (double)adapt->samples;
+    if (average > up_seconds && adapt->index < ADAPT_STEPS - 1)
+        ++adapt->index;
+    else if (average < down_seconds && adapt->index > 0)
+        --adapt->index;
+    voxel_renderer_set_size(adapt_ladder[adapt->index], adapt_ladder[adapt->index]);
+    adapt->total = 0.0;
+    adapt->samples = 0;
+}
+
+/* Render cost of the previous frame, read at the top of the next one for the
+   anti-spiral "was this frame late" decision. File scope (not a main local)
+   so the render/pacing helper can update it. */
+static double prev_render_seconds = 0.0;
+
+/* Pushes the active render size, draws and presents one frame, updates the
+   adaptive ladder, and sleeps for the remainder of the frame budget. */
+static void render_and_pace(Fbdev *fb, Game *game, AdaptState *adapt,
+                            double up_seconds, double down_seconds,
+                            double frame_budget, double frame_start) {
+    if (game->settings.render_size != RENDER_AUTO) {
+        apply_render_size(game);
+    } else {
+        /* Coming back from a fixed size: resync the ladder with whatever is
+           active so AUTO adapts from there instead of snapping. */
+        while (adapt->index < ADAPT_STEPS - 1 &&
+               adapt_ladder[adapt->index] > voxel_renderer_width()) ++adapt->index;
+        while (adapt->index > 0 &&
+               adapt_ladder[adapt->index] < voxel_renderer_width()) --adapt->index;
+    }
+
+    const double render_start = now_seconds();
+    voxel_renderer_draw(fb, game);
+    fbdev_present(fb);
+    const double render_seconds = now_seconds() - render_start;
+    /* Feeds next frame's budget: only the render counts; physics and streaming
+       were already capped above when this frame was late. */
+    prev_render_seconds = render_seconds;
+
+    if (game->settings.render_size == RENDER_AUTO)
+        update_adaptive_resolution(adapt, render_seconds, up_seconds,
+                                   down_seconds);
+
+    if (frame_budget > 0.0)
+        sleep_seconds(frame_budget - (now_seconds() - frame_start));
+}
+
 int main(int argc, char **argv) {
     const char *program = self_path(argc > 0 ? argv[0] : NULL);
     game_set_program_path(program);
@@ -259,13 +334,10 @@ int main(int argc, char **argv) {
     } else if (probe == SAVE_PROBE_MISSING && game_legacy_save_exists()) {
         game_notify_for(&game, STATUS_LEGACY_KEPT, 4.0f);
     }
-    if (game.settings.render_size != RENDER_AUTO) {
-        const int pixels = game_render_size_pixels(game.settings.render_size);
-        voxel_renderer_set_size(pixels, pixels);
-    }
-    int adapt_index = 0;
-    while (adapt_index < ADAPT_STEPS - 1 &&
-           adapt_ladder[adapt_index] > voxel_renderer_width()) ++adapt_index;
+    apply_render_size(&game);
+    AdaptState adapt = {0};
+    while (adapt.index < ADAPT_STEPS - 1 &&
+           adapt_ladder[adapt.index] > voxel_renderer_width()) ++adapt.index;
 
     RgNanoInputState input;
     rg_nano_input_init(&input);
@@ -275,13 +347,9 @@ int main(int argc, char **argv) {
     double previous = now_seconds();
     double frame_budget = (double)game_frame_seconds(game.settings.fps_limit);
     uint8_t fps_mode = game.settings.fps_limit;
-    double adapt_total = 0.0;
-    int adapt_samples = 0;
-    /* Frame budget (anti-spiral): cross-frame state. prev_render_seconds
-       holds the previous render cost; late_streak counts consecutive LATE
-       frames. `static` because the loop must remember one frame's lateness
-       into the next. */
-    static double prev_render_seconds = 0.0;
+    /* Frame budget (anti-spiral): late_streak counts consecutive LATE
+       frames. prev_render_seconds is file scope (see above) so the
+       render/pacing helper can update it. */
     static int late_streak = 0;
     /* Keep 30 FPS behavior at the existing 32/17 ms thresholds. For 60 FPS,
        scale the same hysteresis to its shorter frame budget. Uncapped mode
@@ -428,8 +496,8 @@ int main(int argc, char **argv) {
                               ? frame_budget / ADAPT_REFERENCE_FPS : 1.0;
             adapt_up_seconds = ADAPT_UP_SECONDS * adapt_scale;
             adapt_down_seconds = ADAPT_DOWN_SECONDS * adapt_scale;
-            adapt_total = 0.0;
-            adapt_samples = 0;
+            adapt.total = 0.0;
+            adapt.samples = 0;
         }
 
         if (pressed & INPUT_SAVE)
@@ -438,8 +506,14 @@ int main(int argc, char **argv) {
         if (pressed & INPUT_LOAD) {
             const int load_ok = game_load(&game);
             if (load_ok) {
-                for (int i = 0; i < 300000; ++i) {
-                    if (game_load_progress(&game) == WORLD_STEP_READY) break;
+                /* Drain the requested window before the next frame so the
+                   loaded pose is settled before gameplay resumes. Bounded, and
+                   it stops on a storage error instead of retrying it to the
+                   cap. */
+                for (int i = 0; i < LOAD_DRAIN_STEP_LIMIT; ++i) {
+                    const WorldStepResult step = game_load_progress(&game);
+                    if (step == WORLD_STEP_READY || step == WORLD_STEP_ERROR)
+                        break;
                 }
             }
             game_notify(&game, load_ok ? STATUS_LOADED : STATUS_LOAD_FAILED);
@@ -450,44 +524,8 @@ int main(int argc, char **argv) {
             done = 1;
         }
 
-        if (game.settings.render_size != RENDER_AUTO) {
-            const int pixels = game_render_size_pixels(game.settings.render_size);
-            voxel_renderer_set_size(pixels, pixels);
-        } else {
-            /* Coming back from a fixed size: resync the ladder with whatever is
-               active so AUTO adapts from there instead of snapping. */
-            while (adapt_index < ADAPT_STEPS - 1 &&
-                   adapt_ladder[adapt_index] > voxel_renderer_width()) ++adapt_index;
-            while (adapt_index > 0 &&
-                   adapt_ladder[adapt_index] < voxel_renderer_width()) --adapt_index;
-        }
-
-        const double render_start = now_seconds();
-        voxel_renderer_draw(&fb, &game);
-        fbdev_present(&fb);
-        const double render_seconds = now_seconds() - render_start;
-        /* Feeds next frame's budget: only the render counts; physics and
-           streaming were already capped above when this frame was late. */
-        prev_render_seconds = render_seconds;
-
-        if (game.settings.render_size == RENDER_AUTO) {
-            adapt_total += render_seconds;
-            ++adapt_samples;
-            if (adapt_samples >= ADAPT_INTERVAL) {
-                const double average = adapt_total / (double)adapt_samples;
-                if (average > adapt_up_seconds && adapt_index < ADAPT_STEPS - 1)
-                    ++adapt_index;
-                else if (average < adapt_down_seconds && adapt_index > 0)
-                    --adapt_index;
-                voxel_renderer_set_size(adapt_ladder[adapt_index],
-                                        adapt_ladder[adapt_index]);
-                adapt_total = 0.0;
-                adapt_samples = 0;
-            }
-        }
-
-        if (frame_budget > 0.0)
-            sleep_seconds(frame_budget - (now_seconds() - frame_start));
+        render_and_pace(&fb, &game, &adapt, adapt_up_seconds,
+                        adapt_down_seconds, frame_budget, frame_start);
     }
 
     (void)game_save(&game);

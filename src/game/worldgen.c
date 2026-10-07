@@ -2168,6 +2168,25 @@ static int farm_cell(int gx, int gy, int gz, int fx, int fz, int ground,
     return 0;
 }
 
+/* Whether the RUIN template places a block at (gx,gy,gz), given its centre
+   ground height. Mirrors the stamping below; used to require that a wall
+   stone rests on a present stone, so the floor's random gaps can never leave
+   a single stone floating above a sloped site's surface. */
+static int ruin_cell_present(const WorldFeature *f, int gx, int gy, int gz,
+                             int ground) {
+    const int dx = gx - f->anchor_x, dz = gz - f->anchor_z;
+    if (dx < 0 || dx > 4 || dz < 0 || dz > 4) return 0;
+    const int ly = gy - ground;
+    const uint32_t h = hash3(gx, gy, gz, f->id ^ 0x9e3779b9u);
+    if (ly == 0) return (h % 100u) >= 18u;
+    if (ly < 1 || ly > 3) return 0;
+    const int wall = dz == 0 || (dx == 4 && dz <= 2);
+    if (!wall) return 0;
+    const int height_limit = 1 + (int)((f->id >> 8) % 3u);
+    if (ly > height_limit) return 0;
+    return (h % 100u) >= 22u;
+}
+
 /* True when the template defines a block for the cell (including deliberate
    air such as a doorway). Mirrors the stamping in worldgen_generate_section. */
 static int feature_template_cell(const WorldFeature *f, uint32_t seed,
@@ -2321,6 +2340,11 @@ static int feature_template_cell(const WorldFeature *f, uint32_t seed,
         const int height_limit = 1 + (int)((f->id >> 8) % 3u);
         if (ly > height_limit) return 0;
         if ((h % 100u) < 22u) return 0;   /* missing stones */
+        /* Never leave a stone without the stone below it: the ruin's ground is
+           the centre-column surface, so on a sloped site the floor can have an
+           18% gap under a wall stone, which would strut a single block into
+           the sky. Requiring the support keeps every wall anchored. */
+        if (!ruin_cell_present(f, gx, gy - 1, gz, ground)) return 0;
         *out = (h % 5u) == 0u ? BLOCK_MOSSY_COBBLESTONE : BLOCK_COBBLESTONE;
         return 1;
     }

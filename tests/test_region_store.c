@@ -218,6 +218,7 @@ int main(void) {
         furnaces[0].input_id = 18; furnaces[0].input_count = 5;
         furnaces[0].fuel_id = 0;   /* coal item */
         furnaces[0].fuel_count = 2;
+        furnaces[0].output_id = 42; furnaces[0].output_count = 7;
         furnaces[1].x = 261; furnaces[1].y = 33; furnaces[1].z = 17;
         furnaces[1].cook_ticks = 120;
         furnaces[1].input_id = 7; furnaces[1].input_count = 3;
@@ -234,6 +235,7 @@ int main(void) {
         CHECK(readback[0].x == 260 && readback[0].y == 33 && readback[0].z == 17);
         CHECK(readback[0].burn_ticks == 700 && readback[0].cook_ticks == 40);
         CHECK(readback[0].input_id == 18 && readback[0].input_count == 5);
+        CHECK(readback[0].output_id == 42 && readback[0].output_count == 7);
         CHECK(readback[1].input_id == 7 && readback[1].cook_ticks == 120);
         region_store_close(store);
     }

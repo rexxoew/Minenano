@@ -254,11 +254,15 @@ static int scan_box(uint32_t seed, int origin_x, int origin_z, int report,
                    An edge-cut component above the surface is usually just a
                    tree canopy the box sliced through, so it is counted
                    separately as unproven and reported, never failed. */
+                const int proven_float =
+                    component.above_surface && category_index != 4;
                 if (component.above_surface) {
                     if (category_index == 4) ++category[3];
                     else ++category[5];
                 }
-                if (report && findings <= REPORT_LIMIT) {
+                /* Always report a proven above-surface float so the failure
+                   names its cell, even when it falls past the report limit. */
+                if (report && (findings <= REPORT_LIMIT || proven_float)) {
                     const int cx = (component.min_x + component.max_x) / 2;
                     const int cz = (component.min_z + component.max_z) / 2;
                     int chunk_x = -1, chunk_z = -1, local = -1, region_x = -1,

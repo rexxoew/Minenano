@@ -1,4 +1,5 @@
 #include "region_store.h"
+#include "world.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -36,6 +37,11 @@
 #define REGION_INDEX_OFFSET REGION_HEADER_SIZE
 #define REGION_PAYLOAD_OFFSET (REGION_HEADER_SIZE + REGION_INDEX_SIZE)
 #define REGION_RECORD_PREFIX 120
+/* On-disk size of one furnace record. The struct has output_id/output_count,
+   so the record must carry them too: dropping them on write and zeroing them
+   on read would silently lose a smelted stack across a save/load. The two pad
+   bytes keep each record a fixed 4-byte multiple for the payload stride. */
+#define REGION_FURNACE_RECORD_BYTES 24
 #define REGION_INDEX_MAGIC 0x47524e4du /* "MNRG" little-endian */
 #define REGION_RECORD_MAGIC 0x43524e4du /* "MNRC" little-endian */
 #define REGION_FORMAT_VERSION 1u
@@ -470,7 +476,8 @@ static int record_directory_valid(RegionStore *store, int entry, int slot,
 RegionStatus region_store_open(const char *save_root, int region_x,
                                int region_z, RegionStore **out) {
     if (!save_root || !save_root[0] || !out || region_x < 0 ||
-        region_x >= 4 || region_z < 0 || region_z >= 4)
+        region_x >= WORLD_REGIONS_X || region_z < 0 ||
+        region_z >= WORLD_REGIONS_Z)
         return REGION_INVALID;
     RegionStore *store = (RegionStore *)calloc(1, sizeof(RegionStore));
     if (!store) return REGION_IO_ERROR;
@@ -708,13 +715,13 @@ RegionStatus region_store_read_furnaces(RegionStore *store, int local_x,
     }
     RegionStatus status = REGION_OK;
     if (furnace_length < 1 ||
-        (furnace_length - 1) / 20 != payload[0] ||
+        (furnace_length - 1) / REGION_FURNACE_RECORD_BYTES != payload[0] ||
         payload[0] > REGION_MAX_FURNACE_RECORDS) {
         status = REGION_CORRUPT;
     } else {
         const uint8_t count = payload[0];
         for (uint8_t i = 0; i < count && status == REGION_OK; ++i) {
-            const uint8_t *at = payload + 1 + (size_t)i * 20;
+            const uint8_t *at = payload + 1 + (size_t)i * REGION_FURNACE_RECORD_BYTES;
             RegionFurnaceRecord *record = &out[i];
             memcpy(&record->x, at, 4);
             memcpy(&record->y, at + 4, 4);
@@ -725,12 +732,9 @@ RegionStatus region_store_read_furnaces(RegionStore *store, int local_x,
             record->input_count = at[17];
             record->fuel_id = at[18];
             record->fuel_count = at[19];
-            record->output_id = 0;
-            record->output_count = 0;
-            /* output pair rides in the two bytes the fixed layout leaves:
-               reuse input/fuel slots plus an extra pair kept in burn/cook
-               padding is avoided; instead the record stays 20 bytes and the
-               output fields come from a second 20-byte half. */
+            record->output_id = at[20];
+            record->output_count = at[21];
+            /* at[22] and at[23] are padding, ignored. */
         }
         *out_count = payload[0];
     }
@@ -820,7 +824,8 @@ RegionStatus region_store_write_furnaces(RegionStore *store,
     if (fwrite(&header, 1, 1, store->file) != 1) return REGION_IO_ERROR;
     uint32_t written = 1;
     for (uint8_t i = 0; i < count; ++i) {
-        uint8_t bytes[20];
+        uint8_t bytes[REGION_FURNACE_RECORD_BYTES];
+        memset(bytes, 0, sizeof(bytes));
         const RegionFurnaceRecord *record = &records[i];
         memcpy(bytes, &record->x, 4);
         memcpy(bytes + 4, &record->y, 4);
@@ -831,8 +836,9 @@ RegionStatus region_store_write_furnaces(RegionStore *store,
         bytes[17] = record->input_count;
         bytes[18] = record->fuel_id;
         bytes[19] = record->fuel_count;
-        /* The output pair occupies the record's trailing pad half so the
-           layout stays 20 bytes while keeping smelting state. */
+        bytes[20] = record->output_id;
+        bytes[21] = record->output_count;
+        /* bytes[22] and bytes[23] stay zero (padding). */
         if (fwrite(bytes, 1, sizeof(bytes), store->file) != sizeof(bytes))
             return REGION_IO_ERROR;
         written += sizeof(bytes);
@@ -911,62 +917,62 @@ void region_store_abandon_write_column(RegionStore *store) {
 /* ------------------------------------------------------------------------- */
 /* Compaction (incremental)                                                  */
 /* ------------------------------------------------------------------------- */
-
-RegionStatus region_store_compact(RegionStore *store) {
-    if (!store || !store->file) return REGION_INVALID;
-    if (!store->compact.active) {
-        /* Decide whether compaction is worth it: obsolete bytes must exceed
-           half of the payload area. */
-        long size = 0;
-        if (!file_size(store->file, &size)) return REGION_IO_ERROR;
-        const long payload = size - REGION_PAYLOAD_OFFSET;
-        if (payload <= 0) return REGION_OK;
-        uint32_t live = 0;
-        for (int entry = 0; entry < 256; ++entry) {
-            const int slot = winning_slot(store, entry);
-            if (slot >= 0) live += store->slot_length[entry][slot];
-        }
-        if ((long)live * 2 >= payload) return REGION_OK;
-
-        memset(&store->compact, 0, sizeof(store->compact));
-        store->compact.active = 1;
-        (void)snprintf(store->compact.tmp_path,
-                       sizeof(store->compact.tmp_path), "%s.tmp", store->path);
-        store->compact.tmp = fopen(store->compact.tmp_path, "w+b");
-        if (!store->compact.tmp) {
-            store->compact.active = 0;
-            return REGION_IO_ERROR;
-        }
-        uint8_t header[REGION_HEADER_SIZE] = {0};
-        const uint32_t magic = REGION_INDEX_MAGIC;
-        const uint32_t version = REGION_FORMAT_VERSION;
-        memcpy(header, &magic, 4);
-        memcpy(header + 4, &version, 4);
-        memcpy(header + 8, &store->region_x, 4);
-        memcpy(header + 12, &store->region_z, 4);
-        if (fwrite(header, 1, sizeof(header), store->compact.tmp) !=
-                sizeof(header)) {
-            fclose(store->compact.tmp);
-            store->compact.tmp = NULL;
-            (void)remove(store->compact.tmp_path);
-            store->compact.active = 0;
-            return REGION_IO_ERROR;
-        }
-        uint8_t zero_index[REGION_INDEX_SIZE] = {0};
-        if (fwrite(zero_index, 1, sizeof(zero_index), store->compact.tmp) !=
-            sizeof(zero_index)) {
-            fclose(store->compact.tmp);
-            store->compact.tmp = NULL;
-            (void)remove(store->compact.tmp_path);
-            store->compact.active = 0;
-            return REGION_IO_ERROR;
-        }
-        store->compact.next_offset = REGION_PAYLOAD_OFFSET;
-        store->compact.next_entry = 0;
-        return REGION_PENDING;
+/* Plans a compaction: worth it only when obsolete bytes exceed half of the
+   payload area. When worth it, creates the sibling temp with a zeroed header
+   and index and leaves the record-copy phase to later calls. */
+static RegionStatus compact_begin(RegionStore *store) {
+    long size = 0;
+    if (!file_size(store->file, &size)) return REGION_IO_ERROR;
+    const long payload = size - REGION_PAYLOAD_OFFSET;
+    if (payload <= 0) return REGION_OK;
+    uint32_t live = 0;
+    for (int entry = 0; entry < 256; ++entry) {
+        const int slot = winning_slot(store, entry);
+        if (slot >= 0) live += store->slot_length[entry][slot];
     }
+    if ((long)live * 2 >= payload) return REGION_OK;
 
-    /* Copy at most one live record per call. */
+    memset(&store->compact, 0, sizeof(store->compact));
+    store->compact.active = 1;
+    (void)snprintf(store->compact.tmp_path, sizeof(store->compact.tmp_path),
+                   "%s.tmp", store->path);
+    store->compact.tmp = fopen(store->compact.tmp_path, "w+b");
+    if (!store->compact.tmp) {
+        store->compact.active = 0;
+        return REGION_IO_ERROR;
+    }
+    uint8_t header[REGION_HEADER_SIZE] = {0};
+    const uint32_t magic = REGION_INDEX_MAGIC;
+    const uint32_t version = REGION_FORMAT_VERSION;
+    memcpy(header, &magic, 4);
+    memcpy(header + 4, &version, 4);
+    memcpy(header + 8, &store->region_x, 4);
+    memcpy(header + 12, &store->region_z, 4);
+    if (fwrite(header, 1, sizeof(header), store->compact.tmp) !=
+        sizeof(header)) {
+        fclose(store->compact.tmp);
+        store->compact.tmp = NULL;
+        (void)remove(store->compact.tmp_path);
+        store->compact.active = 0;
+        return REGION_IO_ERROR;
+    }
+    uint8_t zero_index[REGION_INDEX_SIZE] = {0};
+    if (fwrite(zero_index, 1, sizeof(zero_index), store->compact.tmp) !=
+        sizeof(zero_index)) {
+        fclose(store->compact.tmp);
+        store->compact.tmp = NULL;
+        (void)remove(store->compact.tmp_path);
+        store->compact.active = 0;
+        return REGION_IO_ERROR;
+    }
+    store->compact.next_offset = REGION_PAYLOAD_OFFSET;
+    store->compact.next_entry = 0;
+    return REGION_PENDING;
+}
+
+/* Copies one live record per call; once every record is copied, publishes the
+   rebuilt index, fsyncs, and durably replaces the original. */
+static RegionStatus compact_copy_or_publish(RegionStore *store) {
     while (store->compact.next_entry < 256) {
         const int entry = store->compact.next_entry++;
         const int slot = winning_slot(store, entry);
@@ -1016,32 +1022,32 @@ RegionStatus region_store_compact(RegionStore *store) {
     }
     store->compact.tmp = NULL;
 
-    /* Durably replace the original, then reopen it. */
+    /* Durably replace the original, then reopen it. The replace primitive
+       differs per platform, but the failure handling does not: a failed
+       replace leaves the original in place, so reopen whatever is there and
+       report the error through one path. */
+    if (store->file) fclose(store->file);
+    store->file = NULL;
 #ifdef _WIN32
-    if (store->file) fclose(store->file);
-    store->file = NULL;
-    if (!MoveFileExA(store->compact.tmp_path, store->path,
-                     MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
-        store->file = fopen(store->path, "r+b");
-        store->compact.active = 0;
-        return store->file ? REGION_IO_ERROR : REGION_IO_ERROR;
-    }
-    store->file = fopen(store->path, "r+b");
+    const int replaced =
+        MoveFileExA(store->compact.tmp_path, store->path,
+                    MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) != 0;
 #else
-    if (store->file) fclose(store->file);
-    store->file = NULL;
-    if (rename(store->compact.tmp_path, store->path) != 0) {
-        store->file = fopen(store->path, "r+b");
-        store->compact.active = 0;
-        return REGION_IO_ERROR;
-    }
-    store->file = fopen(store->path, "r+b");
+    const int replaced = rename(store->compact.tmp_path, store->path) == 0;
 #endif
+    store->file = fopen(store->path, "r+b");
     store->compact.active = 0;
-    if (!store->file) return REGION_IO_ERROR;
+    if (!replaced || !store->file) return REGION_IO_ERROR;
+
     memset(&store->slot_seq, 0, sizeof(store->slot_seq));
 
     const RegionStatus status = load_index(store);
     if (status != REGION_OK) return status;
     return REGION_OK;
+}
+
+RegionStatus region_store_compact(RegionStore *store) {
+    if (!store || !store->file) return REGION_INVALID;
+    if (!store->compact.active) return compact_begin(store);
+    return compact_copy_or_publish(store);
 }

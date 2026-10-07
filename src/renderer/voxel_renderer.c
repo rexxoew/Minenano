@@ -6215,6 +6215,73 @@ static void draw_loading_screen(Fbdev *fb, const Game *game) {
                            1);
 }
 
+/* Copies the internal-resolution backbuffer into the framebuffer with nearest
+   -neighbour scaling, using the precomputed LUTs when available. No-op when the
+   render already happened at native size (the caller checks that). */
+static void present_scaled(Fbdev *fb, int w, int h) {
+    ensure_scale_lut(fb->width, fb->height);
+    for (int y = 0; y < fb->height; ++y) {
+        const int source_y = scale_lut_y ? scale_lut_y[y] : y * h / fb->height;
+        const uint32_t *const source = render_buffer + (size_t)source_y * w;
+        uint32_t *const row = fb->pixels + (size_t)y * fb->width;
+        for (int x = 0; x < fb->width; ++x) {
+            int source_x = scale_lut_x ? scale_lut_x[x] : x * w / fb->width;
+            if (source_x >= w) source_x = w - 1;
+            row[x] = source[source_x];
+        }
+    }
+}
+
+/* The in-game HUD, plus the pause / inventory / furnace / crafting screens.
+   `tgt_x` is the targeted block's X (-1 when none), which colours the reticle. */
+static void draw_hud(Fbdev *fb, const Game *game, int16_t tgt_x) {
+    if (!game->paused && !game->inventory_open && !game->furnace_open &&
+        !game->crafting_open) {
+        const uint32_t reticle_color = tgt_x >= 0 ? TEXT_GOLD : TEXT_WHITE;
+        draw_reticle(fb, reticle_color);
+        /* Every HUD label sits on a dark bar: at 240x240 the sky and terrain
+           behind it can be any brightness, and unbacked scale-1 text vanished
+           against grass, sand or snow. */
+        /* Modifier feedback. L is only the modifier once a chord partner has
+           been pressed during the L press, so the hint changes with it: while
+           the chord is live the panel shows the [L] marker and the chord
+           list. At rest nothing is shown � the era's screen has no permanent
+           control strip, and the full bindings live in the pause menu and the
+           inventory screen, which is where a lost player looks. */
+        if (game->modifier_held) {
+            const char *const chord = "A JUMP  B RUN  X PLACE  Y ITEMS";
+            draw_text_bar(fb, 8, 8, "[L]", TEXT_GOLD, 2);
+            draw_text_bar(fb, fb->width - text_width(chord, 1) - 6, 8, chord,
+                          0xc7d0d5, 1);
+        }
+        /* Weather streaks sit over the world but under every label, so the
+           hotbar, hearts and toasts stay readable in a storm. */
+        draw_precip(fb, game);
+        /* Status feedback is the one line the player must not miss, so it is
+           drawn a size up from the reference hints. */
+        if (game->loading_window) {
+            draw_text_bar_centered(fb, 20, "LOADING", TEXT_WHITE, 2);
+        } else if (game->status_message != STATUS_NONE) {
+            /* The failure list lives in game.c, so the HUD and the title
+               screen cannot disagree about which messages are bad news. */
+            const uint32_t color = game_status_is_bad(game->status_message)
+                                       ? TEXT_BAD : TEXT_GOOD;
+            draw_text_bar_centered(fb, 20, game_status_text(game->status_message),
+                                   color, 2);
+        }
+        draw_perf_overlay(fb, game);
+        draw_hotbar(fb, game);
+    } else if (game->furnace_open) {
+        draw_furnace(fb, game);
+    } else if (game->crafting_open) {
+        draw_crafting(fb, game);
+    } else if (game->inventory_open) {
+        draw_inventory(fb, game);
+    } else {
+        draw_menu(fb, game);
+    }
+}
+
 void voxel_renderer_draw(Fbdev *fb, const Game *game) {
 #ifdef MINENANO_TESTING
     const int testing_draw_frame = testing_renderer_draw_serial++;
@@ -6565,66 +6632,10 @@ void voxel_renderer_draw(Fbdev *fb, const Game *game) {
         !game->furnace_open && !game->crafting_open)
         draw_held_item(target, w, h, fb->width, fb->height, game);
 
-    if (!native) {
-        ensure_scale_lut(fb->width, fb->height);
-        for (int y = 0; y < fb->height; ++y) {
-            const int source_y = scale_lut_y ? scale_lut_y[y] : y * h / fb->height;
-            const uint32_t *const source = render_buffer + (size_t)source_y * w;
-            uint32_t *const row = fb->pixels + (size_t)y * fb->width;
-            for (int x = 0; x < fb->width; ++x) {
-                int source_x = scale_lut_x ? scale_lut_x[x] : x * w / fb->width;
-                if (source_x >= w) source_x = w - 1;
-                row[x] = source[source_x];
-            }
-        }
-    }
+    if (!native) present_scaled(fb, w, h);
 
-    /* In-game HUD */
-    if (hud_enabled && !game->paused && !game->inventory_open &&
-        !game->furnace_open && !game->crafting_open) {
-        const uint32_t reticle_color = tgt_x >= 0 ? TEXT_GOLD : TEXT_WHITE;
-        draw_reticle(fb, reticle_color);
-        /* Every HUD label sits on a dark bar: at 240x240 the sky and terrain
-           behind it can be any brightness, and unbacked scale-1 text vanished
-           against grass, sand or snow. */
-        /* Modifier feedback. L is only the modifier once a chord partner has
-           been pressed during the L press, so the hint changes with it: while
-           the chord is live the panel shows the [L] marker and the chord
-           list. At rest nothing is shown � the era's screen has no permanent
-           control strip, and the full bindings live in the pause menu and the
-           inventory screen, which is where a lost player looks. */
-        if (game->modifier_held) {
-            const char *const chord = "A JUMP  B RUN  X PLACE  Y ITEMS";
-            draw_text_bar(fb, 8, 8, "[L]", TEXT_GOLD, 2);
-            draw_text_bar(fb, fb->width - text_width(chord, 1) - 6, 8, chord,
-                          0xc7d0d5, 1);
-        }
-        /* Weather streaks sit over the world but under every label, so the
-           hotbar, hearts and toasts stay readable in a storm. */
-        draw_precip(fb, game);
-        /* Status feedback is the one line the player must not miss, so it is
-           drawn a size up from the reference hints. */
-        if (game->loading_window) {
-            draw_text_bar_centered(fb, 20, "LOADING", TEXT_WHITE, 2);
-        } else        if (game->status_message != STATUS_NONE) {
-            /* The failure list lives in game.c, so the HUD and the title
-               screen cannot disagree about which messages are bad news. */
-            const uint32_t color = game_status_is_bad(game->status_message)
-                                       ? TEXT_BAD : TEXT_GOOD;
-            draw_text_bar_centered(fb, 20, game_status_text(game->status_message),
-                                   color, 2);
-        }
-        draw_perf_overlay(fb, game);
-        draw_hotbar(fb, game);
-    } else if (hud_enabled && game->furnace_open) {
-        draw_furnace(fb, game);
-    } else if (hud_enabled && game->crafting_open) {
-        draw_crafting(fb, game);
-    } else if (hud_enabled && game->inventory_open) {
-        draw_inventory(fb, game);
-    } else if (hud_enabled) {
-        draw_menu(fb, game);
-    }
+    /* In-game HUD or the open screen. */
+    if (hud_enabled) draw_hud(fb, game, tgt_x);
 }
 
 void voxel_renderer_draw_boot(Fbdev *fb, const char *title, const char *subtitle) {

@@ -83,119 +83,139 @@ int shape_is_passable(uint8_t block_id) {
     return kind == SHAPE_KIND_NONE || kind == SHAPE_KIND_TORCH;
 }
 
+static int shape_box_none(ShapeBox *scratch) {
+    (void)scratch;
+    /* Air, decorative plants and fluids have no collision volume. */
+    return 0;
+}
+
+static int shape_box_torch(ShapeBox *scratch) {
+    scratch[0] = (ShapeBox){SHAPE_TORCH_MIN, 0.0f, SHAPE_TORCH_MIN,
+                            SHAPE_TORCH_MAX, SHAPE_TORCH_Y1, SHAPE_TORCH_MAX};
+    return 1;
+}
+
+static int shape_box_slab(ShapeBox *scratch, uint8_t meta) {
+    /* Bottom half by default; metadata bit 0x8 selects the top half. */
+    if (meta & SHAPE_META_SLAB_TOP) {
+        scratch[0] = (ShapeBox){0.0f, SHAPE_HALF, 0.0f, 1.0f, 1.0f, 1.0f};
+    } else {
+        scratch[0] = (ShapeBox){0.0f, 0.0f, 0.0f, 1.0f, SHAPE_HALF, 1.0f};
+    }
+    return 1;
+}
+
+static int shape_box_stairs(ShapeBox *scratch, uint8_t meta) {
+    /* Two boxes: a full lower slab, and a half-height quarter step that
+       occupies ONE half of the footprint. Which half is the metadata's
+       facing (bits 0..1), read counter-clockwise seen from above:
+         0 = -Z, 1 = +X, 2 = +Z, 3 = -X.
+       Collision, the gameplay crosshair and the renderer all read these
+       same boxes, so honouring the bits here is what makes a turned
+       staircase correct in all three at once.
+       NOTE: nothing writes these bits yet — placement stores metadata 0 and
+       worldgen places no stairs — so every staircase in the world today is
+       facing 0. This is the model being right, not a visible fix. */
+    scratch[0] = (ShapeBox){0.0f, 0.0f, 0.0f, 1.0f, SHAPE_HALF, 1.0f};
+    switch (meta & SHAPE_META_STAIRS_FACING) {
+    case 1:   /* step on the +X half */
+        scratch[1] = (ShapeBox){SHAPE_HALF, SHAPE_HALF, 0.0f,
+                                1.0f, 1.0f, 1.0f};
+        break;
+    case 2:   /* step on the +Z half */
+        scratch[1] = (ShapeBox){0.0f, SHAPE_HALF, SHAPE_HALF,
+                                1.0f, 1.0f, 1.0f};
+        break;
+    case 3:   /* step on the -X half */
+        scratch[1] = (ShapeBox){0.0f, SHAPE_HALF, 0.0f,
+                                SHAPE_HALF, 1.0f, 1.0f};
+        break;
+    default:  /* 0: step on the -Z half */
+        scratch[1] = (ShapeBox){0.0f, SHAPE_HALF, 0.0f,
+                                1.0f, 1.0f, SHAPE_HALF};
+        break;
+    }
+    return 2;
+}
+
+static int shape_box_fence(ShapeBox *scratch) {
+    /* Centre post spanning the full height, plus a bar along x and a bar
+       along z that cross at the post. Three boxes total. */
+    scratch[0] = (ShapeBox){SHAPE_POST_MIN, 0.0f, SHAPE_POST_MIN,
+                            SHAPE_POST_MAX, 1.0f, SHAPE_POST_MAX};
+    scratch[1] = (ShapeBox){0.0f, SHAPE_RAIL_Y0, SHAPE_POST_MIN,
+                            1.0f, SHAPE_RAIL_Y1, SHAPE_POST_MAX};
+    scratch[2] = (ShapeBox){SHAPE_POST_MIN, SHAPE_RAIL_Y0, 0.0f,
+                            SHAPE_POST_MAX, SHAPE_RAIL_Y1, 1.0f};
+    return 3;
+}
+
+static int shape_box_door(ShapeBox *scratch, uint8_t meta) {
+    /* Thin panel against one edge of the cell. The facing (bits 2..3)
+       selects the edge the CLOSED panel sits on, counter-clockwise seen
+       from above: 0 = -Z, 1 = +X, 2 = +Z, 3 = -X. Open (bit 0) swings the
+       panel onto the perpendicular edge on the same side, which is what
+       leaves a doorway a body can walk through.
+       Metadata 0 is the pre-facing behaviour: the closed panel on -Z. */
+    const int facing = (int)((meta & SHAPE_META_DOOR_FACING) >> 2);
+    const int panel_along_x =
+        (meta & SHAPE_META_DOOR_OPEN) ? (facing == 0 || facing == 2)
+                                      : (facing == 1 || facing == 3);
+    const int far_edge = (facing == 1 || facing == 2);
+    if (panel_along_x) {
+        scratch[0] = far_edge
+            ? (ShapeBox){1.0f - SHAPE_THICK_16, 0.0f, 0.0f,
+                         1.0f, 1.0f, 1.0f}
+            : (ShapeBox){0.0f, 0.0f, 0.0f, SHAPE_THICK_16, 1.0f, 1.0f};
+    } else {
+        scratch[0] = far_edge
+            ? (ShapeBox){0.0f, 0.0f, 1.0f - SHAPE_THICK_16,
+                         1.0f, 1.0f, 1.0f}
+            : (ShapeBox){0.0f, 0.0f, 0.0f, 1.0f, 1.0f, SHAPE_THICK_16};
+    }
+    return 1;
+}
+
+static int shape_box_bed(ShapeBox *scratch) {
+    scratch[0] = (ShapeBox){0.0f, 0.0f, 0.0f, 1.0f, SHAPE_BED_Y1, 1.0f};
+    return 1;
+}
+
+static int shape_box_snow_layer(ShapeBox *scratch, uint8_t meta) {
+    /* Layer count is (metadata & 7) + 1, each 1/8 high, so metadata 0 is
+       0.125 and metadata 7 reaches the full block height. */
+    const float height =
+        (float)((meta & SHAPE_META_SNOW_MASK) + 1u) * SHAPE_SNOW_STEP;
+    scratch[0] = (ShapeBox){0.0f, 0.0f, 0.0f, 1.0f, height, 1.0f};
+    return 1;
+}
+
+static int shape_box_cake(ShapeBox *scratch) {
+    scratch[0] = (ShapeBox){0.0f, 0.0f, 0.0f, 1.0f, SHAPE_CAKE_Y1, 1.0f};
+    return 1;
+}
+
+static int shape_box_full(ShapeBox *scratch) {
+    scratch[0] = (ShapeBox){0.0f, 0.0f, 0.0f, 1.0f, 1.0f, 1.0f};
+    return 1;
+}
+
 /* Fills scratch with the block's boxes and returns the count. Scratch must
    hold at least SHAPE_MAX_BOXES entries; block_id is validated by
    shape_kind(), so an unknown id takes the full-cube default. */
 static int shape_fill_boxes(uint8_t block_id, uint8_t meta, ShapeBox *scratch) {
     switch (shape_kind(block_id)) {
-    case SHAPE_KIND_NONE:
-        /* Air, decorative plants and fluids have no collision volume. */
-        return 0;
-
-    case SHAPE_KIND_TORCH:
-        scratch[0] = (ShapeBox){SHAPE_TORCH_MIN, 0.0f, SHAPE_TORCH_MIN,
-                                SHAPE_TORCH_MAX, SHAPE_TORCH_Y1, SHAPE_TORCH_MAX};
-        return 1;
-
-    case SHAPE_KIND_SLAB:
-        /* Bottom half by default; metadata bit 0x8 selects the top half. */
-        if (meta & SHAPE_META_SLAB_TOP) {
-            scratch[0] = (ShapeBox){0.0f, SHAPE_HALF, 0.0f, 1.0f, 1.0f, 1.0f};
-        } else {
-            scratch[0] = (ShapeBox){0.0f, 0.0f, 0.0f, 1.0f, SHAPE_HALF, 1.0f};
-        }
-        return 1;
-
-    case SHAPE_KIND_STAIRS:
-        /* Two boxes: a full lower slab, and a half-height quarter step that
-           occupies ONE half of the footprint. Which half is the metadata's
-           facing (bits 0..1), read counter-clockwise seen from above:
-             0 = -Z, 1 = +X, 2 = +Z, 3 = -X.
-           Collision, the gameplay crosshair and the renderer all read these
-           same boxes, so honouring the bits here is what makes a turned
-           staircase correct in all three at once.
-           NOTE: nothing writes these bits yet — placement stores metadata 0 and
-           worldgen places no stairs — so every staircase in the world today is
-           facing 0. This is the model being right, not a visible fix. */
-        scratch[0] = (ShapeBox){0.0f, 0.0f, 0.0f, 1.0f, SHAPE_HALF, 1.0f};
-        switch (meta & SHAPE_META_STAIRS_FACING) {
-        case 1:   /* step on the +X half */
-            scratch[1] = (ShapeBox){SHAPE_HALF, SHAPE_HALF, 0.0f,
-                                    1.0f, 1.0f, 1.0f};
-            break;
-        case 2:   /* step on the +Z half */
-            scratch[1] = (ShapeBox){0.0f, SHAPE_HALF, SHAPE_HALF,
-                                    1.0f, 1.0f, 1.0f};
-            break;
-        case 3:   /* step on the -X half */
-            scratch[1] = (ShapeBox){0.0f, SHAPE_HALF, 0.0f,
-                                    SHAPE_HALF, 1.0f, 1.0f};
-            break;
-        default:  /* 0: step on the -Z half */
-            scratch[1] = (ShapeBox){0.0f, SHAPE_HALF, 0.0f,
-                                    1.0f, 1.0f, SHAPE_HALF};
-            break;
-        }
-        return 2;
-
-    case SHAPE_KIND_FENCE:
-        /* Centre post spanning the full height, plus a bar along x and a bar
-           along z that cross at the post. Three boxes total. */
-        scratch[0] = (ShapeBox){SHAPE_POST_MIN, 0.0f, SHAPE_POST_MIN,
-                                SHAPE_POST_MAX, 1.0f, SHAPE_POST_MAX};
-        scratch[1] = (ShapeBox){0.0f, SHAPE_RAIL_Y0, SHAPE_POST_MIN,
-                                1.0f, SHAPE_RAIL_Y1, SHAPE_POST_MAX};
-        scratch[2] = (ShapeBox){SHAPE_POST_MIN, SHAPE_RAIL_Y0, 0.0f,
-                                SHAPE_POST_MAX, SHAPE_RAIL_Y1, 1.0f};
-        return 3;
-
-    case SHAPE_KIND_DOOR: {
-        /* Thin panel against one edge of the cell. The facing (bits 2..3)
-           selects the edge the CLOSED panel sits on, counter-clockwise seen
-           from above: 0 = -Z, 1 = +X, 2 = +Z, 3 = -X. Open (bit 0) swings the
-           panel onto the perpendicular edge on the same side, which is what
-           leaves a doorway a body can walk through.
-           Metadata 0 is the pre-facing behaviour: the closed panel on -Z. */
-        const int facing = (int)((meta & SHAPE_META_DOOR_FACING) >> 2);
-        const int panel_along_x =
-            (meta & SHAPE_META_DOOR_OPEN) ? (facing == 0 || facing == 2)
-                                          : (facing == 1 || facing == 3);
-        const int far_edge = (facing == 1 || facing == 2);
-        if (panel_along_x) {
-            scratch[0] = far_edge
-                ? (ShapeBox){1.0f - SHAPE_THICK_16, 0.0f, 0.0f,
-                             1.0f, 1.0f, 1.0f}
-                : (ShapeBox){0.0f, 0.0f, 0.0f, SHAPE_THICK_16, 1.0f, 1.0f};
-        } else {
-            scratch[0] = far_edge
-                ? (ShapeBox){0.0f, 0.0f, 1.0f - SHAPE_THICK_16,
-                             1.0f, 1.0f, 1.0f}
-                : (ShapeBox){0.0f, 0.0f, 0.0f, 1.0f, 1.0f, SHAPE_THICK_16};
-        }
-        return 1;
-    }
-
-    case SHAPE_KIND_BED:
-        scratch[0] = (ShapeBox){0.0f, 0.0f, 0.0f, 1.0f, SHAPE_BED_Y1, 1.0f};
-        return 1;
-
-    case SHAPE_KIND_SNOW_LAYER: {
-        /* Layer count is (metadata & 7) + 1, each 1/8 high, so metadata 0 is
-           0.125 and metadata 7 reaches the full block height. */
-        const float height =
-            (float)((meta & SHAPE_META_SNOW_MASK) + 1u) * SHAPE_SNOW_STEP;
-        scratch[0] = (ShapeBox){0.0f, 0.0f, 0.0f, 1.0f, height, 1.0f};
-        return 1;
-    }
-
-    case SHAPE_KIND_CAKE:
-        scratch[0] = (ShapeBox){0.0f, 0.0f, 0.0f, 1.0f, SHAPE_CAKE_Y1, 1.0f};
-        return 1;
-
+    case SHAPE_KIND_NONE:       return shape_box_none(scratch);
+    case SHAPE_KIND_TORCH:      return shape_box_torch(scratch);
+    case SHAPE_KIND_SLAB:       return shape_box_slab(scratch, meta);
+    case SHAPE_KIND_STAIRS:     return shape_box_stairs(scratch, meta);
+    case SHAPE_KIND_FENCE:      return shape_box_fence(scratch);
+    case SHAPE_KIND_DOOR:       return shape_box_door(scratch, meta);
+    case SHAPE_KIND_BED:        return shape_box_bed(scratch);
+    case SHAPE_KIND_SNOW_LAYER: return shape_box_snow_layer(scratch, meta);
+    case SHAPE_KIND_CAKE:       return shape_box_cake(scratch);
     case SHAPE_KIND_FULL:
-    default:
-        scratch[0] = (ShapeBox){0.0f, 0.0f, 0.0f, 1.0f, 1.0f, 1.0f};
-        return 1;
+    default:                    return shape_box_full(scratch);
     }
 }
 
