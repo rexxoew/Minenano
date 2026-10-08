@@ -61,7 +61,7 @@ int main(int argc,char**argv){
  if(!fb.pixels||!fa||!ta||!tb||!f)return 4;
  fputs("scene,pairs,med_a,med_b,delta,pct,mean_a,mean_b,p95_a,p95_b,min_a,min_b,max_a,max_b,stdev_a,stdev_b,px,cells_a,cells_b,entries,skips,fb,saved,cast_a,cast_b\n",f);
  int psteps=240; float pfog=96.0f; int pskip=1; int prd=2;
- if(strcmp(preset,"short")==0){psteps=18;pfog=9.0f;pskip=0;prd=0;}
+ if(strcmp(preset,"short")==0){psteps=22;pfog=12.0f;pskip=0;prd=0;}
  else if(strcmp(preset,"normal")==0){psteps=30;pfog=15.0f;pskip=0;prd=1;}
  game.settings.render_dist=prd;
  voxel_renderer_set_ray_budget(psteps,pfog,pfog);

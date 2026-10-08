@@ -129,7 +129,7 @@ typedef struct {
 } Preset;
 
 static const Preset PRESETS[] = {
-    {"short",  18,  9.0f,  9.0f, 0, RENDER_DIST_SHORT},
+    {"short",  22, 12.0f, 12.0f, 0, RENDER_DIST_SHORT},
     {"normal", 30, 15.0f, 15.0f, 0, RENDER_DIST_NORMAL},
     {"far",   240, 96.0f, 96.0f, 1, RENDER_DIST_FAR},
 };

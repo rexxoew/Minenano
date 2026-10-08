@@ -294,9 +294,20 @@ int main(int argc, char **argv) {
         stock(&game, RECIPE_MATERIAL, ITEM_DIAMOND, 3);
         stock(&game, RECIPE_MATERIAL, ITEM_IRON_INGOT, 7);
         stock(&game, RECIPE_MATERIAL, ITEM_STICK, 14);
+        /* A worn wood pick in the pool, bound to a shortcut: the capture
+           shows a tool cell, the HAND line and the hotbar tool well. */
+        stock(&game, RECIPE_TOOL, TOOL_OUTPUT(TOOL_PICKAXE, PICKAXE_WOOD),
+              1);
         game.inv_cursor = 1;
         game.inv_source = 0;
         game.hotbar_index = 1;
+        for (int i = 0; i < INV_SLOT_LIMIT; ++i) {
+            if (game.slots[i].count > 0 &&
+                game.slots[i].kind == RECIPE_TOOL) {
+                (void)game_hotbar_bind(&game, 4, i);
+                break;
+            }
+        }
     } else if (argc > 6 &&
                (strcmp(argv[6], "items") == 0 ||
                 strcmp(argv[6], "catalog") == 0)) {

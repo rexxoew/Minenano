@@ -63,7 +63,7 @@ int main(void) {
        the panes — released with no shoulder down, because SELECT while a
        shoulder is held is read as a system chord and deliberately suppressed
        — and twice lands on the read-only CATALOG, where the D-pad moves the
-       catalog cursor and the placement selection follows a stocked entry. */
+       catalog cursor without touching the hand: browsing never selects. */
     rg_nano_input_begin_frame(&input);
     event(&input, RG_BTN_TL, 1);
     event(&input, RG_BTN_WEST, 1);
@@ -83,16 +83,25 @@ int main(void) {
     event(&input, RG_BTN_SELECT, 0);
     frame(&input, &game, 1.0f / 60.0f);
     CHECK(game.inventory_tab == INVENTORY_TAB_CATALOG);
-    rg_nano_input_begin_frame(&input);
-    event(&input, RG_BTN_DPAD_DOWN, 1);
-    frame(&input, &game, 1.0f / 60.0f);
-    CHECK(game.inventory_open && game.selected_block == BLOCK_PLANKS);
-    CHECK(game_inv_count(&game, RECIPE_BLOCK, game.selected_block) > 0);
-    rg_nano_input_begin_frame(&input);
-    event(&input, RG_BTN_DPAD_DOWN, 0);
-    event(&input, RG_BTN_SOUTH, 1);
-    frame(&input, &game, 1.0f / 60.0f);
-    CHECK(!game.inventory_open);
+    {
+        const uint8_t selected_before = game.selected_block;
+        const uint8_t cursor_before = game.catalog_index;
+        rg_nano_input_begin_frame(&input);
+        event(&input, RG_BTN_DPAD_DOWN, 1);
+        frame(&input, &game, 1.0f / 60.0f);
+        /* The cursor moved a row but the hand did not: the catalog
+           consults. */
+        CHECK(game.inventory_open &&
+              game.catalog_index ==
+                  (uint8_t)((cursor_before + 8) % game_catalog_count()));
+        CHECK(game.selected_block == selected_before);
+        CHECK(game_inv_count(&game, RECIPE_BLOCK, game.selected_block) > 0);
+        rg_nano_input_begin_frame(&input);
+        event(&input, RG_BTN_DPAD_DOWN, 0);
+        event(&input, RG_BTN_SOUTH, 1);
+        frame(&input, &game, 1.0f / 60.0f);
+        CHECK(!game.inventory_open);
+    }
 
     /* A single stocked block remains selected when cycling the inventory. */
     rg_nano_input_begin_frame(&input);
@@ -119,8 +128,8 @@ int main(void) {
     rg_nano_input_begin_frame(&input);
     event(&input, RG_BTN_DPAD_DOWN, 1);
     frame(&input, &game, 1.0f / 60.0f);
-    /* The entry under the cursor (planks) is now unstocked, so the catalog
-       moves over it without re-arming an empty hand. */
+    /* The entry under the cursor (planks) is now unstocked, and it never
+       mattered: the catalog does not arm the hand in any stock state. */
     CHECK(game.inventory_open && game.selected_block == BLOCK_DIRT);
     CHECK(game_inv_count(&game, RECIPE_BLOCK, game.selected_block) > 0);
     rg_nano_input_begin_frame(&input);

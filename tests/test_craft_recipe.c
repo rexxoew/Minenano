@@ -16,7 +16,7 @@
  *   6. a repeated craft works until the ingredients run out;
  *   7. a full inventory drops the result on the floor instead of destroying
  *      it, and only a full pool AND a full entity pool refuse;
- *   8. tool recipes equip, upgrade, and refuse a downgrade;
+ *   8. tool recipes stock the pool, coexist, and overflow to ground;
  *   9. recipe selection and the tab cycle, through game_update, wrap circularly;
  *  10. the crafted result survives save and load, and the consumed ingredients
  *      stay consumed;
@@ -119,11 +119,9 @@ int main(void) {
             for (int slot = 0; slot < 9; ++slot)
                 CHECK(recipe->pattern[slot] <= recipe->ingredient_count);
 
-            /* Reachable: stocked, with the tool slot empty so the "no
-               downgrade" rule cannot refuse a tool recipe. */
+            /* Reachable: stocked. Tools land in the pool like everything
+               else, so no equipped-slot setup is needed. */
             stock_recipe(&game, recipe, 99);
-            game.tool_kind = TOOL_NONE;
-            game.pickaxe_tier = PICKAXE_NONE;
             CHECK(game_can_craft_recipe(&game, (uint8_t)r));
             const unsigned revision = game.state_revision;
             CHECK(game_craft_recipe(&game, (uint8_t)r));
@@ -136,9 +134,22 @@ int main(void) {
                                      recipe->output_id) ==
                       recipe->output_count);
             } else {
-                CHECK(game.tool_kind == TOOL_OUTPUT_KIND(recipe->output_id));
-                CHECK(game.pickaxe_tier == TOOL_OUTPUT_TIER(recipe->output_id));
-                CHECK(game.pickaxe_durability > 0);
+                const uint8_t kind = TOOL_OUTPUT_KIND(recipe->output_id);
+                const uint8_t tier = TOOL_OUTPUT_TIER(recipe->output_id);
+                CHECK(game_inv_count(&game, RECIPE_TOOL,
+                                     recipe->output_id) == 1);
+                /* Full wear on a fresh craft, in its own slot. */
+                int found = 0;
+                for (int i = 0; i < INV_SLOT_LIMIT; ++i) {
+                    if (game.slots[i].count > 0 &&
+                        game.slots[i].kind == RECIPE_TOOL &&
+                        game.slots[i].id == recipe->output_id) {
+                        found = 1;
+                        CHECK(game.slots[i].durability ==
+                              (unsigned)tool_durability_for(kind, tier));
+                    }
+                }
+                CHECK(found);
             }
         }
         game_free(&game);
@@ -268,32 +279,55 @@ int main(void) {
         game_free(&game);
     }
 
-    /* --- 8: tools equip, upgrade, and refuse a downgrade ----------------- */
+    /* --- 8: tools land in the pool, each with its own wear ----------- */
     {
         Game game;
         new_game(&game, TEST_SEED);
-        game.tool_kind = TOOL_NONE;
-        game.pickaxe_tier = PICKAXE_NONE;
         stock_recipe(&game, &MINENANO_CRAFT_RECIPES[CRAFT_RECIPE_WOOD_PICK], 99);
         CHECK(game_craft_recipe(&game, CRAFT_RECIPE_WOOD_PICK));
-        CHECK(game.tool_kind == TOOL_PICKAXE);
-        CHECK(game.pickaxe_tier == PICKAXE_WOOD);
-        /* The same tier again is refused: there is one equipped slot. */
-        CHECK(!game_can_craft_recipe(&game, CRAFT_RECIPE_WOOD_PICK));
-        stock_recipe(&game, &MINENANO_CRAFT_RECIPES[CRAFT_RECIPE_STONE_PICK], 99);
+        const uint8_t wood_pick = TOOL_OUTPUT(TOOL_PICKAXE, PICKAXE_WOOD);
+        CHECK(game_inv_count(&game, RECIPE_TOOL, wood_pick) == 1);
+        /* Crafting the same tool again is allowed: the pool holds as many
+           as fit, and nothing equipped is thrown away. */
+        CHECK(game_inv_add(&game, RECIPE_BLOCK, BLOCK_PLANKS, 99) == 0);
+        CHECK(game_inv_add(&game, RECIPE_MATERIAL, ITEM_STICK, 99) == 0);
+        CHECK(game_can_craft_recipe(&game, CRAFT_RECIPE_WOOD_PICK));
+        CHECK(game_craft_recipe(&game, CRAFT_RECIPE_WOOD_PICK));
+        CHECK(game_inv_count(&game, RECIPE_TOOL, wood_pick) == 2);
+        /* A better tier coexists beside them (pool untouched between the
+           crafts, so all three assertions read the same pool). */
+        CHECK(game_inv_add(&game, RECIPE_BLOCK, BLOCK_COBBLESTONE, 99) == 0);
+        CHECK(game_inv_add(&game, RECIPE_MATERIAL, ITEM_STICK, 99) == 0);
         CHECK(game_craft_recipe(&game, CRAFT_RECIPE_STONE_PICK));
-        CHECK(game.pickaxe_tier == PICKAXE_STONE);
-        /* A lower tier is refused; a higher one is not. */
-        stock_recipe(&game, &MINENANO_CRAFT_RECIPES[CRAFT_RECIPE_WOOD_PICK], 99);
-        CHECK(!game_can_craft_recipe(&game, CRAFT_RECIPE_WOOD_PICK));
-        stock_recipe(&game, &MINENANO_CRAFT_RECIPES[CRAFT_RECIPE_DIAMOND_PICK], 99);
-        CHECK(game_craft_recipe(&game, CRAFT_RECIPE_DIAMOND_PICK));
-        CHECK(game.pickaxe_tier == PICKAXE_DIAMOND);
-        /* A different tool is always allowed and replaces what is equipped. */
-        stock_recipe(&game, &MINENANO_CRAFT_RECIPES[CRAFT_RECIPE_WOOD_AXE], 99);
+        CHECK(game_inv_count(&game, RECIPE_TOOL,
+                             TOOL_OUTPUT(TOOL_PICKAXE, PICKAXE_STONE)) == 1);
+        CHECK(game_inv_count(&game, RECIPE_TOOL, wood_pick) == 2);
+        /* A different tool joins the pool; nothing equips by itself. */
+        CHECK(game_inv_add(&game, RECIPE_BLOCK, BLOCK_PLANKS, 99) == 0);
         CHECK(game_craft_recipe(&game, CRAFT_RECIPE_WOOD_AXE));
-        CHECK(game.tool_kind == TOOL_AXE);
-        CHECK(game.pickaxe_tier == PICKAXE_WOOD);
+        CHECK(game_inv_count(&game, RECIPE_TOOL,
+                             TOOL_OUTPUT(TOOL_AXE, PICKAXE_WOOD)) == 1);
+        CHECK(game.tool_kind == TOOL_NONE);
+        /* A full pool sends the tool to the ground instead of refusing.
+           Ingredients go straight into the last two slots (stock_recipe
+           would wipe the dirt fill). */
+        memset(game.slots, 0, sizeof(game.slots));
+        for (int i = 0; i < 34; ++i) {
+            game.slots[i].kind = RECIPE_BLOCK;
+            game.slots[i].id = BLOCK_DIRT;
+            game.slots[i].count = 99;
+        }
+        CHECK(game_inv_add(&game, RECIPE_BLOCK, BLOCK_PLANKS, 99) == 0);
+        CHECK(game_inv_add(&game, RECIPE_MATERIAL, ITEM_STICK, 64) == 0);
+        CHECK(game_craft_recipe(&game, CRAFT_RECIPE_WOOD_PICK));
+        CHECK(game_inv_count(&game, RECIPE_TOOL, wood_pick) == 0);
+        int dropped = 0;
+        for (int i = 0; i < ITEM_ENTITY_LIMIT; ++i)
+            if (game.items[i].alive &&
+                game.items[i].kind == RECIPE_TOOL &&
+                game.items[i].id == wood_pick)
+                dropped = 1;
+        CHECK(dropped);
         game_free(&game);
     }
 
@@ -444,17 +478,15 @@ int main(void) {
 }
 
 /* --- 12: conservation across all 46 (no loss, no dupe) ------------------
-   Exact stock, one craft through the gameplay path, then every cell of both
-   stock arrays must match before-minus-listed-plus-produced. Tool recipes
-   start unequipped so the no-downgrade rule cannot refuse. */
+    Exact stock, one craft through the gameplay path, then every cell of both
+    stock arrays must match before-minus-listed-plus-produced. Tool recipes
+    land their tool in the pool at full wear. */
 static int conservation(void) {
     int failures = 0;
     for (int r = 0; r < MINENANO_CRAFT_RECIPE_COUNT; ++r) {
         Game game;
         new_game(&game, TEST_SEED);
         const CraftRecipe *recipe = &MINENANO_CRAFT_RECIPES[r];
-        game.tool_kind = TOOL_NONE;
-        game.pickaxe_tier = PICKAXE_NONE;
         for (uint8_t i = 0; i < recipe->ingredient_count; ++i)
             stock(&game, &recipe->ingredients[i],
                   recipe->ingredients[i].count);
@@ -510,14 +542,27 @@ static int conservation(void) {
                 ++failures;
             }
         }
-        if (recipe->output_kind == RECIPE_TOOL &&
-            (game.pickaxe_durability == 0 ||
-             game.tool_kind != TOOL_OUTPUT_KIND(recipe->output_id) ||
-             game.pickaxe_tier != TOOL_OUTPUT_TIER(recipe->output_id))) {
-            (void)fprintf(stderr, "FAIL conservation: recipe %d (%s) did not "
-                                  "equip its tool\n",
-                          r, recipe->name);
-            ++failures;
+        if (recipe->output_kind == RECIPE_TOOL) {
+            const uint8_t kind = TOOL_OUTPUT_KIND(recipe->output_id);
+            const uint8_t tier = TOOL_OUTPUT_TIER(recipe->output_id);
+            if (game_inv_count(&game, RECIPE_TOOL, recipe->output_id) != 1) {
+                (void)fprintf(stderr, "FAIL conservation: recipe %d (%s) did "
+                                      "not stock its tool\n",
+                              r, recipe->name);
+                ++failures;
+            }
+            for (int i = 0; i < INV_SLOT_LIMIT; ++i) {
+                if (game.slots[i].count > 0 &&
+                    game.slots[i].kind == RECIPE_TOOL &&
+                    game.slots[i].id == recipe->output_id &&
+                    game.slots[i].durability !=
+                        (unsigned)tool_durability_for(kind, tier)) {
+                    (void)fprintf(stderr, "FAIL conservation: recipe %d (%s) "
+                                          "tool not at full wear\n",
+                                  r, recipe->name);
+                    ++failures;
+                }
+            }
         }
         game_free(&game);
     }

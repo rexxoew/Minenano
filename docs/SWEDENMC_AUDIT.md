@@ -387,3 +387,61 @@ colide), persistência valida o que carrega, e a cadeia mundo→drop→pickup→
 inventário é parcial e conservativa. Os custos novos são de microssegundos ou
 de ~1 % de frame. Nenhum sistema precisa ser reescrito; o que resta é a lista
 nomeada do §15.6, que cabe nas fases seguintes sem bloquear feature nova.
+
+## 16. Re-audit pós-fases (2026-10-08): ferramentas nos slots + mobs 3D
+
+> Mesma regra da fase original: referência remota somente-leitura
+> (`KazuOfficial/swedenmc`, headers `InventoryPlayer.h`/`ItemStack.h`
+> reconferidos nesta data — `mainInventory[36]` + `armorInventory[4]` +
+> `currentItem` + cursor; `ItemStack{stackSize, animationsToGo, itemID,
+> itemDamage}` + `damageItem`/`canHarvestBlock`/`getStrVsBlock`), estrutura
+> e contratos apenas. Nenhum código, asset, som ou nome copiado para o jogo
+> ou para este relatório.
+
+Três vereditos das §§4, 5 e 8 mudaram de figura desde a auditoria. O que
+mudou no nosso código (`src/game/game.h`, `src/game/game.c`,
+`src/game/save.c`, `src/renderer/mob_model.c`,
+`src/renderer/voxel_renderer.c`):
+
+- `InvSlot{kind, id, count, durability}`: ferramenta é stack comum
+  (`RECIPE_TOOL`, limite 1, desgaste por slot), sem inventário paralelo.
+- `game_sync_hand()`: a mão (`tool_kind` + `selected_block`) é **derivada**
+  do atalho focado — o equivalente estrutural do `currentItem` da
+  referência, sem campo "equipado" armazenado.
+- `ItemEntity.durability`: drop de gasta sai gasto, pickup não conserta.
+- Craft de ferramenta estoca no pool (cópias coexistem, sem recusa por
+  downgrade); o `READY`/`MISSING` continua por receita.
+- Mobs: cuboides articulados (porco 11, ovelha 9, zumbi 8 caixas) com
+  backface culling, painter local e sombreado por face; oclusão mundo↔mob
+  inalterada (2 raios); teste de oclusão reescrito agnóstico a cor.
+- Save MNR2 v5→v6 (durabilidade por slot; v5 recusa como toda mudança de
+  layout anterior).
+
+| # | Sistema | Veredito antigo | Agora | Veredito |
+|---|---|---|---|---|
+| 1 | Mão/held item | N/A (ferramenta em slot mágico) | `game_sync_hand()` deriva a mão do atalho focado, como `currentItem` deriva da hotbar | **DE ACORDO no núcleo** |
+| 2 | Desgaste por item | "sem `itemDamage`" (§4) | `durability` por slot + por entidade, `TOOL BROKE` com toast | **DE ACORDO** (números Beta já eram os nossos: 60/132/251/1562/238) |
+| 3 | Coexistência de ferramentas | recusa por downgrade (1 slot) | N cópias no pool, cada uma com seu desgaste | **DE ACORDO** |
+| 4 | Drops gastos | não existiam | entidade carrega `durability`, pickup restaura exato | **DE ACORDO** |
+| 5 | Render de mob | billboard 2 retângulos (§8, §15.2) | cubos articulados + walk LUT + flash HURT + painter por profundidade | **DE ACORDO em espírito** (caixas+limbos como `ModelBiped`/`ModelQuadruped`; sem texturas, sem labels) |
+| 6 | Oclusão mob↔mundo | 2 raios, cores chapadas | 2 raios + deltas agnósticos a cor | **DE ACORDO, inalterado** |
+| 7 | Colisão mob | ressalva fechada no hardening | inalterada | **DE ACORDO** |
+| 8 | Crafting | browser vs grade (§6) | inalterado | **Deliberadamente diferente por diretriz** (não é simplificação, é divergência registrada) |
+| 9 | Armadura | sem armor | sem armor | **Mais simples, deliberado** (`armorInventory[4]` fora do escopo Nano) |
+| 10 | Cursor/arrastar | sem cursor | sem cursor (verbo R planta bind, inclusive em well vazio) | **Mais simples, deliberado** (sem mouse no aparelho) |
+| 11 | NBT/save | formato próprio | MNR2 v6, valida e recusa | **Deliberadamente diferente** (sem heap, sem NBT) |
+| 12 | Knockback/hurtTime/FLEE/pathfinding | débitos §15.6 | inalterados | **Mais simples, deliberado** (fora do escopo) |
+| 13 | Texturas em mobs | N/A | faces chapadas com shade | **Mais simples, deliberado e medido** (~21 µs/mob no host; atlas minúsculo só se o aparelho pedir) |
+| 14 | Comportamento de bloco |.Shape/física equivalentes | inalterados | **DE ACORDO** |
+
+**Resposta direta à pergunta "está de acordo ou mais simples":** no núcleo
+auditável (mão, desgaste, drops, coexistência, oclusão, colisão, conservação)
+o código está **de acordo** com a referência — as três lacunas reais que a
+auditoria original nomeou foram fechadas sem copiar nada. O que continua
+"mais simples" é quase tudo **deliberado e nomeado**: sem armadura, sem
+cursor/arrastar, sem NBT, sem knockback/pathfinding/FLEE, sem texturas nos
+mobs, crafting em browser em vez de grade. Nenhum desses é atalho
+acidental; cada um tem motivo de plataforma (sem heap, sem mouse, sem GPU)
+ou de diretriz (browser result-oriented). A lista de simplificações do §13
+continua válida, menos os itens 4 (drops com dano: **fechado**) e 10
+(sort entre mobs: **superado por painter + cubos**).

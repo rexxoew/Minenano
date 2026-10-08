@@ -84,6 +84,7 @@ sources=(
   "$root/src/game/farming.c"
   "$root/src/game/calib.c"
   "$root/src/renderer/sky.c"
+  "$root/src/renderer/mob_model.c" \
   "$root/src/renderer/voxel_renderer.c"
 )
 includes=(-I"$root/include" -I"$root/src/game" -I"$root/src/renderer")

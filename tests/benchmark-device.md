@@ -14,7 +14,7 @@ zig cc -target arm-linux-musleabihf -mcpu=cortex_a7 -O2 -DNDEBUG `
   -I include -I src/game -I src/renderer -I src/platform/rg_nano `
   tests/benchmark_renderer.c src/game/game.c src/game/save.c `
   src/game/world.c src/game/region_store.c src/game/worldgen.c src/game/lod.c `
-  src/renderer/sky.c src/renderer/voxel_renderer.c `
+  src/renderer/sky.c src/renderer/voxel_renderer.c src/renderer/mob_model.c `
   -lm -o build/tests/benchmark_renderer_arm
 
 # Stage profile with REAL /dev/fb0 present (sim + render + present + total)
@@ -24,7 +24,7 @@ zig cc -target arm-linux-musleabihf -mcpu=cortex_a7 -O2 -DNDEBUG `
   -I src/platform/rg_nano `
   tests/profile_stages.c src/game/game.c src/game/save.c `
   src/game/world.c src/game/region_store.c src/game/worldgen.c src/game/lod.c `
-  src/renderer/sky.c src/renderer/voxel_renderer.c `
+  src/renderer/sky.c src/renderer/voxel_renderer.c src/renderer/mob_model.c `
   src/platform/rg_nano/fbdev.c `
   -lm -o build/tests/profile_stages_device_arm
 ```

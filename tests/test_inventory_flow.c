@@ -229,7 +229,7 @@ int main(void) {
         CHECK(game.inv_source == INV_SOURCE_NONE);
     }
 
-    /* --- 5-11: locate a tool, check the ingredients, craft, equip -------- */
+    /* --- 5-11: locate a tool, check the ingredients, craft, hold it ---- */
     {
         press(&game, INPUT_CRAFT);           /* no table in front: the browser */
         CHECK(game.inventory_open);
@@ -238,8 +238,13 @@ int main(void) {
             const CraftRecipe *pick =
                 &MINENANO_CRAFT_RECIPES[CRAFT_RECIPE_WOOD_PICK];
             CHECK(focus_recipe(&game, CRAFT_RECIPE_WOOD_PICK));
-            /* 7. without the materials the craft refuses and spends nothing. */
+            /* 7. without the materials the craft refuses and spends nothing.
+               The bar is cleared first: stale bindings from the verb steps
+               would otherwise track whatever the fresh craft lands on. */
             memset(game.slots, 0, sizeof(game.slots));
+            memset(game.hotbar, HOTBAR_EMPTY, sizeof(game.hotbar));
+            game.hotbar_index = 0;
+            game_sync_hand(&game);
             CHECK(!game_can_craft_recipe(&game, CRAFT_RECIPE_WOOD_PICK));
             press(&game, INPUT_MENU_CONFIRM);
             CHECK(game.status_message == STATUS_NEED_MATERIALS);
@@ -252,12 +257,51 @@ int main(void) {
             CHECK(game.status_message == STATUS_CRAFTED);
             for (uint8_t i = 0; i < pick->ingredient_count; ++i)
                 CHECK(held(&game, &pick->ingredients[i]) == 0);
-            /* 11. a tool's result IS the equipped tool. */
+            /* A tool's result lands in the pool at full wear — nothing
+               equips by itself. */
+            const uint8_t wood_pick =
+                TOOL_OUTPUT(TOOL_PICKAXE, PICKAXE_WOOD);
+            CHECK(game_inv_count(&game, RECIPE_TOOL, wood_pick) == 1);
+            CHECK(game.tool_kind == TOOL_NONE);
+            int tool_slot = -1;
+            for (int i = 0; i < INV_SLOT_LIMIT; ++i)
+                if (game.slots[i].count > 0 &&
+                    game.slots[i].kind == RECIPE_TOOL &&
+                    game.slots[i].id == wood_pick) {
+                    tool_slot = i;
+                    CHECK(game.slots[i].durability ==
+                          (unsigned)PICKAXE_WOOD_DURABILITY);
+                }
+            CHECK(tool_slot >= 0);
+            /* 11. back on the INVENTORY pane, R binds a shortcut to the
+               tool: the hand IS the tool now (placement id cleared, so the
+               pick cannot place dirt). */
+            press(&game, INPUT_CRAFT);
+            CHECK(game.inventory_tab == INVENTORY_TAB_INVENTORY);
+            memset(game.hotbar, HOTBAR_EMPTY, sizeof(game.hotbar));
+            CHECK(game_inv_add(&game, RECIPE_BLOCK, BLOCK_PLANKS, 12) == 0);
+            game.inv_cursor = (uint8_t)tool_slot;
+            game.hotbar_index = 3;
+            press(&game, INPUT_BREAK);
+            CHECK(game.status_message == STATUS_EQUIPPED);
+            CHECK(game_hotbar_slot(&game, 3) == tool_slot);
             CHECK(game.tool_kind == TOOL_PICKAXE);
             CHECK(game.pickaxe_tier == PICKAXE_WOOD);
-            CHECK(game.pickaxe_durability ==
-                  (uint16_t)tool_durability_for(TOOL_PICKAXE,
-                                                PICKAXE_WOOD));
+            CHECK(game.selected_block == BLOCK_AIR);
+            /* A block shortcut beside it hands the block back on cycle. */
+            CHECK(game_hotbar_bind(&game, 4, game_find_block_slot(
+                                                &game, BLOCK_PLANKS)) == 1);
+            press(&game, INPUT_HOTBAR_PREV);
+            CHECK(game.tool_kind == TOOL_PICKAXE);
+            CHECK(game.selected_block == BLOCK_AIR);
+            press(&game, INPUT_HOTBAR_NEXT);
+            CHECK(game.tool_kind == TOOL_NONE);
+            CHECK(game.selected_block == BLOCK_PLANKS);
+            /* Back to the recipe pane for the block result below. */
+            press(&game, INPUT_CRAFT);
+            CHECK(game.inventory_tab == INVENTORY_TAB_CATALOG);
+            press(&game, INPUT_CRAFT);
+            CHECK(game.inventory_tab == INVENTORY_TAB_CRAFT);
         }
         /* 10. a block result goes into the pool. */
         {
@@ -332,6 +376,16 @@ int main(void) {
         CHECK(game_inv_add(&game, RECIPE_MATERIAL, ITEM_STICK, 20) == 0);
         CHECK(game_inv_add(&game, RECIPE_BLOCK, BLOCK_PLANKS, 99) == 0);
         CHECK(game_inv_add(&game, RECIPE_MATERIAL, ITEM_COAL, 64) == 0);
+        CHECK(game_inv_add(&game, RECIPE_TOOL,
+                           TOOL_OUTPUT(TOOL_PICKAXE, PICKAXE_WOOD), 1) == 0);
+        int pick_slot = -1;
+        for (int i = 0; i < INV_SLOT_LIMIT; ++i)
+            if (game.slots[i].count > 0 &&
+                game.slots[i].kind == RECIPE_TOOL) {
+                pick_slot = i;
+                game.slots[i].durability = 41;
+            }
+        CHECK(pick_slot >= 0);
         /* Two shortcuts bound, the rest deliberately empty, and the focus on
            a bound one — the shape a real session ends up in. */
         memset(game.hotbar, HOTBAR_EMPTY, sizeof(game.hotbar));
@@ -340,6 +394,11 @@ int main(void) {
         CHECK(game_hotbar_bind(&game, 4,
                                game_find_block_slot(&game,
                                                     BLOCK_COBBLESTONE)) == 1);
+        /* A shortcut on the worn pick: the hand is the tool. */
+        CHECK(game_hotbar_bind(&game, 6, pick_slot) == 1);
+        CHECK(game.tool_kind == TOOL_PICKAXE);
+        CHECK(game.pickaxe_durability == 41);
+        CHECK(game.selected_block == BLOCK_AIR);
         /* Slot 8 stays unbound: a material stack cannot back a shortcut (the
            bar renders blocks), so the bind refuses and the shortcut keeps
            reading as empty rather than pointing at something it cannot draw.*/
@@ -355,8 +414,7 @@ int main(void) {
             CHECK(game_hotbar_bind(&game, 8, stick_slot) == 0);
             CHECK(game_hotbar_slot(&game, 8) == HOTBAR_EMPTY);
         }
-        game.hotbar_index = 4;
-        game.selected_block = BLOCK_COBBLESTONE;
+        game.hotbar_index = 6;
         for (int i = 0; i < INV_SLOT_LIMIT; ++i)
             before_total += game.slots[i].count;
         CHECK(before_total > 0);

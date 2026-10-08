@@ -271,18 +271,26 @@ static int item_entity_record_is_valid(const ItemEntity *item) {
         item->y > (float)WORLD_HEIGHT || item->z < 0.0f ||
         item->z > (float)WORLD_DEPTH) return 0;
     if (item->age < 0.0f || item->age > ITEM_ENTITY_LIFETIME ||
-        item->kind > RECIPE_MATERIAL) return 0;
+        item->kind > RECIPE_TOOL) return 0;
     if (item->kind == RECIPE_MATERIAL) {
+        /* Bounds only. This used to enumerate the items that existed when the
+           block was written, which silently made every later item (arrows,
+           buckets, armor, leather, bone) unsavable: one arrow on the ground
+           refused the whole manifest. The material ids are append-only, so
+           "inside ITEM_COUNT" is the invariant; a list here can only rot. */
         if (item->id >= ITEM_COUNT) return 0;
-        if (item->id == ITEM_COAL || item->id == ITEM_STICK ||
-            item->id == ITEM_DIAMOND || item->id == ITEM_REDSTONE_DUST ||
-            item->id == ITEM_LAPIS_LAZULI || item->id == ITEM_IRON_INGOT ||
-            item->id == ITEM_GOLD_INGOT || item->id == ITEM_FLINT ||
-            item->id == ITEM_APPLE || item->id == ITEM_SEEDS ||
-            item->id == ITEM_WHEAT || item->id == ITEM_BREAD ||
-            item->id == ITEM_PORK)
-            return 1;
-        return 0;
+        return 1;
+    }
+    if (item->kind == RECIPE_TOOL) {
+        /* A tool drop is one tool with honest wear: count is always 1 and
+           zero use never litters the world (the pool refuses it too). */
+        const uint8_t tool = TOOL_OUTPUT_KIND(item->id);
+        const uint8_t tier = TOOL_OUTPUT_TIER(item->id);
+        if (item->count != 1 || item->durability == 0) return 0;
+        if (tool <= TOOL_NONE || tool >= TOOL_COUNT) return 0;
+        if (tool == TOOL_SHEARS)
+            return tier == TIER_SHEARS;
+        return tier > PICKAXE_NONE && tier < PICKAXE_TIER_COUNT;
     }
     if (item->kind != RECIPE_BLOCK || item->id >= BLOCK_COUNT ||
         !game_block_is_placeable(item->id)) return 0;
@@ -315,8 +323,12 @@ static int item_entity_record_is_valid(const ItemEntity *item) {
     material bytes) with the 36-slot InvSlot pool (108 bytes) and turns the
     hotbar tail from block ids into slot indices. A v4 manifest is refused
     outright: per-id totals cannot be mapped back onto stacks without
-    inventing a layout. */
-#define MNR2_FORMAT_VERSION 5u
+    inventing a layout.
+    Version 6 moves tools into the pool (a RECIPE_TOOL stack per tool with
+    per-slot durability) and deletes the equipped-tool fields and the tool-
+    kind tail byte. A v5 manifest is refused outright like every earlier
+    layout change: its 3-byte slots no longer match the pool record. */
+#define MNR2_FORMAT_VERSION 6u
 
 static int world_manifest_path(char *out, size_t out_size) {
     (void)resolve_save_dir();
@@ -370,6 +382,7 @@ static int flush_dirty_columns(Game *game) {
 int game_save(Game *game) {
     if (!game || !game->world) return 0;
     if (game->furnace_count > FURNACE_ENTITY_LIMIT) return 0;
+    if (game->chest_count > CHEST_ENTITY_LIMIT) return 0;
     if (game->health > MAX_PLAYER_HEALTH || game->food > MAX_PLAYER_FOOD)
         return 0;
     for (int i = 0; i < ITEM_ENTITY_LIMIT; ++i) {
@@ -406,9 +419,6 @@ int game_save(Game *game) {
         write_bytes(file, &game->selected_block,
                     sizeof(game->selected_block)) &&
         write_bytes(file, game->slots, sizeof(game->slots)) &&
-        write_bytes(file, &game->pickaxe_tier, sizeof(game->pickaxe_tier)) &&
-        write_bytes(file, &game->pickaxe_durability,
-                    sizeof(game->pickaxe_durability)) &&
         write_u32(file, game->changed_blocks) &&
         write_bytes(file, &game->day_phase, sizeof(game->day_phase)) &&
         write_bytes(file, &game->health, sizeof(game->health)) &&
@@ -425,17 +435,23 @@ int game_save(Game *game) {
            that cannot reproduce this terrain must refuse the world (see
            game_load) instead of rendering shifted columns from stale records. */
         write_u32(file, (uint32_t)MINENANO_WORLDGEN_VERSION) &&
-        /* Appended after the generator version, which used to close the file
-           (B4). A manifest written before the tool set existed simply ends
-           here and is read back as the pickaxe its tier already described. */
-        write_bytes(file, &game->tool_kind, sizeof(game->tool_kind)) &&
-        /* Appended after the tool kind: the nine assignable hotbar slots plus
-           the focused slot. A manifest ending at the tool kind predates
-           assignable hotbars and loads the default list (same pattern as
-           game_mode and tool_kind; old builds keep reading, ignoring this
-           tail). */
+        /* Appended after the generator version: the nine assignable hotbar
+           slots plus the focused slot. A manifest ending at the generator
+           version predates assignable hotbars and loads the default list;
+           old builds keep reading, ignoring this tail. */
         write_bytes(file, game->hotbar, sizeof(game->hotbar)) &&
-        write_bytes(file, &game->hotbar_index, sizeof(game->hotbar_index));
+        write_bytes(file, &game->hotbar_index, sizeof(game->hotbar_index)) &&
+        /* Append-only tail: chest storage, the four worn armor pieces and the
+           bed spawn. An MNR2 manifest that ends at the hotbar predates these
+           and loads with none of them, exactly like every earlier appended
+           tail; an older build reading this file ignores the trailing bytes. */
+        write_bytes(file, &game->chest_count, sizeof(game->chest_count)) &&
+        write_bytes(file, game->chests, sizeof(game->chests)) &&
+        write_bytes(file, game->armor, sizeof(game->armor)) &&
+        write_bytes(file, &game->has_bed_spawn, sizeof(game->has_bed_spawn)) &&
+        write_bytes(file, &game->bed_x, sizeof(game->bed_x)) &&
+        write_bytes(file, &game->bed_y, sizeof(game->bed_y)) &&
+        write_bytes(file, &game->bed_z, sizeof(game->bed_z));
     if (write_ok) {
         (void)sync_file(file);
         fclose(file);
@@ -459,13 +475,25 @@ SaveProgress game_save_progress(const Game *game) {
     return SAVE_COMPLETE;
 }
 
-/* Reads the appended manifest tail (game mode, generator version, tool kind,
-   hotbar) and applies the hotbar to `game`. Returns 0 when the manifest names
+/* One chest slot must name a real kind+id at a legal count, exactly like a
+   pool slot. A tool's packed id is not deep-checked here (the pool loader is
+   the strict one); an impossible stack is simply cleared rather than refusing
+   the world over a chest. */
+static int chest_slot_is_valid(const InvSlot *slot) {
+    if (slot->count == 0) return 1;
+    if (slot->kind == RECIPE_BLOCK)
+        return slot->id < BLOCK_COUNT && slot->count <= INV_BLOCK_STACK;
+    if (slot->kind == RECIPE_MATERIAL)
+        return slot->id < ITEM_COUNT && slot->count <= MATERIAL_STACK_LIMIT;
+    if (slot->kind == RECIPE_TOOL) return slot->count == 1;
+    return 0;
+}
+
+/* Reads the appended manifest tail (game mode, generator version, hotbar)
+   and applies the hotbar to `game`. Returns 0 when the manifest names
    a generator this build cannot reproduce; a manifest that ends early keeps
    every default (older builds simply end the file earlier). */
-static int read_manifest_tail(FILE *file, uint8_t pickaxe_tier,
-                              uint8_t *game_mode, uint8_t *tool_kind,
-                              Game *game) {
+static int read_manifest_tail(FILE *file, uint8_t *game_mode, Game *game) {
     /* Game mode was appended after the furnace block: an older MNR2 manifest
        ends at the furnaces and is read back as survival mode. */
     *game_mode = GAME_MODE_SURVIVAL;
@@ -481,22 +509,12 @@ static int read_manifest_tail(FILE *file, uint8_t pickaxe_tier,
     if (read_u32(file, &gen_version) &&
         gen_version != MINENANO_WORLDGEN_VERSION)
         return 0;
-    /* Appended after the generator version (B4). A manifest that ends here
-       predates the tool set, so the equipped tool can only have been the
-       pickaxe the tier and durability already describe. */
-    uint8_t saved_tool = TOOL_NONE;
-    if (read_bytes(file, &saved_tool, sizeof(saved_tool))) {
-        if (saved_tool >= TOOL_COUNT) saved_tool = TOOL_PICKAXE;
-    } else {
-        saved_tool = pickaxe_tier == PICKAXE_NONE ? TOOL_NONE : TOOL_PICKAXE;
-    }
-    *tool_kind = saved_tool;
-    /* Appended after the tool kind: the nine hotbar slot bindings plus the
-       focused slot. A manifest that ends at the tool kind predates assignable
-       hotbars, so the default list applies. Stored bindings are slot indices
-       into the v5 pool; anything outside it sanitizes to unbound rather than
-       refusing the world (the apply step below re-checks them against the
-       loaded stacks). */
+    /* Appended after the generator version: the nine hotbar slot bindings
+       plus the focused slot. A manifest that ends at the generator version
+       predates assignable hotbars, so the default list applies. Stored
+       bindings are slot indices into the pool; anything outside it sanitizes
+       to unbound rather than refusing the world (the apply step below
+       re-checks them against the loaded stacks). */
     uint8_t saved_hotbar[9];
     uint8_t saved_focus = 0;
     int hotbar_ok = 1;
@@ -513,6 +531,58 @@ static int read_manifest_tail(FILE *file, uint8_t pickaxe_tier,
         game->hotbar_index = saved_focus;
     } else {
         game_hotbar_reset_default(game);
+    }
+    /* Chest storage, worn armor and the bed spawn were appended after the
+       hotbar. A manifest that ends here predates them, so the defaults (no
+       chests, no armor, no bed) stand. A chest at an out-of-range position is
+       dropped rather than refusing the whole world; an impossible stack inside
+       a chest is cleared, not honoured. */
+    uint8_t chest_count = 0;
+    ChestEntity chests[CHEST_ENTITY_LIMIT];
+    uint8_t armor[4];
+    uint8_t has_bed = 0;
+    int16_t bed_x = 0, bed_y = 0, bed_z = 0;
+    memset(chests, 0, sizeof(chests));
+    memset(armor, 0, sizeof(armor));
+    if (read_bytes(file, &chest_count, sizeof(chest_count)) &&
+        chest_count <= CHEST_ENTITY_LIMIT &&
+        read_bytes(file, chests, sizeof(chests)) &&
+        read_bytes(file, armor, sizeof(armor)) &&
+        read_bytes(file, &has_bed, sizeof(has_bed)) &&
+        read_bytes(file, &bed_x, sizeof(bed_x)) &&
+        read_bytes(file, &bed_y, sizeof(bed_y)) &&
+        read_bytes(file, &bed_z, sizeof(bed_z))) {
+        for (uint8_t i = 0; i < chest_count; ++i) {
+            ChestEntity *c = &chests[i];
+            if (c->x < 0 || c->x >= WORLD_WIDTH || c->y < 0 ||
+                c->y >= WORLD_HEIGHT || c->z < 0 || c->z >= WORLD_DEPTH) {
+                chest_count = 0;
+                memset(chests, 0, sizeof(chests));
+                break;
+            }
+            for (int s = 0; s < CHEST_SLOT_COUNT; ++s) {
+                InvSlot *slot = &c->slots[s];
+                if (slot->count == 0 || !chest_slot_is_valid(slot))
+                    memset(slot, 0, sizeof(*slot));
+            }
+        }
+        memcpy(game->chests, chests, sizeof(game->chests));
+        game->chest_count = chest_count;
+        for (int i = 0; i < 4; ++i)
+            game->armor[i] =
+                (armor[i] >= ITEM_LEATHER_HELMET && armor[i] <= ITEM_DIAMOND_BOOTS)
+                    ? armor[i]
+                    : 0;
+        if (has_bed && bed_x >= 0 && bed_x < WORLD_WIDTH && bed_y >= 0 &&
+            bed_y < WORLD_HEIGHT && bed_z >= 0 && bed_z < WORLD_DEPTH) {
+            game->has_bed_spawn = 1;
+            game->bed_x = bed_x;
+            game->bed_y = bed_y;
+            game->bed_z = bed_z;
+        } else {
+            game->has_bed_spawn = 0;
+            game->bed_x = game->bed_y = game->bed_z = 0;
+        }
     }
     return 1;
 }
@@ -535,6 +605,8 @@ static void game_resume_loaded_world(Game *game, uint32_t seed, float x,
     game->mining_progress = 0.0f;
     game->mining_x = game->mining_y = game->mining_z = -1;
     game->mining_block = BLOCK_AIR;
+    /* Fired arrows are transient: a load starts with a clear sky. */
+    memset(game->arrows, 0, sizeof(game->arrows));
     game->paused = 0;
     game->inventory_open = 0;
     /* The pane cursors are screen state: a load starts with no mark (an index
@@ -544,6 +616,7 @@ static void game_resume_loaded_world(Game *game, uint32_t seed, float x,
     game->inv_source = INV_SOURCE_NONE;
     game->catalog_index = 0;
     game->furnace_open = 0;
+    game->chest_open = 0;
     game->crafting_open = 0;
     game->exit_requested = 0;
     game->menu_confirm = 0;
@@ -581,9 +654,6 @@ int game_load(Game *game) {
     float vertical_velocity = 0, day_phase = 0.25f;
     uint8_t grounded = 1, selected = BLOCK_DIRT;
     InvSlot slots[INV_SLOT_LIMIT];
-    uint8_t pickaxe_tier = PICKAXE_NONE;
-    uint16_t pickaxe_durability = 0;
-    uint8_t tool_kind = TOOL_NONE;
     uint8_t furnace_count = 0;
     FurnaceEntity furnaces[FURNACE_ENTITY_LIMIT];
     uint32_t changed_blocks = 0;
@@ -592,8 +662,8 @@ int game_load(Game *game) {
     uint8_t item_count = 0;
     memset(slots, 0, sizeof(slots));
     memset(items, 0, sizeof(items));
-    /* A manifest from the 97-block catalog puts four fewer bytes in the
-       inventory block, so parsing it as a v2 record would read the wrong
+    /* A manifest from an older catalog or slot layout puts different bytes in
+       the inventory block, so parsing it as a v6 record would read the wrong
        fields. Refuse it at the header, before anything after it is read. */
     if (!read_bytes(file, magic, sizeof(magic)) || !read_u32(file, &version) ||
         version != MNR2_FORMAT_VERSION) {
@@ -611,8 +681,6 @@ int game_load(Game *game) {
         read_bytes(file, &grounded, sizeof(grounded)) &&
         read_bytes(file, &selected, sizeof(selected)) &&
         read_bytes(file, slots, sizeof(slots)) &&
-        read_bytes(file, &pickaxe_tier, sizeof(pickaxe_tier)) &&
-        read_bytes(file, &pickaxe_durability, sizeof(pickaxe_durability)) &&
         read_u32(file, &changed_blocks) &&
         read_bytes(file, &day_phase, sizeof(day_phase)) &&
         read_bytes(file, &health, sizeof(health)) &&
@@ -633,19 +701,20 @@ int game_load(Game *game) {
         grounded <= 1 && x >= 1.0f && x < (float)WORLD_WIDTH - 1.0f &&
         z >= 1.0f && z < (float)WORLD_DEPTH - 1.0f && y >= 1.0f &&
         y < (float)WORLD_HEIGHT &&
-        pickaxe_tier <= TIER_SHEARS && health <= MAX_PLAYER_HEALTH &&
+        health <= MAX_PLAYER_HEALTH &&
         food <= MAX_PLAYER_FOOD &&
         furnace_count <= FURNACE_ENTITY_LIMIT;
     uint8_t game_mode = GAME_MODE_SURVIVAL;
     if (ok) {
-        if (!read_manifest_tail(file, pickaxe_tier, &game_mode, &tool_kind,
-                                game)) {
+        if (!read_manifest_tail(file, &game_mode, game)) {
             fclose(file);
             return 0;
         }
         /* Every live slot names a real kind+id; an empty slot normalizes to
            zero. A manifest that misnames a stack is refused outright, like
-           every earlier layout change, instead of loading phantom items. */
+           every earlier layout change, instead of loading phantom items. A
+           tool slot normalizes its wear: zero use means broken (emptied),
+           over-max clamps to full — the kind+id is what must never lie. */
         int slots_ok = 1;
         for (int i = 0; i < INV_SLOT_LIMIT && slots_ok; ++i) {
             if (slots[i].count == 0) {
@@ -656,10 +725,28 @@ int game_load(Game *game) {
                 if (slots[i].id >= BLOCK_COUNT ||
                     slots[i].count > INV_BLOCK_STACK)
                     slots_ok = 0;
+                slots[i].durability = 0;
             } else if (slots[i].kind == RECIPE_MATERIAL) {
                 if (slots[i].id >= ITEM_COUNT ||
                     slots[i].count > MATERIAL_STACK_LIMIT)
                     slots_ok = 0;
+                slots[i].durability = 0;
+            } else if (slots[i].kind == RECIPE_TOOL) {
+                const uint8_t tool = TOOL_OUTPUT_KIND(slots[i].id);
+                const uint8_t tier = TOOL_OUTPUT_TIER(slots[i].id);
+                const int packing_ok =
+                    tool > TOOL_NONE && tool < TOOL_COUNT &&
+                    (tool == TOOL_SHEARS
+                         ? tier == TIER_SHEARS
+                         : (tier > PICKAXE_NONE &&
+                            tier < PICKAXE_TIER_COUNT));
+                const int max_wear = tool_durability_for(tool, tier);
+                if (!packing_ok || max_wear <= 0 || slots[i].count != 1)
+                    slots_ok = 0;
+                else if (slots[i].durability == 0)
+                    memset(&slots[i], 0, sizeof(slots[i]));
+                else if (slots[i].durability > (unsigned)max_wear)
+                    slots[i].durability = (uint16_t)max_wear;
             } else {
                 slots_ok = 0;
             }
@@ -722,20 +809,26 @@ int game_load(Game *game) {
     game->selected_block = selected < BLOCK_COUNT ? selected : BLOCK_DIRT;
     memcpy(game->slots, slots, sizeof(game->slots));
     /* Hotbar entries that point outside the pool, at an empty slot or at a
-       material stack display as empty wells; sanitize them to unbound so the
-       renderer and the cycler never chase a dangling binding. */
+       food stack display as empty wells; sanitize them to unbound so the
+       renderer and the cycler never chase a dangling binding. Blocks and
+       tools both ride shortcuts now — each slot keeps its usability. */
     for (int i = 0; i < 9; ++i) {
         const uint8_t bound = game->hotbar[i];
-        if (bound >= INV_SLOT_LIMIT || game->slots[bound].count == 0 ||
-            game->slots[bound].kind != RECIPE_BLOCK)
-            game->hotbar[i] = HOTBAR_EMPTY;
+        const InvSlot *slot =
+            bound < INV_SLOT_LIMIT ? &game->slots[bound] : NULL;
+        /* Blocks and tools ride shortcuts; the usable materials (bow, buckets)
+           do too, since the hand can hold and use them. Anything else — food,
+           a stray id — sanitizes to an empty well. */
+        /* One predicate, exported by the game: a shortcut is live for blocks,
+           tools and the materials the hand can actually use. This list was a
+           private copy and silently lost every hand item added after buckets. */
+        const int holdable =
+            slot && slot->count > 0 &&
+            (slot->kind == RECIPE_BLOCK || slot->kind == RECIPE_TOOL ||
+             (slot->kind == RECIPE_MATERIAL &&
+              game_item_is_hand_item(slot->id)));
+        if (!holdable) game->hotbar[i] = HOTBAR_EMPTY;
     }
-    game->pickaxe_tier = pickaxe_tier;
-    game->pickaxe_durability = pickaxe_durability;
-    /* The invariant every tool reader relies on: a non-empty slot implies a
-       non-zero tier. A manifest that disagrees is treated as empty rather than
-       loading a tool the mining rules would misread. */
-    game->tool_kind = pickaxe_tier == PICKAXE_NONE ? TOOL_NONE : tool_kind;
     game->changed_blocks = changed_blocks;
     game->saved_changed_blocks = changed_blocks;
     game->health = health;
@@ -749,6 +842,9 @@ int game_load(Game *game) {
         if (game->items[i].alive) game->item_count = (uint8_t)(i + 1);
 
     game_resume_loaded_world(game, seed, x, z, game_mode);
+    /* The hand is derived, never stored: rebuild it from the loaded hotbar
+       now that the mode (creative keeps virtual selections) is settled. */
+    game_sync_hand(game);
     return 1;
 }
 const char *game_save_dir(void) {

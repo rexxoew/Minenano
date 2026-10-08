@@ -247,7 +247,7 @@ int main(void) {
         clear_pool(slots);
         CHECK(inv_stack_limit(RECIPE_BLOCK) == BLOCK_STACK);
         CHECK(inv_stack_limit(RECIPE_MATERIAL) == MATERIAL_STACK);
-        CHECK(inv_stack_limit(RECIPE_TOOL) == 0);
+        CHECK(inv_stack_limit(RECIPE_TOOL) == 1);
 
         /* Move a whole stack into an empty slot. */
         CHECK(inv_add(slots, RECIPE_BLOCK, BLOCK_DIRT, 40, BLOCK_STACK) == 0);
@@ -301,6 +301,48 @@ int main(void) {
         inv_swap_slots(slots, -1, 2);
         inv_swap_slots(slots, 0, INV_SLOT_LIMIT);
         inv_swap_slots(slots, 2, 2);
+    }
+
+    /* --- 13: tools live in slots with per-slot wear ---------------------- */
+    {
+        InvSlot slots[INV_SLOT_LIMIT];
+        clear_pool(slots);
+        const uint8_t wood_pick =
+            TOOL_OUTPUT(TOOL_PICKAXE, PICKAXE_WOOD);
+        const uint8_t iron_pick =
+            TOOL_OUTPUT(TOOL_PICKAXE, PICKAXE_IRON);
+        /* A fresh tool stocks at full durability, count 1, never merging. */
+        CHECK(inv_add(slots, RECIPE_TOOL, wood_pick, 1, 1) == 0);
+        CHECK(slots[0].count == 1);
+        CHECK(slots[0].durability == (unsigned)PICKAXE_WOOD_DURABILITY);
+        CHECK(inv_add(slots, RECIPE_TOOL, wood_pick, 1, 1) == 0);
+        CHECK(slots[1].count == 1);   /* second tool: its own slot */
+        CHECK(slots[1].durability == (unsigned)PICKAXE_WOOD_DURABILITY);
+        CHECK(inv_count(slots, RECIPE_TOOL, wood_pick) == 2);
+        /* Bad packings store nothing. */
+        CHECK(inv_add(slots, RECIPE_TOOL, TOOL_OUTPUT(TOOL_NONE, 1), 1, 1)
+              == 1);
+        CHECK(inv_add(slots, RECIPE_TOOL,
+                      TOOL_OUTPUT(TOOL_PICKAXE, PICKAXE_TIER_COUNT), 1,
+                      1) == 1);
+        CHECK(inv_empty_slots(slots) == (unsigned)(INV_SLOT_LIMIT - 2));
+        /* MOVE carries the wear along; two identical tools refuse to merge. */
+        slots[0].durability = 17;
+        CHECK(inv_transfer(slots, 0, 5, 1, 1) == 1);
+        CHECK(slots[5].durability == 17 && slots[0].count == 0);
+        CHECK(inv_transfer(slots, 5, 1, 1, 1) == 0);
+        CHECK(slots[5].count == 1 && slots[1].count == 1);
+        /* Swap exchanges wear exactly (the verb layer swaps twins on MOVE). */
+        inv_swap_slots(slots, 5, 1);
+        CHECK(slots[1].durability == 17);
+        CHECK(slots[5].durability == (unsigned)PICKAXE_WOOD_DURABILITY);
+        /* Removal takes whole tools; room counts empty slots for tools. */
+        CHECK(inv_remove(slots, RECIPE_TOOL, wood_pick, 1) == 1);
+        CHECK(inv_count(slots, RECIPE_TOOL, wood_pick) == 1);
+        CHECK(inv_room(slots, RECIPE_TOOL, iron_pick, 1) ==
+              (unsigned)(INV_SLOT_LIMIT - 1));
+        inv_clear_slot(slots, 1);
+        CHECK(slots[1].durability == 0);
     }
 
     (void)puts("all inventory-slot checks passed successfully!");

@@ -51,6 +51,15 @@
 #define BREAD_HEAL 8
 #define PORK_HEAL 6
 
+/* Bed sleeping heals a little on waking, as the era did. */
+#define BED_SLEEP_HEAL 4
+/* Milk is a drink: Beta's only use for it was cake, which this game does not
+   have, so the cup does what every other consumable here does. Documented as
+   a Minenano substitution in docs/LIMITATIONS.md. */
+#define MILK_HEAL 2
+/* One chicken lays an egg this often, in the world, near the player. */
+#define EGG_LAY_INTERVAL 45.0f
+
 /* Stable non-placeable survival items. Keep IDs append-only for save files. */
 enum {
     ITEM_COAL = 0,
@@ -71,6 +80,33 @@ enum {
     ITEM_WHEAT,
     ITEM_BREAD,
     ITEM_PORK,
+    /* Beta survival expansion items */
+    ITEM_FEATHER,
+    ITEM_LEATHER,
+    ITEM_BONE,
+    ITEM_ARROW,
+    ITEM_SULPHUR,
+    ITEM_STRING,
+    ITEM_BOW,
+    ITEM_BUCKET,
+    ITEM_WATER_BUCKET,
+    ITEM_LAVA_BUCKET,
+    ITEM_LEATHER_HELMET,
+    ITEM_LEATHER_CHESTPLATE,
+    ITEM_LEATHER_LEGGINGS,
+    ITEM_LEATHER_BOOTS,
+    ITEM_IRON_HELMET,
+    ITEM_IRON_CHESTPLATE,
+    ITEM_IRON_LEGGINGS,
+    ITEM_IRON_BOOTS,
+    ITEM_DIAMOND_HELMET,
+    ITEM_DIAMOND_CHESTPLATE,
+    ITEM_DIAMOND_LEGGINGS,
+    ITEM_DIAMOND_BOOTS,
+    /* Beta survival expansion: the two animal products the roster had no way
+       to produce. Appended, so every earlier id keeps its meaning. */
+    ITEM_EGG,
+    ITEM_MILK_BUCKET,
     ITEM_COUNT
 };
 
@@ -144,6 +180,16 @@ enum {
     CRAFT_RECIPE_STONE_HOE,
     CRAFT_RECIPE_IRON_HOE,
     CRAFT_RECIPE_DIAMOND_HOE,
+    CRAFT_RECIPE_BED,
+    CRAFT_RECIPE_BUCKET,
+    CRAFT_RECIPE_BOW,
+    CRAFT_RECIPE_ARROW,
+    CRAFT_RECIPE_LEATHER_CHEST,
+    CRAFT_RECIPE_IRON_CHEST,
+    CRAFT_RECIPE_DIAMOND_CHEST,
+    CRAFT_RECIPE_IRON_HELMET,
+    CRAFT_RECIPE_IRON_LEGS,
+    CRAFT_RECIPE_IRON_BOOTS,
     CRAFT_RECIPE_COUNT
 };
 typedef struct {
@@ -182,9 +228,13 @@ extern const int MINENANO_CRAFT_RECIPE_COUNT;
    pool, so a save that lands mid-move cannot lose an item. */
 #define INV_SOURCE_NONE 0xffu
 typedef struct {
-    uint8_t kind;  /* RECIPE_BLOCK or RECIPE_MATERIAL. */
-    uint8_t id;    /* Block id or ITEM_* id, per kind. */
-    uint8_t count; /* 0 = empty slot. */
+    uint8_t kind;  /* RECIPE_BLOCK, RECIPE_MATERIAL or RECIPE_TOOL. */
+    uint8_t id;    /* Block id, ITEM_* id, or TOOL_OUTPUT-packed tool. */
+    uint8_t count; /* 0 = empty slot. Tools never stack: always 1. */
+    /* Remaining uses of the tool in this slot. Full on craft/pickup, ticked
+       down by use; a tool at zero breaks and the slot empties. Meaningless
+       for blocks and materials (always 0 there). */
+    uint16_t durability;
 } InvSlot;
 /* Pool helpers: pure slot logic, no Game state, so unit tests pin them
    without a world. inv_add returns the leftover that did not fit (0 = fully
@@ -258,6 +308,9 @@ enum {
 int tool_durability_for(uint8_t tool_kind, uint8_t tier);
 const char *game_tool_name(uint8_t tool_kind);
 const char *game_tier_name(uint8_t tier);
+/* Full noun for a tool kind ("PICKAXE", "SHEARS", ...): the slot detail line
+   names tools tier + noun ("IRON PICKAXE"), never the short group label. */
+const char *game_tool_noun(uint8_t tool_kind);
 
 /* A RECIPE_TOOL output packs which tool and which tier into the existing
    uint8_t output_id field, so the compile-time recipe table needs no new
@@ -394,6 +447,34 @@ enum {
     BLOCK_SPRUCE_LEAVES = 100,
     BLOCK_COUNT = 101
 };
+
+/* Block-class predicates. Inline in the header because they are pure id tests
+   with no state, and because both game.c (the break rules, the bucket's fluid
+   probe) and world_sim.c (the deferred fluid/fire walk) ask the same question:
+   one definition, so "what counts as water" cannot differ between the rules
+   that pour it and the rules that flow it. */
+static inline int block_is_leaf(uint8_t id) {
+    return id == BLOCK_LEAVES || id == BLOCK_BIRCH_LEAVES ||
+           id == BLOCK_SPRUCE_LEAVES;
+}
+
+static inline int block_is_wood(uint8_t id) {
+    return id == BLOCK_WOOD || id == BLOCK_BIRCH_WOOD ||
+           id == BLOCK_SPRUCE_WOOD;
+}
+
+static inline int block_is_fluid(uint8_t id) {
+    return id == BLOCK_WATER || id == BLOCK_FLOWING_WATER ||
+           id == BLOCK_STATIONARY_LAVA || id == BLOCK_FLOWING_LAVA;
+}
+
+static inline int block_is_lava(uint8_t id) {
+    return id == BLOCK_STATIONARY_LAVA || id == BLOCK_FLOWING_LAVA;
+}
+
+static inline int block_is_water(uint8_t id) {
+    return id == BLOCK_WATER || id == BLOCK_FLOWING_WATER;
+}
 
 /* Beta registry IDs are separate from the stable internal IDs above. */
 int game_block_beta_id(uint8_t id);
@@ -596,6 +677,34 @@ enum {
     STATUS_SELECT_SLOT,
     STATUS_CANNOT_MOVE,
     STATUS_READ_ONLY,
+    /* Pressed place with no block in hand (tool, food or empty): the hand
+       rule, not a missing stack. */
+    STATUS_NO_BLOCK_IN_HAND,
+    /* A tool slot hit zero durability through use. */
+    STATUS_TOOL_BROKE,
+    /* Bed: the spawn point moved, the night sleep began, and the daytime
+       refusal. Each is the answer to a press that would otherwise look dead. */
+    STATUS_BED_SET,
+    STATUS_SLEEPING,
+    STATUS_NOT_NIGHT,
+    /* A bucket filled from, or poured into, a fluid cell. */
+    STATUS_BUCKET_FILLED,
+    STATUS_BUCKET_POURED,
+    /* Ranged combat: an arrow left the bow, and the empty-quiver refusal. */
+    STATUS_ARROW_FIRED,
+    STATUS_NO_ARROWS,
+    /* An egg in hand that could not leave it (the shared projectile pool is
+       full), and the drink that empties a milk bucket (the inventory's ATE is
+       for food; this is a cup). */
+    STATUS_CANNOT_THROW,
+    STATUS_DRANK,
+    /* Armor worn into one of the four slots, and the not-wearable refusal. */
+    STATUS_ARMOR_EQUIPPED,
+    STATUS_NOT_ARMOR,
+    /* The chest pane has no room for the stack being stored. */
+    STATUS_CHEST_FULL,
+    /* A lever or button flipped. */
+    STATUS_SWITCHED,
     STATUS_COUNT
 };
 
@@ -628,7 +737,17 @@ typedef struct {
     uint8_t output_id, output_count;
 } FurnaceEntity;
 
-/* kind: RECIPE_BLOCK-style 0 for placeable blocks, 1 for material items. */
+#define CHEST_SLOT_COUNT 18
+#define CHEST_ENTITY_LIMIT 16
+
+typedef struct {
+    int16_t x, y, z;
+    InvSlot slots[CHEST_SLOT_COUNT];
+} ChestEntity;
+
+/* kind: RECIPE_BLOCK-style 0 for placeable blocks, 1 for material items,
+   2 for tools. A tool drop carries its remaining uses in `durability`
+   (full for fresh crafts); blocks and materials ignore the field. */
 typedef struct {
     float x, y, z;
     float vx, vy, vz;
@@ -638,7 +757,28 @@ typedef struct {
     uint8_t id;
     uint8_t count;
     uint8_t alive;
+    uint16_t durability;
 } ItemEntity;
+
+/* Fired arrows: a fixed pool of ballistics, no heap traffic. Each one is a
+   light body under gravity that stops on terrain or a mob, then the arrow is
+   gone (a stuck arrow drops back as an item). Session state, never saved. */
+#define ARROW_LIMIT 24
+#define ARROW_LIFETIME 8.0f
+typedef struct {
+    float x, y, z;
+    float vx, vy, vz;
+    float age;
+    uint8_t alive;
+    /* 0 = the player's arrow (hits mobs, drops as an item); 1 = a skeleton's
+       (hits the player, spent without a drop, as a mob's shot should be);
+       2 = a thrown egg (hatches on impact, never drops back). Never
+       serialized — like the rest of this pool. */
+    uint8_t hostile;
+    uint8_t projectile;
+} ArrowEntity;
+
+enum { PROJECTILE_ARROW = 0, PROJECTILE_MOB_ARROW = 1, PROJECTILE_EGG = 2 };
 
 /* Cosmetic break debris. A fixed pool with no heap traffic: successful block
    removal emits fragments whose color the renderer samples from the block's
@@ -717,6 +857,9 @@ typedef struct Game {
     float regen_timer;
     ItemEntity items[ITEM_ENTITY_LIMIT];
     uint8_t item_count;
+    /* Fired arrows (see ArrowEntity). Transient like the particles: a load or
+       a new world clears them, and nothing about them is serialized. */
+    ArrowEntity arrows[ARROW_LIMIT];
     BreakParticle break_particles[BREAK_PARTICLE_LIMIT];
     /* Counts down while a hardness block is being mined so the mining loop
        emits one flake per MINING_PARTICLE_INTERVAL. Never serialized. */
@@ -725,9 +868,13 @@ typedef struct Game {
        dead mobs stay dead and live ones respawn — so save.c never touches
        this pool (explicitly reset at alloc, new world and load). */
     MobPool mobs;
-    /* The currently equipped tool: which one (`tool_kind`) and its material
-       tier plus remaining uses. Crafting a tool equips it; a tool that reaches
-       zero durability is lost and the slot empties. */
+    /* The tool in hand: a DERIVED CACHE of the focused hotbar slot, exactly
+       like selected_block is for blocks. game_sync_hand() rebuilds all four
+       fields from hotbar[hotbar_index]; every path that changes the hand
+       (bind, cycle, verbs, wear, craft, load, mode switch) calls it, so no
+       reader can see a stale tool. A tool lives in its pool slot (with per-
+       slot durability) and is only ever "equipped" by pointing a shortcut at
+       that slot — there is no second inventory for the bar to drift from. */
     uint8_t tool_kind;
     uint8_t pickaxe_tier;
     uint16_t pickaxe_durability;
@@ -736,6 +883,13 @@ typedef struct Game {
     uint8_t furnace_open;
     uint8_t furnace_selection;
     float furnace_tick_fraction;
+    ChestEntity chests[CHEST_ENTITY_LIMIT];
+    uint8_t chest_count;
+    uint8_t chest_open;
+    uint8_t chest_selection;
+    int16_t bed_x, bed_y, bed_z;
+    uint8_t has_bed_spawn;
+    uint8_t armor[4];
     uint8_t crafting_open;
     uint8_t crafting_selection;
     /* Crafting browser cursor: category tab, variant group within it, and the
@@ -827,6 +981,12 @@ typedef struct Game {
     /* Countdown to the next torch-smoke scan (seconds). Transient, never
        serialized. */
     float smoke_timer;
+    /* Damage feedback flash: red border pulses while > 0. Transient, never serialized. */
+    float hurt_flash_timer;
+    /* Countdown to the next chicken egg (seconds). Transient, never
+       serialized: the mob pool it reads is session state too. Starts full so
+       the first egg arrives after a lap of the pasture, not on spawn. */
+    float egg_lay_timer;
     /* Performance overlay (pause menu, MENU_PERF_OVERLAY). Never serialized:
        the numbers describe the session, not the world. `perf_rss_kib` is 0
        when the platform cannot report it, which the HUD shows as "--". This is
@@ -895,6 +1055,11 @@ void game_update(Game *game, uint32_t held, uint32_t pressed, float dt);
 uint8_t game_block(const Game *game, int x, int y, int z);
 WorldAccess game_set_block(Game *game, int x, int y, int z, uint8_t id);
 WorldAccess game_set_meta(Game *game, int x, int y, int z, uint8_t value);
+/* Bumps the state revision, which is what marks the world as worth saving.
+   Public because the deferred world simulation (world_sim.c) edits cells
+   through the same write path game.c uses, and a world that changed without
+   the revision moving would not be saved. */
+void game_mark_persistent_change(Game *game);
 int game_block_is_solid(uint8_t id);
 int game_block_is_placeable(uint8_t id);
 int game_ray_target(const Game *game, int *hit_x, int *hit_y, int *hit_z,
@@ -999,17 +1164,25 @@ const char *game_craft_variant_label(int category, int group_index, int variant)
 /* Global recipe index for a (category, group, variant) position, or -1. */
 int game_craft_group_recipe(int category, int group_index, int variant);
 /* Assignable hotbar: reset to the default list (focus on dirt), cycle the
-   focus skipping unstocked slots in survival, pin a block into a slot
+   focus across live shortcuts (blocks and tools), pin a block into a slot
    (survival requires stock; creative mints one; returns 0 and changes
    nothing otherwise). Entries reference inventory slots, never bare ids. */
 void game_hotbar_reset_default(Game *game);
 void game_hotbar_cycle(Game *game, int direction);
+/* Rebuild the hand (tool cache + selected_block) from the focused hotbar
+   slot. The one writer of the derived hand state; every hand-changing path
+   calls it instead of touching tool_kind/selected_block directly. */
+void game_sync_hand(Game *game);
 int game_hotbar_assign(Game *game, int slot, uint8_t block);
 /* Bind a hotbar shortcut straight to a live pool slot: the inventory pane's
-   QUICK TRANSFER / EQUIP. A slot holding a block backs the shortcut (and
-   becomes the selection); an empty slot clears the binding. Returns 0 when
-   the slot cannot back a shortcut (out of range, or not a block stack). */
+   QUICK TRANSFER / EQUIP. A block or tool stack backs the shortcut (and
+   becomes the hand); an empty slot clears the binding. Returns 0 when
+   the slot cannot back a shortcut (out of range, food, or empty). */
 int game_hotbar_bind(Game *game, int hotbar_slot, int inv_slot);
+/* Materials the hand can hold and USE (bow, buckets, egg, milk). One rule for
+   the bind guard, the save loader's hotbar sanitizer and the hotbar renderer,
+   so a new hand item cannot be accepted by one and dropped by another. */
+int game_item_is_hand_item(uint8_t item_id);
 /* The pool slot a shortcut references, or HOTBAR_EMPTY. */
 int game_hotbar_slot(const Game *game, int hotbar_slot);
 /* What the hotbar shortcut shows: the bound block id, or -1 when unbound or
@@ -1067,6 +1240,13 @@ const char *game_catalog_name(int index);
 /* Catalog position of a block id, or 0 (the first entry). */
 int game_catalog_index_of_block(uint8_t block);
 const FurnaceEntity *game_furnace_at(const Game *game, int x, int y, int z);
+const ChestEntity *game_get_chest_at(const Game *game, int x, int y, int z);
+/* The chest currently open for storage (NULL when none). `chest_open` stores
+   the chest's index+1; this is the one accessor the renderer reads. */
+const ChestEntity *game_open_chest(const Game *game);
+/* Size of the combined chest+inventory cursor space (18 chest + 36 pool). */
+int game_chest_view_slots(void);
+int game_armor_defense_total(const Game *game);
 
 /* Progressive mining helpers shared with the HUD. */
 float game_block_hardness(uint8_t id);
@@ -1076,6 +1256,10 @@ float game_mining_target_seconds(const Game *game);
 /* Drops a stack into the world as an item entity; returns 0 when full. */
 int game_spawn_item(Game *game, uint8_t kind, uint8_t id, uint8_t count,
                     float x, float y, float z);
+/* Same, but the entity keeps the tool's remaining uses (drops of worn
+   tools must not come back repaired). */
+int game_spawn_item_worn(Game *game, uint8_t kind, uint8_t id, uint8_t count,
+                         float x, float y, float z, uint16_t durability);
 void game_damage(Game *game, int amount);
 /* Gameplay sound vocabulary, owned here so the game layer, the platform
    driver and the tests share one definition: the driver treats these values
@@ -1089,6 +1273,18 @@ enum {
     MINENANO_SOUND_HURT,
     MINENANO_SOUND_CRAFT,
     MINENANO_SOUND_PICKUP,
+    /* Material variants of break and step: the era's sounds differ by what was
+       struck, and the driver maps these to their own tone fills. Appended
+       after the base set so every previously defined id keeps its number; the
+       base BREAK/STEP remain the fallback for anything unclassified. */
+    MINENANO_SOUND_BREAK_STONE,
+    MINENANO_SOUND_BREAK_WOOD,
+    MINENANO_SOUND_BREAK_SAND,
+    MINENANO_SOUND_BREAK_GRASS,
+    MINENANO_SOUND_STEP_STONE,
+    MINENANO_SOUND_STEP_WOOD,
+    MINENANO_SOUND_STEP_SAND,
+    MINENANO_SOUND_STEP_GRASS,
     MINENANO_SOUND_COUNT
 };
 void game_set_audio(void (*cb)(int));

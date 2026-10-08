@@ -17,6 +17,7 @@ $png = Join-Path $root 'build\minenano-demo-all-blocks.png'
     (Join-Path $root 'src\game\game.c') `
     (Join-Path $root 'src\game\mobs.c') `
     (Join-Path $root 'src\game\farming.c') `
+    (Join-Path $root 'src\game\world_sim.c') `
     (Join-Path $root 'src\game\save.c') `
     (Join-Path $root 'src\game\world.c') `
     (Join-Path $root 'src\game\region_store.c') `
@@ -24,7 +25,8 @@ $png = Join-Path $root 'build\minenano-demo-all-blocks.png'
     (Join-Path $root 'src\game\lod.c') `
     (Join-Path $root 'src\game\lod2.c') `
     (Join-Path $root 'src\renderer\sky.c') `
-    (Join-Path $root 'src\renderer\voxel_renderer.c') -lm -o $exe
+    (Join-Path $root 'src\renderer\voxel_renderer.c') `
+    (Join-Path $root 'src\renderer\mob_model.c') -lm -o $exe
 if ($LASTEXITCODE -ne 0) { throw 'Demo scene build failed.' }
 
 & $exe $ppm (Join-Path $root 'assets\minenano-atlas.ppm')

@@ -27,11 +27,12 @@ mkdir -p "$root/build/tests"
   -I"$root/src/game" -I"$root/src/platform/rg_nano" \
   "$root/tests/device_hardening.c" \
   "$root/src/game/shapes.c" "$root/src/game/game.c" \
-  "$root/src/game/mobs.c" "$root/src/game/farming.c" \
+  "$root/src/game/mobs.c" "$root/src/game/farming.c" "$root/src/game/world_sim.c" \
   "$root/src/game/save.c" "$root/src/game/world.c" \
   "$root/src/game/region_store.c" "$root/src/game/worldgen.c" \
   "$root/src/game/lod.c" "$root/src/game/lod2.c" \
   "$root/src/platform/rg_nano/audio.c" "$root/src/platform/rg_nano/fbdev.c" \
-  "$root/src/renderer/sky.c" "$root/src/renderer/voxel_renderer.c" \
+  "$root/src/renderer/sky.c" "$root/src/renderer/mob_model.c" \
+  "$root/src/renderer/voxel_renderer.c" \
   -lm -o "$root/build/tests/device_hardening_arm"
 echo "Built $root/build/tests/device_hardening_arm"

@@ -16,19 +16,24 @@ enum {
     MOB_KIND_PIG,
     MOB_KIND_SHEEP,
     MOB_KIND_ZOMBIE,
+    MOB_KIND_CREEPER,
+    MOB_KIND_SKELETON,
+    MOB_KIND_COW,
+    MOB_KIND_CHICKEN,
+    MOB_KIND_SPIDER,
     MOB_KIND_COUNT
 };
 
 /* AI states. IDLE/WANDER is the passive loop; CHASE tracks a visible
-   player (zombies only); ATTACK is the strike beat; HURT is the flinch
-   after a non-killing hit. There is no FLEE: hurt passives flinch in place
-   (documented follow-up, not silent scope). */
+   player (hostiles); ATTACK is the strike beat; HURT is the flinch
+   after a non-killing hit; FLEE runs away from attacker. */
 enum {
     MOB_AI_IDLE = 0,
     MOB_AI_WANDER,
     MOB_AI_CHASE,
     MOB_AI_ATTACK,
     MOB_AI_HURT,
+    MOB_AI_FLEE,
     MOB_AI_COUNT
 };
 
@@ -40,6 +45,16 @@ enum {
 #define MOB_SHEEP_HEIGHT 1.3f
 #define MOB_ZOMBIE_WIDTH 0.6f
 #define MOB_ZOMBIE_HEIGHT 1.9f
+#define MOB_CREEPER_WIDTH 0.6f
+#define MOB_CREEPER_HEIGHT 1.7f
+#define MOB_SKELETON_WIDTH 0.6f
+#define MOB_SKELETON_HEIGHT 1.9f
+#define MOB_COW_WIDTH 0.9f
+#define MOB_COW_HEIGHT 1.3f
+#define MOB_CHICKEN_WIDTH 0.4f
+#define MOB_CHICKEN_HEIGHT 0.7f
+#define MOB_SPIDER_WIDTH 1.4f
+#define MOB_SPIDER_HEIGHT 0.9f
 
 typedef struct {
     float x, y, z; /* Feet position (y = bottom of the body box). */
@@ -50,6 +65,10 @@ typedef struct {
     float height; /* Full body height (y). */
     float state_timer;
     float attack_cooldown;
+    /* A leap's own cooldown (the spider's jump). Kept apart from
+       attack_cooldown so hopping at prey and striking it are independent
+       beats, and never serialized: the mob pool is session state. */
+    float jump_cooldown;
     uint8_t kind;
     uint8_t alive;
     uint8_t on_ground;
@@ -98,11 +117,32 @@ typedef int (*MobLosFn)(void *ctx, float x0, float y0, float z0, float x1,
 typedef void (*MobDropFn)(void *ctx, uint8_t mob_kind, float x, float y,
                           float z);
 
+/* A skeleton's shot, announced at the moment the bowstring releases. mobs.c
+   decides only *that* a shot is due and where it comes from; the game spawns
+   the projectile and owns its flight, because the arrow pool, the collision
+   rules and the player's own arrows live there. The target is the player at
+   the instant of the shot, so the game can lead the aim if it wants to. */
+typedef void (*MobShotFn)(void *ctx, float x, float y, float z, float tx,
+                          float ty, float tz);
+/* A creeper's detonation. mobs.c has already applied the blast damage to the
+   player (its return value); this callback is the terrain half: remove the
+   blocks inside `radius` and spawn the debris. A NULL callback leaves the
+   world intact, which is what the mob unit tests use. */
+typedef void (*MobExplodeFn)(void *ctx, float x, float y, float z,
+                             float radius);
+
 typedef struct {
     MobLosFn los;
     void *los_ctx;
     MobDropFn drop;
     void *drop_ctx;
+    /* Appended after the original four so a three- or four-field initializer
+       keeps meaning what it did (the mob tests rely on that). NULL = the
+       behavior is simply absent. */
+    MobShotFn shot;
+    void *shot_ctx;
+    MobExplodeFn explode;
+    void *explode_ctx;
 } MobObserver;
 
 void mobs_init(MobPool *pool, uint32_t seed);
@@ -132,6 +172,14 @@ int mobs_update(MobPool *pool, float dt, float px, float py, float pz,
 int mobs_player_attack(MobPool *pool, float px, float py, float pz,
                        float yaw, float reach, int damage,
                        const MobObserver *obs);
+
+/* Applies `damage` to the nearest live mob whose body box comes within
+   `radius` of the given world point. Projectiles know a position and a
+   direction, not a swing arc, so they need this rather than the cone test
+   above; a passive animal still flees and a kill still reports through the
+   observer exactly like a melee kill. Returns the damage dealt (0 = nothing). */
+int mobs_damage_at(MobPool *pool, float x, float y, float z, float radius,
+                   int damage, const MobObserver *obs);
 
 int mobs_count(const MobPool *pool);
 const Mob *mobs_at(const MobPool *pool, int index); /* NULL if invalid/dead */

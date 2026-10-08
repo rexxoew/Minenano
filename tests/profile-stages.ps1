@@ -15,11 +15,13 @@ $exe = Join-Path $testDir 'profile_stages.exe'
     (Join-Path $root 'src\game\game.c') `
     (Join-Path $root 'src\game\mobs.c') `
     (Join-Path $root 'src\game\farming.c') `
+    (Join-Path $root 'src\game\world_sim.c') `
     (Join-Path $root 'src\game\save.c') `
     (Join-Path $root 'src\game\lod.c') `
     (Join-Path $root 'src\game\lod2.c') `
     (Join-Path $root 'src\renderer\sky.c') `
-    (Join-Path $root 'src\renderer\voxel_renderer.c') -lm -o $exe
+    (Join-Path $root 'src\renderer\voxel_renderer.c') `
+    (Join-Path $root 'src\renderer\mob_model.c') -lm -o $exe
 if ($LASTEXITCODE -ne 0) { throw 'Profile tool build failed.' }
 foreach ($res in @(240, 160)) {
     & $exe $atlas 60 $res

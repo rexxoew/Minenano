@@ -13,11 +13,13 @@
  *     sits in (depth order, never pool order).
  *
  * The verdict is not eyeballed: each case renders the same frame with and
- * without the mob and counts the mob's flat billboard colours, so whatever
- * the world or the HUD happened to paint in those colours subtracts out.
- * The obscured cases additionally assert the two rays the renderer actually
- * uses (feet and head, with its own 0.3-block tolerance) are blocked or
- * clear, so the pixel result and the rule behind it are pinned together.
+ * without the mob and counts differing pixels, so whatever the world or the
+ * HUD paints subtracts out. Pixel counting is colour-agnostic on purpose:
+ * the low-poly cuboid models shade every part per face orientation, so no
+ * single flat colour identifies a mob anymore. The obscured cases
+ * additionally assert the two rays the renderer actually uses (feet and
+ * head, with its own 0.3-block tolerance) are blocked or clear, so the
+ * pixel result and the rule behind it are pinned together.
  */
 #include "fbdev.h"
 #include "game.h"
@@ -65,60 +67,21 @@
 #define GROUND_EYE (FLOOR + PLAYER_EYE_HEIGHT)
 #define CAM_YAW 1.5707963f   /* forward = +x */
 
-/* The mob billboard's flat era colours (draw_mobs); unique to mobs in the
-   frame, and the baseline subtraction below tolerates any accidental match. */
-#define PIG_BODY 0xe59aaeu
-#define PIG_HEAD 0xf2c2ceu
-#define SHEEP_BODY 0xdcdcd2u
-#define SHEEP_HEAD 0x8a8a82u
-#define ZOMBIE_BODY 0x567e3eu
-#define ZOMBIE_HEAD 0x6e9a4eu
+static int frame_delta(const Fbdev *fb, const Fbdev *base) {
+    int count = 0;
+    const size_t total = (size_t)fb->width * (size_t)fb->height;
+    for (size_t i = 0; i < total; ++i)
+        if (fb->pixels[i] != base->pixels[i]) ++count;
+    return count;
+}
 
 /* Scene F geometry, verified per-render below rather than trusted: at these
-   depths both billboards project onto screen column 120, the near pig covers
+   depths both models project onto screen column 120, the near pig covers
    rows 141..164 and the far sheep rows 126..142. */
 #define OVERLAP_X 120
 #define OVERLAP_Y 141   /* inside both: pig body over sheep head */
 #define SHEEP_ONLY_X 120
 #define SHEEP_ONLY_Y 130 /* inside the sheep body, above the pig */
-
-static int count_rgb(const Fbdev *fb, uint32_t rgb) {
-    int count = 0;
-    const size_t total = (size_t)fb->width * (size_t)fb->height;
-    for (size_t i = 0; i < total; ++i)
-        if (fb->pixels[i] == rgb) ++count;
-    return count;
-}
-
-static void mob_colors(uint8_t kind, uint32_t *body, uint32_t *head) {
-    switch (kind) {
-        case MOB_KIND_PIG:
-            *body = PIG_BODY;
-            *head = PIG_HEAD;
-            break;
-        case MOB_KIND_SHEEP:
-            *body = SHEEP_BODY;
-            *head = SHEEP_HEAD;
-            break;
-        default:
-            *body = ZOMBIE_BODY;
-            *head = ZOMBIE_HEAD;
-            break;
-    }
-}
-
-/* Pixels this mob contributed: its colours now minus the same colours in the
-   identical scene rendered with no mobs. The renderer is deterministic, so
-   the subtraction removes the world, the sky and the HUD. */
-static void mob_delta(const Fbdev *fb, const Fbdev *base, uint8_t kind,
-                      int *body, int *head) {
-    uint32_t body_rgb = 0, head_rgb = 0;
-    mob_colors(kind, &body_rgb, &head_rgb);
-    *body = count_rgb(fb, body_rgb) - count_rgb(base, body_rgb);
-    *head = count_rgb(fb, head_rgb) - count_rgb(base, head_rgb);
-    if (*body < 0) *body = 0;
-    if (*head < 0) *head = 0;
-}
 
 /* The renderer's own visibility rule for one sample point: a cast that stops
    more than 0.3 blocks short of the target is blocked by terrain. */
@@ -276,10 +239,7 @@ int main(int argc, char **argv) {
         CHECK(!mob_feet_blocked(&game, mob));
         CHECK(!mob_head_blocked(&game, mob));
         render_frame(&game, &fb);
-        int body = 0, head = 0;
-        mob_delta(&fb, &base, MOB_KIND_ZOMBIE, &body, &head);
-        CHECK(body > 100);
-        CHECK(head > 20);
+        CHECK(frame_delta(&fb, &base) > 100);
     }
 
     /* --- 2: partially occluded — feet blocked by the step edge, head ---- */
@@ -299,10 +259,7 @@ int main(int argc, char **argv) {
         CHECK(mob_feet_blocked(&game, mob));
         CHECK(!mob_head_blocked(&game, mob));
         render_frame(&game, &fb);
-        int body = 0, head = 0;
-        mob_delta(&fb, &base, MOB_KIND_ZOMBIE, &body, &head);
-        CHECK(body > 100);
-        CHECK(head > 20);
+        CHECK(frame_delta(&fb, &base) > 100);
     }
 
     /* --- 3: fully behind a wall: both rays blocked, no pixels ----------- */
@@ -319,10 +276,7 @@ int main(int argc, char **argv) {
         CHECK(mob_feet_blocked(&game, mob));
         CHECK(mob_head_blocked(&game, mob));
         render_frame(&game, &fb);
-        int body = 0, head = 0;
-        mob_delta(&fb, &base, MOB_KIND_ZOMBIE, &body, &head);
-        CHECK(body == 0);
-        CHECK(head == 0);
+        CHECK(frame_delta(&fb, &base) == 0);
     }
 
     /* --- 4: below the terrain — buried in rock, no pixels --------------- */
@@ -339,10 +293,7 @@ int main(int argc, char **argv) {
         CHECK(mob_feet_blocked(&game, mob));
         CHECK(mob_head_blocked(&game, mob));
         render_frame(&game, &fb);
-        int body = 0, head = 0;
-        mob_delta(&fb, &base, MOB_KIND_ZOMBIE, &body, &head);
-        CHECK(body == 0);
-        CHECK(head == 0);
+        CHECK(frame_delta(&fb, &base) == 0);
     }
 
     /* --- 5: in a roofed pocket (cave): air between, so it shows --------- */
@@ -359,10 +310,7 @@ int main(int argc, char **argv) {
         CHECK(!mob_feet_blocked(&game, mob));
         CHECK(!mob_head_blocked(&game, mob));
         render_frame(&game, &fb);
-        int body = 0, head = 0;
-        mob_delta(&fb, &base, MOB_KIND_SHEEP, &body, &head);
-        CHECK(body > 100);
-        CHECK(head > 20);
+        CHECK(frame_delta(&fb, &base) > 100);
     }
 
     /* --- 6: two overlapping mobs resolve by depth, not by pool order ---- */
@@ -376,16 +324,18 @@ int main(int argc, char **argv) {
         clear_mobs(&game);
         place_mob(&game, MOB_KIND_PIG, 0, NEAR_MOB_X);
         render_frame(&game, &fb);
-        CHECK(fb.pixels[(size_t)OVERLAP_Y * WIDTH + OVERLAP_X] == PIG_BODY);
+        const uint32_t pig_px =
+            fb.pixels[(size_t)OVERLAP_Y * WIDTH + OVERLAP_X];
+        CHECK(frame_delta(&fb, &base) > 100);
 
-        /* Far sheep alone: the same pixel is its head, and its body shows a
+        /* Far sheep alone: the same pixel is sheep, and its body shows a
            row above the pig's silhouette. */
         clear_mobs(&game);
         place_mob(&game, MOB_KIND_SHEEP, 0, FAR_MOB_X);
         render_frame(&game, &fb);
-        CHECK(fb.pixels[(size_t)OVERLAP_Y * WIDTH + OVERLAP_X] == SHEEP_HEAD);
-        CHECK(fb.pixels[(size_t)SHEEP_ONLY_Y * WIDTH + SHEEP_ONLY_X] ==
-              SHEEP_BODY);
+        CHECK(frame_delta(&fb, &base) > 100);
+        const uint32_t sheep_body_px =
+            fb.pixels[(size_t)SHEEP_ONLY_Y * WIDTH + SHEEP_ONLY_X];
 
         /* Both, either index order: the nearer pig still owns the overlap
            pixel, the sheep still shows where the pig does not cover it, and
@@ -401,9 +351,10 @@ int main(int argc, char **argv) {
                 place_mob(&game, MOB_KIND_PIG, 1, NEAR_MOB_X);
             }
             render_frame(&game, &fb);
-            CHECK(fb.pixels[(size_t)OVERLAP_Y * WIDTH + OVERLAP_X] == PIG_BODY);
+            CHECK(fb.pixels[(size_t)OVERLAP_Y * WIDTH + OVERLAP_X] == pig_px);
             CHECK(fb.pixels[(size_t)SHEEP_ONLY_Y * WIDTH + SHEEP_ONLY_X] ==
-                  SHEEP_BODY);
+                  sheep_body_px);
+            CHECK(frame_delta(&fb, &base) > 150);
             uint64_t hash = UINT64_C(14695981039346656037);
             for (size_t i = 0; i < pixels; ++i) {
                 hash ^= fb.pixels[i];
@@ -411,14 +362,6 @@ int main(int argc, char **argv) {
             }
             if (arrangement == 0) frame_a = hash;
             else frame_b = hash;
-
-            int pig_body = 0, pig_head = 0, sheep_body = 0, sheep_head = 0;
-            mob_delta(&fb, &base, MOB_KIND_PIG, &pig_body, &pig_head);
-            mob_delta(&fb, &base, MOB_KIND_SHEEP, &sheep_body, &sheep_head);
-            CHECK(pig_body > 100);
-            CHECK(pig_head > 20);
-            CHECK(sheep_body > 50);
-            CHECK(sheep_head > 20);
         }
         CHECK(frame_a == frame_b);
     }

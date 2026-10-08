@@ -209,17 +209,23 @@ na mesma pressão (§5.2.1).
 
 ### 5.6 Hotbar — `L + ←/→` (no mundo)
 
-- 9 slots **atribuíveis** que guardam pilhas do inventário (lista inicial:
-  grama, terra, pedra, pedregulho, madeira, tábuas, folhas, areia, minério de
-  carvão; salva em `world.dat`). Só o que tem estoque vincula.
+- 9 slots **atribuíveis** que guardam pilhas do inventário — **blocos e
+  ferramentas** (lista inicial: grama, terra, pedra, pedregulho, madeira,
+  tábuas, folhas, areia, minério de carvão; salva em `world.dat`). Só o que
+  tem estoque vincula; comida não tem atalho (usa-se do slot).
+- **A mão segue o foco.** Atalho com bloco → segura o bloco (coloca e minera
+  à mão); atalho com ferramenta → segura a ferramenta (trabalha, não coloca —
+  colocar com picareta responde `NO BLOCK IN HAND`); atalho vazio ou com
+  comida → mão vazia. A ferramenta não fica "equipada" em paralelo: ela mora
+  no slot, com o desgaste próprio.
 - O ciclo **pula slots vazios ou consumidos** (nos dois modos). Se a seleção
   atual vier do inventário e não estiver na hotbar, o último slot exibe
   temporariamente essa seleção.
-- Para equipar um bloco na hotbar: inventário → pane **INVENTORY** → cursor
-  até o slot do bloco → `R` (quick transfer: o atalho passa a **referenciar**
-  aquele slot, então toda coleta, consumo ou craft seguinte aparece na barra
-  no mesmo frame). `R` sobre um slot vazio limpa o atalho focado
-  (`HOTBAR CLEARED`).
+- Para equipar na hotbar: inventário → pane **INVENTORY** → cursor até o
+  slot (bloco **ou ferramenta**) → `R` (quick transfer: o atalho passa a
+  **referenciar** aquele slot, então toda coleta, consumo, desgaste ou craft
+  seguinte aparece na barra no mesmo frame). `R` sobre um slot vazio limpa o
+  atalho focado (`HOTBAR CLEARED`).
 - Para jogar um bloco no mundo: pane **INVENTORY** → `L+A` solta **1**
   unidade do slot apontado (se a marca está nesse mesmo slot, solta a pilha
   inteira); vira entidade coletável → `DROPPED`. `A` sozinho nunca joga: ele
@@ -306,14 +312,17 @@ entre elas (`INPUT_CRAFT`); `L+Y`/`E` e `B` fecham; `Start` fecha e pausa.
 | **D-pad** | move o cursor nos 36 slots (grade 9×4) | anda no catálogo: ±8 (linha) / ±1 (entrada) | `↑/↓` item, `←/→` categoria |
 | **L + ←/→** (ou `-`/`=`) | foca um dos 9 atalhos da hotbar (sem pular vazios) | foco da hotbar | variante da receita (WOOD/STONE/…) |
 | **A** | **MOVE**: 1ª pressão **marca** a pilha (`SELECTED`); 2ª pressão no mesmo slot **desmarca**; 2ª pressão noutro slot **move** — vazio recebe a pilha inteira, mesma pilha **funde** até o limite, pilha diferente **troca** de lugar (`MOVED`) | `READ ONLY` — nada aqui altera o inventário | **fabrica** (`CRAFTED` / `NEED MATERIALS`) |
-| **L + A** | **DROP**: solta **1** do slot apontado; se a marca está nesse slot, solta a pilha inteira → vira entidade coletável (`DROPPED`) | `READ ONLY` | — |
-| **L + X** | **SPLIT**: leva **metade** da pilha marcada para o slot apontado (`SPLIT`); sem marca → `SELECT A SLOT` | — | — |
-| **R** | **QUICK TRANSFER / EQUIP**: aponta o atalho focado para o slot apontado (`EQUIPPED`); slot vazio limpa o atalho (`HOTBAR CLEARED`); material recusa (`CANNOT MOVE` — a barra desenha blocos) | `READ ONLY` | — |
+| **L + A** | **DROP**: solta **1** do slot apontado; se a marca está nesse slot, solta a pilha inteira → vira entidade coletável (`DROPPED`). Ferramenta sai inteira e **gasta** (pegar de volta não conserta) | `READ ONLY` | — |
+| **L + X** | **SPLIT**: leva **metade** da pilha marcada para o slot apontado (`SPLIT`); sem marca → `SELECT A SLOT`; ferramenta recusa (`CANNOT MOVE` — não se divide o indivisível) | — | — |
+| **R** | **QUICK TRANSFER / EQUIP**: aponta o atalho focado para o slot apontado (`EQUIPPED`) — bloco **ou ferramenta**; slot vazio limpa o atalho (`HOTBAR CLEARED`); comida recusa (`CANNOT MOVE` — usa-se do slot, nunca na mão) | `READ ONLY` | — |
 | **Y** | **USE**: come a comida do slot apontado (`ATE` / `NOTHING TO EAT`) | — | — |
 
 - A grade mostra **slots vazios e ocupados** com a quantidade da própria
-  `InvSlot`; o slot focado traz o nome em corpo 2, `X<qtd>`, `<qtd>/<limite>`
-  (99 p/ bloco, 64 p/ material) e a picareta equipada.
+  `InvSlot` (ferramenta mostra o ícone sem canto e o desgaste na linha de
+  detalhe); o slot focado traz o nome em corpo 2 (`IRON PICKAXE` para
+  ferramenta), `X<qtd>` em corpo 2 (ou `DUR <rest>/<max>`), `<qtd>/<limite>`
+  (99 p/ bloco, 64 p/ material) e a linha `HAND …` com o que o atalho focado
+  segura (`HAND WD PICK 60/60`, `HAND DIRT`, `HAND EMPTY`).
 - A marca é um **sublinhado dourado** no slot de origem. Nada fica "segurado"
   fora do pool: fechar a tela ou salvar no meio de um movimento não perde
   item nenhum (`INV_SOURCE_NONE` ao fechar).
@@ -326,7 +335,8 @@ entre elas (`INPUT_CRAFT`); `L+Y`/`E` e `B` fecham; `Start` fecha e pausa.
   `BROWSE ONLY A READ ONLY SEL TAB B BACK` ·
   `LR CAT UD ITEM L+LR VAR A MAKE SEL TAB`.
 - Uma recusa sempre diz por quê (linha reservada do painel): `SELECT A SLOT`,
-  `CANNOT MOVE`, `NO BLOCKS LEFT`, `NOTHING TO EAT`, `READ ONLY`.
+  `CANNOT MOVE`, `NO BLOCKS LEFT`, `NO BLOCK IN HAND`, `TOOL BROKE`,
+  `NOTHING TO EAT`, `READ ONLY`.
 
 ### 6.3 Navegador de receitas (bancada + `Select`)
 
@@ -371,7 +381,7 @@ entre elas (`INPUT_CRAFT`); `L+Y`/`E` e `B` fecham; `Start` fecha e pausa.
 |---|---|
 | Sem `L` | `SEL USE/CRAFT` (esq.) · `R MINE  L PLACE  START` (dir.) |
 | Com acorde ativo (`L` + parceiro) | Indicador dourado **`[L]`** · `A JUMP  B RUN  X PLACE  Y ITEMS` |
-| Faixa inferior | ferramenta equipada, **nome do bloco selecionado** e a **barra de vida**, nessa ordem de cima para baixo |
+| Faixa inferior | **mão atual** (ferramenta com desgaste ou nome do bloco; mão vazia não mostra nada), **barra de vida**, nessa ordem de cima para baixo |
 | Avisos (no mundo) | `LOADING`, `SAVED`, `SAVE FAILED`, `INVENTORY FULL`, `NEED MATERIALS`… em corpo grande, centralizados |
 | Avisos (com painel aberto) | A mesma mensagem ocupa a **linha de dica do próprio painel** enquanto está viva — é a única faixa já reservada e livre de conteúdo num painel de 240 px |
 

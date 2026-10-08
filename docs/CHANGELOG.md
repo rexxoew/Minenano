@@ -1,5 +1,134 @@
 # Changelog
 
+## Lote sobrevivência — o que faltava do Beta, ponto a ponto (2026-10-08)
+
+O levantamento do usuário (LIMITATIONS + IMPROVEMENT_PLAN + SWEDENMC_AUDIT +
+PORT_AUDIT + BETA173_VISUAL_AUDIT) virou uma lista de 25 pontos. Todos menos o
+Nether entraram neste lote; o Nether segue **pendência documentada**
+(`docs/NETHER_ROADMAP.md`, LIMITATIONS).
+
+**Itens e armazenamento**
+- **Baú funcional.** `BLOCK_CHEST` deixa de ser inerte: interface de
+  armazenamento com 18 slots (`ChestEntity`, até 16 baús persistidos no save),
+  cursor combinado de 54 posições (18 baú + 36 pool), com mover/merge/split/
+  quick-transfer/drop iguais aos do inventário. Teste: `test_survival_pass`
+  caso 10 (round-trip pelo mesmo caminho público).
+- **Slots de armadura.** Quatro slots (capacete, peitoral, calças, botas) em
+  couro/ferro/diamante, vestidos pelo verbo de uso do pool (a peça antiga volta
+  para o pool, ou cai no chão se o pool estiver cheio — nunca some). Pontos de
+defesa por peça (couro 1/3/2/1, ferro 2/6/5/2, diamante 3/8/6/3) reduzem o
+golpe em `amount * def / 25` com mínimo de 1, então nem o conjunto completo de
+diamante deixa o dano grátis. **A peça ainda não gasta durabilidade** — é o que
+falta da mecânica. O dano é reduzido *antes* do flash, então um golpe absorvido
+ainda pisca, que é o que o jogador precisa ver.
+- **Baldes.** Balde vazio, de água, de lava e de leite: enche na célula mirada,
+  esvazia no chão (água/lava colocam o fluido, leite cura), e o balde volta
+  vazio. `ITEM_LAVA_BUCKET` entrou no catálogo, no save e no ícone.
+- **Perda de itens na morte.** Morrer em Survival espalha o pool inteiro no
+  chão (ferramenta cai gasta, `game_spawn_item_worn`) e o respawn volta à cama
+  se existir uma.
+
+**Mobs e combate**
+- **Cinco mobs clássicos.** Aranha (escala e salta), esqueleto (flechas),
+  creeper (aproximação + explosão), vaca (couro/leite, ordenha com balde) e
+  galinha (penas, postura e arremesso de ovo). `mob_model.c` ganhou os modelos e
+  `mobs.c` o AI por espécie.
+- **Combate à distância.** Arco com flechas balísticas (pool fixo, gravidade,
+  para em terreno ou mob, sobra como item no chão), flechas de esqueleto no
+  mesmo pool, e recusa de arco sem flecha com aviso.
+- **Fuga de animais feridos.** `MOB_AI_FLEE`: animal ferido corre para longe do
+  jogador em vez de ficar parado em HURT.
+
+**Mundo e física**
+- **Gravidade de areia e cascalho.** Bloco sem apoio cai (`trigger_sand_gravel_fall`,
+  dono do caminho de escrita), uma célula por vez.
+- **Fluidos.** Nascente só cai; fluxo cai, esparrama em diagonal sobre solo
+  firme e evapora sem nascente em 3 blocos; água encontra lava → **obsidiana**
+  (nascente) ou **pedra** (fluxo), e a lava acende inflamável vizinho.
+- **Redstone condutivo.** Fio pega o bit de qualquer vizinho alimentado, tocha
+  de redstone inverte o suporte (o NOT clássico), botões/alavancas ligam de
+  verdade. Sweep em caixa ao redor do jogador, porque circuito precisa ser visto
+  inteiro para convergir.
+- **Folhas decaem** quando o tronco cai (canopy órfã, `trigger_leaf_decay_around`).
+- **Fogo se espalha** para inflamáveis, morre sem comida e apaga com água ao lado.
+- **Grama cresce** de volta sobre terra ao lado de grama.
+- **Cama dorme e ancora o spawn:** à noite passa para o amanhecer e acorda
+  curado; de dia ainda fixa o ponto de respawn.
+
+**Aparelho e feedback**
+- **Flash vermelho de dano.** `hurt_flash_timer` (0,35 s) pintado na borda da
+  tela: uma queda ou um zumbi agora se anuncia mesmo na tela de 1,54".
+- **Ícones 16×16 completos.** `draw_item_icon` abandonou o crop central 8×8 e
+  faz subamostra 2×2 do tile inteiro (mesmo custo, 64 leituras): tocha, ferramenta
+  e flor mantêm a silhueta em vez de virar borrão (auditoria 5.19/5.23).
+- **Fog de SHORT 9 → 12** com o passo 18 → 22 em passo: nove blocos dissolviam
+  o relevo antes de o jogador ler o desenho (auditoria 5.10).
+
+**Arquitetura**
+- **`game.c` deixou de ser monólito para o mundo.** As regras lentas saíram para
+  `src/game/world_sim.c` (`world_sim_tick`: grama, fluido, fogo, redstone), com os
+  predicados de classe de bloco em `game.h` (`block_is_leaf/wood/fluid/lava/water`,
+  uma definição só) e `game_mark_persistent_change` público. `game.c` foi de
+  6765 para 6450 linhas sem mudar comportamento: a suíte fast e a Deep seguem
+  verdes e as capturas de gate saem idênticas.
+
+**Pendência, por ordem do usuário: o Nether continua fora.** Geração, portal de
+obsidiana (`BLOCK_NETHER_PORTAL`), transição de dimensão, Ghasts e Zombie Pigmen
+seguem em `docs/NETHER_ROADMAP.md`, marcados como pendentes na LIMITATIONS e no
+ROADMAP.
+
+Prova: suíte fast verde (ver `tests/run.ps1`), `test_survival_pass` com os dez
+casos na ordem em que roda — gravidade, decaimento de folha, cama, armadura,
+balde, arco, leite, ovo, baú e (por último, porque reescreve o chão em ±16
+colunas) a simulação de mundo com fluido, obsidiana, fogo, tocha invertida e
+grama. Capturas de gate 240×240 refeitas para `cave`, `cave-torch`, `village`,
+`inventory` e `items`; folha de contato com a fotometria de cada uma em
+`build/gate-sheet.html`.
+
+**Catálogo do que não entrou** (`docs/FUTURE_ADDITIONS.md`): o teto honesto
+do lote (double chest, durabilidade de armadura, pederneira, repetidor com
+atraso, porta/piston acionados), o gargalo de 70–88% do DDA marchando vazio e
+a peça que falta (corte vertical de coluna), a geometria desenhada das formas
+parciais, mobs sem textura, áudio de 8 kHz sem amostras, o hitch de streaming
+e o teste no aparelho. O Nether continua em `docs/NETHER_ROADMAP.md`.
+
+## Ferramentas nos slots + contraste do inventário (2026-10-08)
+
+Três pedidos, um lote:
+- Ferramenta mora no slot (Minecraft): `InvSlot` ganha `durability`, kind
+  `RECIPE_TOOL` com packing `TOOL_OUTPUT`, limite 1, desgaste por slot. A mão
+  (`tool_kind` + `selected_block`) é derivada via `game_sync_hand()` do
+  atalho focado — ferramenta na mão trabalha e não coloca (`NO BLOCK IN
+  HAND`), bloco na mão coloca e minera à mão, quebra avisa `TOOL BROKE`.
+  Craft não equipa sozinho (cópias coexistem), split de ferramenta recusa,
+  drop de gasta sai gasto (`ItemEntity.durability` + pickup que não conserta).
+  Catálogo no survival não arma mais a mão. Save MNR2 v5→v6 (v5 recusa como
+  toda mudança de layout).
+- Contraste: todo texto de painel claro virou tinta escura (`TEXT_DARK`
+  0x1f1f1f, vereditos `PANEL_GOOD/BAD`); zero texto claro dentro do painel
+  (varredura por pixel nas 3 capturas). `X<qtd>` e `HAVE` em corpo 2, linha
+  `HAND …` e `DUR` no detalhe, fornalha nas mesmas tintas.
+- Hotbar mostra ferramenta (ícone + borda de foco no atalho, não mais no
+  bloco) no HUD e na tira do inventário; popup do HUD só anuncia a mão.
+Suíte fast + Deep verdes (slots/hotbar/flow/craft/game/controls/playtest
+atualizados; oclusão/anim de mobs intactos), 11 capturas refeitas
+(`crafting` segue byte-idêntica a `craft`), gate de aparelho reaberto em
+`docs/DEVICE_UX_GATE.md`.
+
+## Mob 3D low-poly — cubos articulados (2026-10-08)
+
+Fim do billboard: porco (11 caixas), ovelha (9) e zumbi (8) viram modelos
+3D articulados (`src/renderer/mob_model.c`: hierarquia Mob→Body→membros,
+1 yaw + LUT de walk ±20°, projeção na base da câmera, backface culling,
+painter local, sombreado por face 1.00/0.85/0.60/0.45, sem depth buffer
+global, sem texturas). `draw_mobs` mantém ordenação + 2 raios de oclusão.
+Prova: suíte fast verde (oclusão reescrita agnóstica a cor, `test_mob_anim`
+novo, bench 0–24 mobs), 12 screenshots avaliadas uma a uma
+(`docs/images/mob3d-*.png`, veredito CORRETAS E BOAS O SUFICIENTE em
+`docs/MOB3D_COST_REPORT.md` — incluiu achar e corrigir olhos de 0.06 que
+sumiam a 5 blocos). Custo host ~11–25 µs/mob (só referência); Nano
+pendente com protocolo no relatório. OPK `35CEB055…` verificado.
+
 ## Lote vista Beta — grama, nuvens, view distance (2026-10-06)
 
 Quatro frentes pedidas pelos prints, da barata à medida:

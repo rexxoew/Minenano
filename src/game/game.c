@@ -1,6 +1,7 @@
 #include "farming.h"
 #include "game.h"
 #include "shapes.h"
+#include "world_sim.h"
 #include "worldgen.h"
 
 #include <math.h>
@@ -202,7 +203,27 @@ const CraftRecipe MINENANO_CRAFT_RECIPES[] = {
      {"IRON HOE", RECIPE_TOOL, TOOL_OUTPUT(TOOL_HOE, PICKAXE_IRON), 1, 2,
       {RM(ITEM_IRON_INGOT, 2), RM(ITEM_STICK, 2)}, {1,1,0, 0,2,0, 0,2,0}},
      {"DIAMOND HOE", RECIPE_TOOL, TOOL_OUTPUT(TOOL_HOE, PICKAXE_DIAMOND), 1, 2,
-      {RM(ITEM_DIAMOND, 2), RM(ITEM_STICK, 2)}, {1,1,0, 0,2,0, 0,2,0}}
+      {RM(ITEM_DIAMOND, 2), RM(ITEM_STICK, 2)}, {1,1,0, 0,2,0, 0,2,0}},
+     {"BED", RECIPE_BLOCK, BLOCK_BED, 1, 2,
+      {RB(BLOCK_WOOL, 3), RB(BLOCK_PLANKS, 3)}, {0,0,0, 1,1,1, 2,2,2}},
+     {"BUCKET", RECIPE_MATERIAL, ITEM_BUCKET, 1, 1,
+      {RM(ITEM_IRON_INGOT, 3)}, {0,0,0, 1,0,1, 0,1,0}},
+     {"BOW", RECIPE_MATERIAL, ITEM_BOW, 1, 2,
+      {RM(ITEM_STICK, 3), RM(ITEM_STRING, 3)}, {0,1,2, 1,0,2, 0,1,2}},
+     {"ARROW x4", RECIPE_MATERIAL, ITEM_ARROW, 4, 3,
+      {RM(ITEM_FLINT, 1), RM(ITEM_STICK, 1), RM(ITEM_FEATHER, 1)}, {0,1,0, 0,2,0, 0,3,0}},
+     {"LEATHER CHEST", RECIPE_MATERIAL, ITEM_LEATHER_CHESTPLATE, 1, 1,
+      {RM(ITEM_LEATHER, 8)}, {1,0,1, 1,1,1, 1,1,1}},
+     {"IRON CHEST", RECIPE_MATERIAL, ITEM_IRON_CHESTPLATE, 1, 1,
+      {RM(ITEM_IRON_INGOT, 8)}, {1,0,1, 1,1,1, 1,1,1}},
+     {"DIAMOND CHEST", RECIPE_MATERIAL, ITEM_DIAMOND_CHESTPLATE, 1, 1,
+      {RM(ITEM_DIAMOND, 8)}, {1,0,1, 1,1,1, 1,1,1}},
+     {"IRON HELMET", RECIPE_MATERIAL, ITEM_IRON_HELMET, 1, 1,
+      {RM(ITEM_IRON_INGOT, 5)}, {1,1,1, 1,0,1, 0,0,0}},
+     {"IRON LEGS", RECIPE_MATERIAL, ITEM_IRON_LEGGINGS, 1, 1,
+      {RM(ITEM_IRON_INGOT, 7)}, {1,1,1, 1,0,1, 1,0,1}},
+     {"IRON BOOTS", RECIPE_MATERIAL, ITEM_IRON_BOOTS, 1, 1,
+      {RM(ITEM_IRON_INGOT, 4)}, {0,0,0, 1,0,1, 1,0,1}}
 };
 const int MINENANO_CRAFT_RECIPE_COUNT =
     (int)(sizeof(MINENANO_CRAFT_RECIPES) / sizeof(MINENANO_CRAFT_RECIPES[0]));
@@ -385,6 +406,36 @@ _Static_assert(MINENANO_CRAFT_RECIPES[CRAFT_RECIPE_IRON_HOE].output_id ==
 _Static_assert(MINENANO_CRAFT_RECIPES[CRAFT_RECIPE_DIAMOND_HOE].output_id ==
                    TOOL_OUTPUT(TOOL_HOE, PICKAXE_DIAMOND),
                 "CRAFT_RECIPE_DIAMOND_HOE is not the diamond-hoe row");
+_Static_assert(MINENANO_CRAFT_RECIPES[CRAFT_RECIPE_BED].output_id ==
+                   BLOCK_BED,
+                "CRAFT_RECIPE_BED is not the bed row");
+_Static_assert(MINENANO_CRAFT_RECIPES[CRAFT_RECIPE_BUCKET].output_id ==
+                   ITEM_BUCKET,
+                "CRAFT_RECIPE_BUCKET is not the bucket row");
+_Static_assert(MINENANO_CRAFT_RECIPES[CRAFT_RECIPE_BOW].output_id ==
+                   ITEM_BOW,
+                "CRAFT_RECIPE_BOW is not the bow row");
+_Static_assert(MINENANO_CRAFT_RECIPES[CRAFT_RECIPE_ARROW].output_id ==
+                   ITEM_ARROW,
+                "CRAFT_RECIPE_ARROW is not the arrow row");
+_Static_assert(MINENANO_CRAFT_RECIPES[CRAFT_RECIPE_LEATHER_CHEST].output_id ==
+                   ITEM_LEATHER_CHESTPLATE,
+                "CRAFT_RECIPE_LEATHER_CHEST is not the leather-chest row");
+_Static_assert(MINENANO_CRAFT_RECIPES[CRAFT_RECIPE_IRON_CHEST].output_id ==
+                   ITEM_IRON_CHESTPLATE,
+                "CRAFT_RECIPE_IRON_CHEST is not the iron-chest row");
+_Static_assert(MINENANO_CRAFT_RECIPES[CRAFT_RECIPE_DIAMOND_CHEST].output_id ==
+                   ITEM_DIAMOND_CHESTPLATE,
+                "CRAFT_RECIPE_DIAMOND_CHEST is not the diamond-chest row");
+_Static_assert(MINENANO_CRAFT_RECIPES[CRAFT_RECIPE_IRON_HELMET].output_id ==
+                   ITEM_IRON_HELMET,
+                "CRAFT_RECIPE_IRON_HELMET is not the iron-helmet row");
+_Static_assert(MINENANO_CRAFT_RECIPES[CRAFT_RECIPE_IRON_LEGS].output_id ==
+                   ITEM_IRON_LEGGINGS,
+                "CRAFT_RECIPE_IRON_LEGS is not the iron-legs row");
+_Static_assert(MINENANO_CRAFT_RECIPES[CRAFT_RECIPE_IRON_BOOTS].output_id ==
+                   ITEM_IRON_BOOTS,
+                "CRAFT_RECIPE_IRON_BOOTS is not the iron-boots row");
 #undef RB
 #undef RM
 
@@ -424,7 +475,13 @@ static void find_spawn_near(const Game *game, float origin_x, float origin_z,
 static int player_pose_is_safe(const Game *game, float x, float y, float z);
 static void emit_break_particles(Game *game, uint8_t block_id, int x, int y,
                                  int z, int count);
-static void mark_persistent_change(Game *game);
+static void egg_lay_tick(Game *game, float dt);
+/* World follow-ups owned by the block-write path (defined with the break
+   rules): sand and gravel above a removed support fall, and a felled trunk
+   lets its orphaned canopy decay. Declared here because game_set_block is the
+   single place that calls them, and it is defined long before them. */
+static void trigger_sand_gravel_fall(Game *game, int x, int start_y, int z);
+static void trigger_leaf_decay_around(Game *game, int x, int y, int z);
 
 static const int render_size_table[RENDER_SIZE_COUNT] = {0, 240, 200, 176, 160,
                                                          144, 120};
@@ -706,6 +763,18 @@ const char *game_tier_name(uint8_t tier) {
     }
 }
 
+const char *game_tool_noun(uint8_t kind) {
+    switch (kind) {
+        case TOOL_PICKAXE: return "PICKAXE";
+        case TOOL_AXE: return "AXE";
+        case TOOL_SHOVEL: return "SHOVEL";
+        case TOOL_SWORD: return "SWORD";
+        case TOOL_SHEARS: return "SHEARS";
+        case TOOL_HOE: return "HOE";
+        default: return "";
+    }
+}
+
 /* Which tool actually speeds this block up. The stone family is handled by the
    tier rules instead, because it is the one class a wrong tool cannot harvest
    at all. Returns TOOL_NONE for blocks no tool helps with. */
@@ -798,7 +867,13 @@ const char *game_block_name(uint8_t id) {
    a silently empty label. */
 static const char *const item_names[] = {
     "COAL", "DIAMOND", "REDSTONE", "LAPIS", "IRON", "GOLD", "STICK", "FLINT",
-    "APPLE", "SEEDS", "WHEAT", "BREAD", "PORK"
+    "APPLE", "SEEDS", "WHEAT", "BREAD", "PORK",
+    "FEATHER", "LEATHER", "BONE", "ARROW", "SULPHUR", "STRING", "BOW",
+    "BUCKET", "WATER BKT", "LAVA BKT",
+    "L.HELMET", "L.CHEST", "L.LEGS", "L.BOOTS",
+    "I.HELMET", "I.CHEST", "I.LEGS", "I.BOOTS",
+    "D.HELMET", "D.CHEST", "D.LEGS", "D.BOOTS",
+    "EGG", "MILK BKT"
 };
 _Static_assert(sizeof(item_names) / sizeof(item_names[0]) == ITEM_COUNT,
                "item_names must name every ITEM_* in declaration order");
@@ -848,15 +923,24 @@ const char *game_furnace_slot_label(int slot, uint8_t id) {
     }
 }
 
-static const char *const status_texts[STATUS_COUNT] = {
+/* Unsized on purpose, exactly like item_names: the assert below turns "a new
+   STATUS_* without a string" into a build failure. A sized array would
+   zero-fill and paint a NULL into the panel instead. */
+static const char *const status_texts[] = {
     "", "SAVED", "SAVE FAILED", "LOADED", "NO SAVE FOUND", "NEW WORLD",
     "CRAFTED", "NEED MATERIALS", "INVENTORY FULL", "NO WORLD",
     "OLD SAVE KEPT", "LOADING", "SAVING", "SURVIVAL MODE", "CREATIVE MODE",
     "NOTHING TO BUILD ON", "NO BLOCKS LEFT", "TOO CLOSE", "CANNOT PLACE",
     "NEEDS A PICKAXE", "RESPAWNED", "ATE", "NOTHING TO EAT", "DROPPED",
     "SELECTED", "MOVED", "SPLIT", "EQUIPPED", "HOTBAR CLEARED",
-    "SELECT A SLOT", "CANNOT MOVE", "READ ONLY"
+    "SELECT A SLOT", "CANNOT MOVE", "READ ONLY", "NO BLOCK IN HAND",
+    "TOOL BROKE", "BED SPAWN SET", "SLEEPING", "NOT NIGHT YET",
+    "BUCKET FILLED", "BUCKET POURED", "ARROW FIRED", "NO ARROWS",
+    "CANNOT THROW", "DRANK",
+    "ARMOR EQUIPPED", "NOT ARMOR", "CHEST FULL", "SWITCHED"
 };
+_Static_assert(sizeof(status_texts) / sizeof(status_texts[0]) == STATUS_COUNT,
+               "status_texts must name every STATUS_* in declaration order");
 
 const char *game_status_text(uint8_t message) {
     return message < STATUS_COUNT ? status_texts[message] : "";
@@ -878,6 +962,12 @@ int game_status_is_bad(uint8_t message) {
         case STATUS_NEEDS_PICKAXE:
         case STATUS_SELECT_SLOT:
         case STATUS_CANNOT_MOVE:
+        case STATUS_NO_BLOCK_IN_HAND:
+        case STATUS_TOOL_BROKE:
+        case STATUS_NOT_NIGHT:
+        case STATUS_NO_ARROWS:
+        case STATUS_NOT_ARMOR:
+        case STATUS_CHEST_FULL:
             return 1;
         default:
             return 0;
@@ -910,16 +1000,19 @@ void game_set_game_mode(Game *game, uint8_t mode) {
     if (!game || mode >= GAME_MODE_COUNT) return;
     if (game->game_mode == mode) return;
     game->game_mode = mode;
+    /* Survival cannot keep a creative virtual selection: re-derive the hand
+       under the new mode's rules before anything reads it. */
+    game_sync_hand(game);
     game_notify(game, mode == GAME_MODE_CREATIVE ? STATUS_CREATIVE_MODE
-                                                 : STATUS_SURVIVAL_MODE);
-    mark_persistent_change(game);
+                                                  : STATUS_SURVIVAL_MODE);
+    game_mark_persistent_change(game);
 }
 
 int game_main_menu_active(const Game *game) {
     return game && game->main_menu != 0;
 }
 
-static void mark_persistent_change(Game *game) {
+void game_mark_persistent_change(Game *game) {
     ++game->state_revision;
 }
 
@@ -932,6 +1025,11 @@ static uint32_t entity_spawn_salt(const Game *game, int x, int y, int z) {
            (uint32_t)(z * 83492791) ^ game->changed_blocks ^ 0xa5a5u;
 }
 
+static int spawn_item_at(Game *game, int slot, uint8_t kind, uint8_t id,
+                         uint8_t count, float x, float y, float z,
+                         uint16_t durability);
+static int inv_kind_id_valid(uint8_t kind, uint8_t id);
+
 int game_spawn_item(Game *game, uint8_t kind, uint8_t id, uint8_t count,
                     float x, float y, float z) {
     if (!count) return 1;
@@ -940,6 +1038,15 @@ int game_spawn_item(Game *game, uint8_t kind, uint8_t id, uint8_t count,
         if (!game->items[i].alive) { slot = i; break; }
     }
     if (slot < 0) return 0;
+    if (!spawn_item_at(game, slot, kind, id, count, x, y, z, 0)) return 0;
+    return 1;
+}
+
+/* The shared body behind both spawn entry points: fills a known-free cell
+   so the worn variant can stamp durability on exactly the cell it created. */
+static int spawn_item_at(Game *game, int slot, uint8_t kind, uint8_t id,
+                         uint8_t count, float x, float y, float z,
+                         uint16_t durability) {
     const int bx = minenano_floorf(x);
     const int by = minenano_floorf(y);
     const int bz = minenano_floorf(z);
@@ -960,8 +1067,24 @@ int game_spawn_item(Game *game, uint8_t kind, uint8_t id, uint8_t count,
     item->id = id;
     item->count = count;
     item->alive = 1;
+    item->durability = durability;
     if (game->item_count <= slot) game->item_count = (uint8_t)(slot + 1);
-    mark_persistent_change(game);
+    game_mark_persistent_change(game);
+    return 1;
+}
+
+/* A worn tool leaving the pool: same as a fresh drop, but the remaining uses
+   travel with the entity so picking it back up does not repair it. */
+int game_spawn_item_worn(Game *game, uint8_t kind, uint8_t id, uint8_t count,
+                         float x, float y, float z, uint16_t durability) {
+    if (!count) return 1;
+    int slot = -1;
+    for (int i = 0; i < ITEM_ENTITY_LIMIT; ++i) {
+        if (!game->items[i].alive) { slot = i; break; }
+    }
+    if (slot < 0) return 0;
+    if (!spawn_item_at(game, slot, kind, id, count, x, y, z, durability))
+        return 0;
     return 1;
 }
 
@@ -982,6 +1105,24 @@ static int item_entity_slot_free(const Game *game) {
    is duplicated and nothing vanishes when the pool is nearly full. */
 static unsigned item_try_store(Game *game, const ItemEntity *item) {
     if (!game || !item) return item ? item->count : 0;
+    if (item->kind == RECIPE_TOOL) {
+        /* Tools never merge: one live tool fills its slot at cap 1, so a
+           pickup always means the first empty slot — stamped with the
+           entity's remaining uses, never repaired to full. A zero-use
+           entity is refused rather than stocked as a dead tool. */
+        if (!inv_kind_id_valid(item->kind, item->id) || item->count == 0 ||
+            item->durability == 0)
+            return item->count;
+        for (int i = 0; i < INV_SLOT_LIMIT; ++i) {
+            if (game->slots[i].count != 0) continue;
+            game->slots[i].kind = item->kind;
+            game->slots[i].id = item->id;
+            game->slots[i].count = 1;
+            game->slots[i].durability = item->durability;
+            return item->count > 0 ? item->count - 1 : 0;
+        }
+        return item->count;
+    }
     if (item->kind == RECIPE_MATERIAL) {
         if (item->id >= ITEM_COUNT) return item->count;
         return inv_add(game->slots, item->kind, item->id, item->count,
@@ -999,11 +1140,21 @@ static unsigned item_try_store(Game *game, const ItemEntity *item) {
 /* ------------------------------------------------------------------------- */
 
 /* kind must be a storable vocabulary and id inside it: blocks live in the
-   block catalog, materials in the ITEM_* enum. Anything else stores nothing
-   and counts as nothing, so a bad caller cannot corrupt the pool. */
+   block catalog, materials in the ITEM_* enum, tools in the TOOL_OUTPUT
+   packing (kind 1..TOOL_COUNT-1, tier below PICKAXE_TIER_COUNT; shears use
+   TIER_SHEARS, which the durability table treats tier-blind). Anything else
+   stores nothing and counts as nothing, so a bad caller cannot corrupt
+   the pool. */
 static int inv_kind_id_valid(uint8_t kind, uint8_t id) {
     if (kind == RECIPE_BLOCK) return id < BLOCK_COUNT;
     if (kind == RECIPE_MATERIAL) return id < ITEM_COUNT;
+    if (kind == RECIPE_TOOL) {
+        const uint8_t tool = TOOL_OUTPUT_KIND(id);
+        const uint8_t tier = TOOL_OUTPUT_TIER(id);
+        if (tool <= TOOL_NONE || tool >= TOOL_COUNT) return 0;
+        if (tool == TOOL_SHEARS) return tier == TIER_SHEARS;
+        return tier > PICKAXE_NONE && tier < PICKAXE_TIER_COUNT;
+    }
     return 0;
 }
 
@@ -1047,13 +1198,21 @@ unsigned inv_add(InvSlot *slots, uint8_t kind, uint8_t id, unsigned count,
         slots[i].count = (uint8_t)(slots[i].count + take);
         left -= take;
     }
-    /* Then occupy empty slots, up to max_stack each. */
+    /* Then occupy empty slots, up to max_stack each. A fresh tool slot
+       starts at full durability; worn tools never merge (a live tool stack
+       is always full at cap 1), so restored wear travels by direct slot
+       write in the pickup path, never through here. */
     for (int i = 0; i < INV_SLOT_LIMIT && left > 0; ++i) {
         if (slots[i].count != 0) continue;
         const unsigned take = left < max_stack ? left : max_stack;
         slots[i].kind = kind;
         slots[i].id = id;
         slots[i].count = (uint8_t)take;
+        slots[i].durability =
+            kind == RECIPE_TOOL
+                ? (uint16_t)tool_durability_for(TOOL_OUTPUT_KIND(id),
+                                                TOOL_OUTPUT_TIER(id))
+                : 0;
         left -= take;
     }
     return left;
@@ -1078,7 +1237,7 @@ unsigned inv_remove(InvSlot *slots, uint8_t kind, uint8_t id,
 
 void inv_clear_slot(InvSlot *slots, int index) {
     if (!slots || index < 0 || index >= INV_SLOT_LIMIT) return;
-    slots[index].count = 0;
+    memset(&slots[index], 0, sizeof(slots[index]));
 }
 
 unsigned inv_room(const InvSlot *slots, uint8_t kind, uint8_t id,
@@ -1096,10 +1255,12 @@ unsigned inv_room(const InvSlot *slots, uint8_t kind, uint8_t id,
 }
 
 /* Per-kind stack cap, the one number a UI label and inv_add must agree on:
-   blocks keep 99, materials 64, any other vocabulary stores nothing. */
+   blocks keep 99, materials 64, tools never stack (1), any other vocabulary
+   stores nothing. */
 unsigned inv_stack_limit(uint8_t kind) {
     if (kind == RECIPE_BLOCK) return INV_BLOCK_STACK;
     if (kind == RECIPE_MATERIAL) return (unsigned)MATERIAL_STACK_LIMIT;
+    if (kind == RECIPE_TOOL) return 1u;
     return 0;
 }
 
@@ -1116,11 +1277,13 @@ unsigned inv_transfer(InvSlot *slots, int from, int to, unsigned amount,
     if (dst->count == 0) {
         /* An empty target takes what was asked for, capped at one full
            stack: a transfer moves, it never merges two half-stacks into an
-           over-cap slot. */
+           over-cap slot. Durability rides along, so moving a worn tool
+           never repairs it. */
         if (moved > max_stack) moved = max_stack;
         dst->kind = src->kind;
         dst->id = src->id;
         dst->count = (uint8_t)moved;
+        dst->durability = src->durability;
     } else if (dst->kind == src->kind && dst->id == src->id) {
         const unsigned room = max_stack - dst->count;
         if (moved > room) moved = room;
@@ -1309,7 +1472,7 @@ static void item_entities_update(Game *game, float dt) {
                 const uint8_t before = item->count;
                 const unsigned left = item_try_store(game, item);
                 if (left >= before) continue; /* nothing fit: keep waiting */
-                mark_persistent_change(game);
+                game_mark_persistent_change(game);
                 game_audio(MINENANO_SOUND_PICKUP);
                 if (left == 0) {
                     item->alive = 0;
@@ -1337,23 +1500,59 @@ void game_damage(Game *game, int amount) {
     /* Creative players take no damage: falls, drowning and respawn are all
        routed through here. */
     if (game->game_mode == GAME_MODE_CREATIVE) return;
+    /* Worn armor absorbs a fraction of the hit: the era scaled defense points
+       into a percentage of the incoming damage, and every hit kept at least
+       one point, so even a full diamond set never makes damage free. */
+    {
+        const int defense = game_armor_defense_total(game);
+        if (defense > 0) {
+            int reduced = amount - (amount * defense) / 25;
+            if (reduced < 1) reduced = 1;
+            amount = reduced;
+        }
+    }
     if (game->health > amount) game->health = (uint8_t)(game->health - amount);
     else game->health = 0;
+    game->hurt_flash_timer = 0.35f;
     game_audio(MINENANO_SOUND_HURT);
-    mark_persistent_change(game);
+    game_mark_persistent_change(game);
     if (game->health == 0) {
+        /* Drop items on death in Survival mode */
+        if (game->game_mode == GAME_MODE_SURVIVAL) {
+            for (int i = 0; i < INV_SLOT_LIMIT; ++i) {
+                InvSlot *s = &game->slots[i];
+                if (s->count > 0) {
+                    if (s->kind == RECIPE_TOOL) {
+                        (void)game_spawn_item_worn(game, s->kind, s->id, s->count,
+                                                   game->x, game->y, game->z, s->durability);
+                    } else {
+                        (void)game_spawn_item(game, s->kind, s->id, s->count,
+                                              game->x, game->y, game->z);
+                    }
+                    inv_clear_slot(game->slots, i);
+                }
+            }
+            game_sync_hand(game);
+        }
         /* Respawn reuses the shared recovery path so a spawn point that the
            terrain has since swallowed cannot embed the player again. */
         game->health = MAX_PLAYER_HEALTH;
         game->food = MAX_PLAYER_FOOD;
         game->air_timer = 0.0f;
         game->grounded = 1;
+        /* A bed is the respawn anchor: wake at the bed, not wherever the body
+           fell, if the player ever slept in one. The recovery pass then
+           settles the pose onto real terrain, exactly as a load does. */
+        if (game->has_bed_spawn) {
+            game->x = (float)game->bed_x + 0.5f;
+            game->z = (float)game->bed_z + 0.5f;
+            game->y = (float)game->bed_y + 1.5f;
+        }
         game_recover_player_pose(game);
         /* A death toast must describe a death: "NEW WORLD" here read as if the
            world had just been created. */
         game_notify(game, STATUS_RESPAWNED);
     }
-    game_audio(MINENANO_SOUND_HURT);
 }
 
 /* Best-effort sound effects: main.c hands the game the platform beeper at
@@ -1368,6 +1567,51 @@ void game_set_audio(void (*cb)(int)) {
 static void game_audio(int sound) {
     if (game_audio_cb && sound >= 0 && sound < MINENANO_SOUND_COUNT)
         game_audio_cb(sound);
+}
+
+/* Break and step read differently by material: timber thuds, sand hisses,
+   foliage rustles, stone cracks. One classifier, so every call site agrees
+   about which class a block belongs to; the driver owns what each class
+   actually sounds like. */
+enum { SFX_CLASS_STONE = 0, SFX_CLASS_WOOD, SFX_CLASS_SAND, SFX_CLASS_GRASS };
+
+static int block_sound_class(uint8_t id) {
+    if (id == BLOCK_WOOD || id == BLOCK_BIRCH_WOOD || id == BLOCK_SPRUCE_WOOD ||
+        id == BLOCK_PLANKS || id == BLOCK_FENCE || id == BLOCK_WOOD_STAIRS ||
+        id == BLOCK_CHEST || id == BLOCK_CRAFTING_TABLE ||
+        id == BLOCK_BOOKSHELF || id == BLOCK_LADDER || id == BLOCK_WOOD_DOOR ||
+        id == BLOCK_TRAPDOOR || id == BLOCK_STANDING_SIGN ||
+        id == BLOCK_WALL_SIGN || id == BLOCK_WOOD_PRESSURE_PLATE ||
+        id == BLOCK_JUKEBOX || id == BLOCK_NOTE_BLOCK)
+        return SFX_CLASS_WOOD;
+    if (id == BLOCK_SAND || id == BLOCK_GRAVEL || id == BLOCK_SOUL_SAND ||
+        id == BLOCK_CLAY)
+        return SFX_CLASS_SAND;
+    if (id == BLOCK_GRASS || id == BLOCK_LEAVES || id == BLOCK_BIRCH_LEAVES ||
+        id == BLOCK_SPRUCE_LEAVES || id == BLOCK_TALL_GRASS ||
+        id == BLOCK_DANDELION || id == BLOCK_ROSE || id == BLOCK_CROPS ||
+        id == BLOCK_FARMLAND || id == BLOCK_SAPLING || id == BLOCK_DEAD_BUSH ||
+        id == BLOCK_WOOL || id == BLOCK_CACTUS || id == BLOCK_SUGAR_CANE)
+        return SFX_CLASS_GRASS;
+    return SFX_CLASS_STONE;
+}
+
+static int material_break_sound(uint8_t block) {
+    switch (block_sound_class(block)) {
+        case SFX_CLASS_WOOD: return MINENANO_SOUND_BREAK_WOOD;
+        case SFX_CLASS_SAND: return MINENANO_SOUND_BREAK_SAND;
+        case SFX_CLASS_GRASS: return MINENANO_SOUND_BREAK_GRASS;
+        default: return MINENANO_SOUND_BREAK_STONE;
+    }
+}
+
+static int material_step_sound(uint8_t block) {
+    switch (block_sound_class(block)) {
+        case SFX_CLASS_WOOD: return MINENANO_SOUND_STEP_WOOD;
+        case SFX_CLASS_SAND: return MINENANO_SOUND_STEP_SAND;
+        case SFX_CLASS_GRASS: return MINENANO_SOUND_STEP_GRASS;
+        default: return MINENANO_SOUND_STEP_STONE;
+    }
 }
 
 /* Mob terrain queries against the live window. UNLOADED and OUTSIDE both read
@@ -1471,16 +1715,120 @@ static void game_mob_drop(void *ctx, uint8_t mob_kind, float x, float y,
                           float z) {
     Game *game = (Game *)ctx;
     if (!game) return;
+    const uint32_t roll = block_drop_roll(game, (int)x, (int)y, (int)z);
     if (mob_kind == MOB_KIND_PIG) {
-        const uint32_t roll =
-            block_drop_roll(game, (int)x, (int)y, (int)z);
         game_spawn_item(game, RECIPE_MATERIAL, ITEM_PORK,
                         (uint8_t)(1u + ((roll >> 8) & 1u)), x, y, z);
     } else if (mob_kind == MOB_KIND_SHEEP) {
         game_spawn_item(game, RECIPE_BLOCK, BLOCK_WOOL, 1, x, y, z);
+    } else if (mob_kind == MOB_KIND_ZOMBIE) {
+        const uint8_t count = (uint8_t)((roll >> 8) % 3u);
+        if (count > 0)
+            game_spawn_item(game, RECIPE_MATERIAL, ITEM_FEATHER, count, x, y, z);
+    } else if (mob_kind == MOB_KIND_SKELETON) {
+        const uint8_t arrows = (uint8_t)((roll >> 8) % 3u);
+        const uint8_t bones = (uint8_t)((roll >> 16) % 3u);
+        if (arrows > 0)
+            game_spawn_item(game, RECIPE_MATERIAL, ITEM_ARROW, arrows, x, y, z);
+        if (bones > 0)
+            game_spawn_item(game, RECIPE_MATERIAL, ITEM_BONE, bones, x, y, z);
+    } else if (mob_kind == MOB_KIND_CREEPER) {
+        const uint8_t count = (uint8_t)((roll >> 8) % 3u);
+        if (count > 0)
+            game_spawn_item(game, RECIPE_MATERIAL, ITEM_SULPHUR, count, x, y, z);
+    } else if (mob_kind == MOB_KIND_COW) {
+        const uint8_t count = (uint8_t)(1u + ((roll >> 8) % 3u));
+        game_spawn_item(game, RECIPE_MATERIAL, ITEM_LEATHER, count, x, y, z);
+    } else if (mob_kind == MOB_KIND_CHICKEN) {
+        const uint8_t count = (uint8_t)(1u + ((roll >> 8) % 2u));
+        game_spawn_item(game, RECIPE_MATERIAL, ITEM_FEATHER, count, x, y, z);
+    } else if (mob_kind == MOB_KIND_SPIDER) {
+        const uint8_t count = (uint8_t)((roll >> 8) % 3u);
+        if (count > 0)
+            game_spawn_item(game, RECIPE_MATERIAL, ITEM_STRING, count, x, y, z);
     }
-    /* Zombies drop nothing: feathers have no catalog entry, and inventing
-       one would touch the item vocabulary, the atlas and the save format. */
+}
+
+/* A skeleton's arrow: the projectile lives here because the arrow pool, the
+   flight and the player hit-test do. It leaves from the skeleton's eye toward
+   the player's feet-box centre, with the same ballistics as the player's own
+   shots (14 m/s² drop, substepped collision), so a shot over a cliff lands
+   short and a shot at the floor hits the floor. */
+static void game_mob_shot(void *ctx, float x, float y, float z, float tx,
+                          float ty, float tz) {
+    Game *game = (Game *)ctx;
+    if (!game) return;
+    for (int i = 0; i < ARROW_LIMIT; ++i) {
+        if (game->arrows[i].alive) continue;
+        ArrowEntity *a = &game->arrows[i];
+        float dx = tx - x, dy = (ty - y) + 0.9f, dz = tz - z;
+        const float len = sqrtf(dx * dx + dy * dy + dz * dz);
+        if (!(len > 0.1f)) return;
+        dx /= len;
+        dy /= len;
+        dz /= len;
+        /* Lead the shot upward: the muzzle is horizontal at the eye, and the
+           drop over a real cross-map distance is what separates a hit from a
+           shaft in the dirt. One shot of lead, not a solver. */
+        const float speed = 20.0f;
+        a->x = x;
+        a->y = y;
+        a->z = z;
+        a->vx = dx * speed;
+        a->vy = dy * speed + 0.10f * len;
+        a->vz = dz * speed;
+        a->age = 0.0f;
+        a->hostile = 1;
+        a->projectile = PROJECTILE_MOB_ARROW;
+        a->alive = 1;
+        return;
+    }
+}
+
+/* A creeper's blast tears the terrain out. The hole is a sphere around the
+   detonation point, hollowed through game_set_block so sand falls, leaves
+   decay and a trunk's canopy follows the trunk — the same follow-ups as a
+   pickaxe. Blocks with no drop value are removed without a drop (air, liquids
+   and the fluid that the explosion itself pushed); the rest breaks like a
+   break, minus the tool, because the blast is not a harvest. */
+static void game_mob_explode(void *ctx, float x, float y, float z,
+                             float radius) {
+    Game *game = (Game *)ctx;
+    if (!game || !game->world || !(radius > 0.0f)) return;
+    const int cx = minenano_floorf(x), cy = minenano_floorf(y),
+              cz = minenano_floorf(z);
+    const int r = (int)(radius + 1.0f);
+    const float r2 = radius * radius;
+    int touched = 0;
+    for (int dx = -r; dx <= r; ++dx) {
+        for (int dy = -r; dy <= r; ++dy) {
+            for (int dz = -r; dz <= r; ++dz) {
+                const float fx = (float)dx + 0.5f, fz = (float)dz + 0.5f;
+                const float fy = (float)dy + 0.5f;
+                if (fx * fx + fy * fy + fz * fz > r2) continue;
+                const int bx = cx + dx, by = cy + dy, bz = cz + dz;
+                if (by < 0 || by >= WORLD_HEIGHT) continue;
+                const uint8_t id = game_block(game, bx, by, bz);
+                if (id == BLOCK_AIR || id == BLOCK_BEDROCK ||
+                    !game_block_is_solid(id))
+                    continue;
+                /* The blast tears, it does not mine: no tier check, no tool
+                   wear, no harvest. Anything that falls out of the hole is a
+                   consequence of the hole, not a reward for it. */
+                if (game_set_block(game, bx, by, bz, BLOCK_AIR) !=
+                    WORLD_ACCESS_OK)
+                    continue;
+                (void)game_set_meta(game, bx, by, bz, 0);
+                emit_break_particles(game, id, bx, by, bz,
+                                     BREAK_PARTICLES_PER_BREAK / 2);
+                touched = 1;
+            }
+        }
+    }
+    if (touched) {
+        game->changed_blocks++;
+        game_mark_persistent_change(game);
+    }
 }
 
 static MobObserver game_mob_observer(Game *game) {
@@ -1489,6 +1837,10 @@ static MobObserver game_mob_observer(Game *game) {
     obs.los_ctx = game;
     obs.drop = game_mob_drop;
     obs.drop_ctx = game;
+    obs.shot = game_mob_shot;
+    obs.shot_ctx = game;
+    obs.explode = game_mob_explode;
+    obs.explode_ctx = game;
     return obs;
 }
 /* Night follows the renderer's sun exactly: sky.c builds the sun direction
@@ -1513,6 +1865,9 @@ static void game_update_mobs(Game *game, float dt) {
     const int hurt = mobs_update(&game->mobs, dt, game->x, game->y, game->z,
                                  game_is_night(game), &terrain, &obs);
     if (hurt > 0) game_damage(game, hurt);
+    /* The flock's second product: laid into the world as an ordinary drop, on
+       its own slow clock so a pen does not fill up in a minute. */
+    egg_lay_tick(game, dt);
 }
 
 static void survival_tick(Game *game, float dt) {
@@ -1570,14 +1925,42 @@ static uint8_t lod1_edit_block(void *context, int x, int y, int z) {
     return BLOCK_AIR;
 }
 
+/* Re-entrancy guard for the settle pass: a falling column writes through
+   game_set_block again, and the column loop already walks the whole stack, so
+   the nested write must not start a second settle. */
+static int world_settle_active = 0;
+
+/* What a write to a cell implies for the cells around it. Everything that
+   removes a block — the hand, fire, decay, a fluid, another fall — arrives
+   here, so sand cannot be left floating by any path, not just the one the
+   player used. */
+static void world_settle_after_write(Game *game, int x, int y, int z,
+                                     uint8_t old_id, uint8_t new_id) {
+    if (world_settle_active) return;
+    world_settle_active = 1;
+    if (!game_block_is_solid(new_id) && y + 1 < WORLD_HEIGHT) {
+        const uint8_t above = game_block(game, x, y + 1, z);
+        if (above == BLOCK_SAND || above == BLOCK_GRAVEL)
+            trigger_sand_gravel_fall(game, x, y + 1, z);
+    }
+    if (block_is_wood(old_id) && !block_is_wood(new_id))
+        trigger_leaf_decay_around(game, x, y, z);
+    world_settle_active = 0;
+}
+
 WorldAccess game_set_block(Game *game, int x, int y, int z, uint8_t id) {
     if (!game || !game->world) return WORLD_ACCESS_ERROR;
+    uint8_t old_id = BLOCK_AIR;
+    (void)world_get_block(game->world, x, y, z, &old_id);
     const WorldAccess result = world_set_block(game->world, x, y, z, id);
     /* Keep the distant representation honest. LOD1 is derived from the seed, so
        without this an edit would never reach it — and the cell that straddles
        the window edge is the first one the raycast enters after the handoff. */
-    if (result == WORLD_ACCESS_OK && game->lod)
-        (void)lod1_apply_edit(game->lod, lod1_edit_block, game, x, y, z);
+    if (result == WORLD_ACCESS_OK) {
+        if (game->lod)
+            (void)lod1_apply_edit(game->lod, lod1_edit_block, game, x, y, z);
+        world_settle_after_write(game, x, y, z, old_id, id);
+    }
     return result;
 }
 
@@ -2148,6 +2531,15 @@ int game_alloc(Game *game) {
     game->furnace_open = 0;
     game->furnace_tick_fraction = 0.0f;
     game->furnace_selection = 0;
+    memset(game->chests, 0, sizeof(game->chests));
+    game->chest_count = 0;
+    game->chest_open = 0;
+    game->chest_selection = 0;
+    memset(game->armor, 0, sizeof(game->armor));
+    game->has_bed_spawn = 0;
+    game->bed_x = game->bed_y = game->bed_z = 0;
+    game->hurt_flash_timer = 0.0f;
+    game->egg_lay_timer = EGG_LAY_INTERVAL;
     game->crafting_open = 0;
     craft_browser_reset(game);
     game->vertical_velocity = 0.0f;
@@ -2195,6 +2587,7 @@ int game_alloc(Game *game) {
     game->regen_timer = 0.0f;
     memset(game->items, 0, sizeof(game->items));
     game->item_count = 0;
+    memset(game->arrows, 0, sizeof(game->arrows));
     memset(game->break_particles, 0, sizeof(game->break_particles));
     /* A fresh session starts mob-free; the first world or load re-seeds. */
     mobs_init(&game->mobs, 0);
@@ -2310,6 +2703,14 @@ int game_new_world(Game *game, uint32_t seed) {
     game->furnace_count = 0;
     game->furnace_open = 0;
     game->furnace_tick_fraction = 0.0f;
+    memset(game->chests, 0, sizeof(game->chests));
+    game->chest_count = 0;
+    game->chest_open = 0;
+    game->chest_selection = 0;
+    memset(game->armor, 0, sizeof(game->armor));
+    game->has_bed_spawn = 0;
+    game->bed_x = game->bed_y = game->bed_z = 0;
+    game->egg_lay_timer = EGG_LAY_INTERVAL;
     game->crafting_open = 0;
     craft_browser_reset(game);
     (void)game_inv_add(game, RECIPE_BLOCK, BLOCK_DIRT, 20);
@@ -2363,6 +2764,7 @@ int game_new_world(Game *game, uint32_t seed) {
     game->regen_timer = 0.0f;
     memset(game->items, 0, sizeof(game->items));
     game->item_count = 0;
+    memset(game->arrows, 0, sizeof(game->arrows));
     memset(game->break_particles, 0, sizeof(game->break_particles));
     /* A new world starts mob-free, seeded by the world so every witness run
        replays the same encounters. */
@@ -2595,14 +2997,24 @@ static uint32_t block_drop_roll(const Game *game, int x, int y, int z) {
 static void wear_tool(Game *game) {
     if (game->game_mode == GAME_MODE_CREATIVE) return;   /* no durability cost */
     if (game->tool_kind == TOOL_NONE || game->pickaxe_durability == 0) return;
-    game->pickaxe_durability--;
-    /* A worn-out tool is gone. Clearing the tier as well as the kind is what
-       lets the HUD and the mining rules read one condition ("no tool") instead
-       of two. */
-    if (game->pickaxe_durability == 0) {
-        game->tool_kind = TOOL_NONE;
-        game->pickaxe_tier = PICKAXE_NONE;
+    /* The wear lands on the hand's own slot, never on a detached counter:
+       the pool stays the single source of every number the screen shows. */
+    const uint8_t focus = game->hotbar_index < 9
+                              ? game->hotbar[game->hotbar_index]
+                              : HOTBAR_EMPTY;
+    if (focus < INV_SLOT_LIMIT && game->slots[focus].count > 0 &&
+        game->slots[focus].kind == RECIPE_TOOL &&
+        game->slots[focus].durability > 0)
+        game->slots[focus].durability--;
+    /* A worn-out tool is gone: the slot empties (with a sentence, not
+       silence) and the hand re-derives to empty. */
+    if (focus < INV_SLOT_LIMIT && game->slots[focus].count > 0 &&
+        game->slots[focus].kind == RECIPE_TOOL &&
+        game->slots[focus].durability == 0) {
+        inv_clear_slot(game->slots, focus);
+        game_notify(game, STATUS_TOOL_BROKE);
     }
+    game_sync_hand(game);
 }
 
 static FurnaceEntity *furnace_at(Game *game, int x, int y, int z, int create) {
@@ -2761,16 +3173,16 @@ static void furnace_tick(Game *game, float dt) {
             if (block == BLOCK_FURNACE && f->burn_ticks) {
                 (void)game_set_block(game, f->x, f->y, f->z, BLOCK_LIT_FURNACE);
                 ++game->changed_blocks;
-                mark_persistent_change(game);
+                game_mark_persistent_change(game);
             } else if (block == BLOCK_LIT_FURNACE && !f->burn_ticks) {
                 (void)game_set_block(game, f->x, f->y, f->z, BLOCK_FURNACE);
                 ++game->changed_blocks;
-                mark_persistent_change(game);
+                game_mark_persistent_change(game);
             }
             if (f->burn_ticks != old_burn || f->cook_ticks != old_cook ||
                 f->input_count != old_input || f->fuel_count != old_fuel ||
                 f->output_count != old_output)
-                mark_persistent_change(game);
+                game_mark_persistent_change(game);
         }
     }
 }
@@ -2940,6 +3352,7 @@ typedef enum {
     INTERACT_NO_TARGET,     /* nothing in reach */
     INTERACT_BLOCKED,       /* the player's own body is in the way */
     INTERACT_NO_STOCK,      /* survival, and the selected stack is empty */
+    INTERACT_NOT_BLOCK,     /* the hand holds a tool, food or nothing */
     INTERACT_REFUSED        /* occupied, outside the world, not placeable */
 } InteractResult;
 
@@ -2967,8 +3380,178 @@ static uint8_t placement_status(InteractResult result) {
         case INTERACT_NO_TARGET: return STATUS_NOTHING_TO_BUILD_ON;
         case INTERACT_BLOCKED: return STATUS_TOO_CLOSE;
         case INTERACT_NO_STOCK: return STATUS_NO_BLOCKS_LEFT;
+        case INTERACT_NOT_BLOCK: return STATUS_NO_BLOCK_IN_HAND;
         default: return STATUS_CANNOT_PLACE;
     }
+}
+
+static void trigger_sand_gravel_fall(Game *game, int x, int start_y, int z) {
+    if (!game || !game->world) return;
+    for (int y = start_y; y < WORLD_HEIGHT; ++y) {
+        const uint8_t id = game_block(game, x, y, z);
+        if (id != BLOCK_SAND && id != BLOCK_GRAVEL) break;
+        int target_y = y;
+        while (target_y > 0) {
+            const uint8_t below = game_block(game, x, target_y - 1, z);
+            if (below == BLOCK_AIR || below == BLOCK_WATER || below == BLOCK_FLOWING_WATER ||
+                below == BLOCK_STATIONARY_LAVA || below == BLOCK_FLOWING_LAVA ||
+                below == BLOCK_TALL_GRASS || below == BLOCK_DANDELION || below == BLOCK_ROSE) {
+                target_y--;
+            } else {
+                break;
+            }
+        }
+        if (target_y != y) {
+            (void)game_set_block(game, x, y, z, BLOCK_AIR);
+            (void)game_set_meta(game, x, y, z, 0);
+            (void)game_set_block(game, x, target_y, z, id);
+            (void)game_set_meta(game, x, target_y, z, 0);
+            game->changed_blocks++;
+            game_mark_persistent_change(game);
+        }
+    }
+}
+
+/* block_is_leaf() and block_is_wood() live in game.h: the deferred world
+   simulation asks the same question, and one definition is the only way
+   "what counts as a trunk" cannot drift between the rules that fell a tree
+   and the rules that let its canopy rot. */
+
+static int leaf_has_wood_near(const Game *game, int x, int y, int z, int r) {
+    for (int dx = -r; dx <= r; ++dx) {
+        for (int dz = -r; dz <= r; ++dz) {
+            for (int dy = -r; dy <= r; ++dy) {
+                const uint8_t b = game_block(game, x + dx, y + dy, z + dz);
+                if (block_is_wood(b)) return 1;
+            }
+        }
+    }
+    return 0;
+}
+
+static void trigger_leaf_decay_around(Game *game, int x, int y, int z) {
+    if (!game || !game->world) return;
+    for (int dx = -4; dx <= 4; ++dx) {
+        for (int dz = -4; dz <= 4; ++dz) {
+            for (int dy = -3; dy <= 4; ++dy) {
+                const int lx = x + dx;
+                const int ly = y + dy;
+                const int lz = z + dz;
+                if (ly < 0 || ly >= WORLD_HEIGHT) continue;
+                const uint8_t b = game_block(game, lx, ly, lz);
+                if (block_is_leaf(b) && !leaf_has_wood_near(game, lx, ly, lz, 4)) {
+                    (void)game_set_block(game, lx, ly, lz, BLOCK_AIR);
+                    (void)game_set_meta(game, lx, ly, lz, 0);
+                    const uint32_t roll = block_drop_roll(game, lx, ly, lz);
+                    if (game->game_mode == GAME_MODE_SURVIVAL) {
+                        if ((roll % 20u) == 0u) {
+                            (void)game_spawn_item(game, RECIPE_BLOCK, BLOCK_SAPLING, 1,
+                                                  (float)lx + 0.5f, (float)ly + 0.5f, (float)lz + 0.5f);
+                        } else if (((roll >> 8) % 200u) == 0u) {
+                            (void)game_spawn_item(game, RECIPE_MATERIAL, ITEM_APPLE, 1,
+                                                  (float)lx + 0.5f, (float)ly + 0.5f, (float)lz + 0.5f);
+                        }
+                    }
+                    game->changed_blocks++;
+                    game_mark_persistent_change(game);
+                }
+            }
+        }
+    }
+}
+
+static ChestEntity *game_chest_at(Game *game, int x, int y, int z, int create) {
+    if (!game) return NULL;
+    for (uint8_t i = 0; i < game->chest_count; ++i) {
+        if (game->chests[i].x == (int16_t)x &&
+            game->chests[i].y == (int16_t)y &&
+            game->chests[i].z == (int16_t)z) {
+            return &game->chests[i];
+        }
+    }
+    if (!create || game->chest_count >= CHEST_ENTITY_LIMIT) return NULL;
+    ChestEntity *c = &game->chests[game->chest_count++];
+    memset(c, 0, sizeof(*c));
+    c->x = (int16_t)x;
+    c->y = (int16_t)y;
+    c->z = (int16_t)z;
+    return c;
+}
+
+const ChestEntity *game_get_chest_at(const Game *game, int x, int y, int z) {
+    if (!game) return NULL;
+    for (uint8_t i = 0; i < game->chest_count; ++i) {
+        if (game->chests[i].x == (int16_t)x &&
+            game->chests[i].y == (int16_t)y &&
+            game->chests[i].z == (int16_t)z) {
+            return &game->chests[i];
+        }
+    }
+    return NULL;
+}
+
+static uint8_t game_held_material(const Game *game) {
+    if (!game || game->hotbar_index >= 9) return 0xff;
+    const uint8_t focus = game->hotbar[game->hotbar_index];
+    if (focus < INV_SLOT_LIMIT && game->slots[focus].count > 0 &&
+        game->slots[focus].kind == RECIPE_MATERIAL) {
+        return game->slots[focus].id;
+    }
+    return 0xff;
+}
+
+static int item_is_armor(uint8_t item_id) {
+    return item_id >= ITEM_LEATHER_HELMET && item_id <= ITEM_DIAMOND_BOOTS;
+}
+
+static int armor_slot_for(uint8_t item_id) {
+    if (item_id == ITEM_LEATHER_HELMET || item_id == ITEM_IRON_HELMET || item_id == ITEM_DIAMOND_HELMET) return 0;
+    if (item_id == ITEM_LEATHER_CHESTPLATE || item_id == ITEM_IRON_CHESTPLATE || item_id == ITEM_DIAMOND_CHESTPLATE) return 1;
+    if (item_id == ITEM_LEATHER_LEGGINGS || item_id == ITEM_IRON_LEGGINGS || item_id == ITEM_DIAMOND_LEGGINGS) return 2;
+    if (item_id == ITEM_LEATHER_BOOTS || item_id == ITEM_IRON_BOOTS || item_id == ITEM_DIAMOND_BOOTS) return 3;
+    return -1;
+}
+
+/* Materials the hand can hold and USE: a bow or a bucket is not a placeable
+   block, so the place button means "use the item" while one is focused. These
+   are the only material ids a hotbar shortcut may reference (game_hotbar_bind),
+   the only ones game_held_material returns for an action, and — exported — the
+   one rule the save loader and the hotbar renderer use to decide whether a
+   shortcut is live. Three copies of this list used to exist; they drift the
+   moment a fourth item is added, so there is one now. */
+int game_item_is_hand_item(uint8_t item_id) {
+    return item_id == ITEM_BOW || item_id == ITEM_BUCKET ||
+           item_id == ITEM_WATER_BUCKET || item_id == ITEM_LAVA_BUCKET ||
+           /* An egg is thrown and a milk bucket is drunk: both are "use the
+              item", neither places a block. */
+           item_id == ITEM_EGG || item_id == ITEM_MILK_BUCKET;
+}
+
+static int armor_defense_points(uint8_t item_id) {
+    switch (item_id) {
+    case ITEM_LEATHER_HELMET: return 1;
+    case ITEM_LEATHER_CHESTPLATE: return 3;
+    case ITEM_LEATHER_LEGGINGS: return 2;
+    case ITEM_LEATHER_BOOTS: return 1;
+    case ITEM_IRON_HELMET: return 2;
+    case ITEM_IRON_CHESTPLATE: return 6;
+    case ITEM_IRON_LEGGINGS: return 5;
+    case ITEM_IRON_BOOTS: return 2;
+    case ITEM_DIAMOND_HELMET: return 3;
+    case ITEM_DIAMOND_CHESTPLATE: return 8;
+    case ITEM_DIAMOND_LEGGINGS: return 6;
+    case ITEM_DIAMOND_BOOTS: return 3;
+    default: return 0;
+    }
+}
+
+int game_armor_defense_total(const Game *game) {
+    if (!game) return 0;
+    int total = 0;
+    for (int i = 0; i < 4; ++i) {
+        total += armor_defense_points(game->armor[i]);
+    }
+    return total;
 }
 
 static void break_target(Game *game) {
@@ -3012,15 +3595,17 @@ static void break_target(Game *game) {
                drop rules say nothing comes out. Gated ores and obsidian stay
                intact — break_will_remove already sent those back above. */
             remove_door_pair(game, hx, hy, hz);
+            /* The write itself owns the follow-ups: sand above falls and a
+               felled trunk's canopy decays inside game_set_block. */
             (void)game_set_block(game, hx, hy, hz, BLOCK_AIR);
             (void)game_set_meta(game, hx, hy, hz, 0);
             emit_break_particles(game, harvested, hx, hy, hz,
                                  BREAK_PARTICLES_PER_BREAK);
             game->held_swing = 1.0f;   /* view-model pulse */
-            game_audio(MINENANO_SOUND_BREAK);
+            game_audio(material_break_sound(harvested));
             wear_tool(game);
             game->changed_blocks++;
-            mark_persistent_change(game);
+            game_mark_persistent_change(game);
             return;
         }
         uint8_t material = 0, material_amount = 0;
@@ -3079,10 +3664,14 @@ static void break_target(Game *game) {
         remove_door_pair(game, hx, hy, hz);
         (void)game_set_block(game, hx, hy, hz, BLOCK_AIR);
         (void)game_set_meta(game, hx, hy, hz, 0);
+        /* game_set_block owns the follow-ups: sand and gravel above a mined
+           cell lose their support and fall, and a felled trunk lets its
+           orphaned canopy decay. Centralised there so every way a block
+           leaves the world (hand, tier-gated, decay, fire) gets the rules. */
         emit_break_particles(game, harvested, hx, hy, hz,
                              BREAK_PARTICLES_PER_BREAK);
         game->held_swing = 1.0f;   /* view-model pulse */
-        game_audio(MINENANO_SOUND_BREAK);
+        game_audio(material_break_sound(harvested));
         const float drop_x = (float)hx + 0.5f;
         const float drop_y = (float)hy + 0.5f;
         const float drop_z = (float)hz + 0.5f;
@@ -3105,7 +3694,7 @@ static void break_target(Game *game) {
         }
         wear_tool(game);
         game->changed_blocks++;
-        mark_persistent_change(game);
+        game_mark_persistent_change(game);
         return;
     }
 }
@@ -3198,7 +3787,7 @@ static InteractResult place_target(Game *game) {
         game->held_swing = 1.0f;
         game->changed_blocks++;
         game_audio(MINENANO_SOUND_PLACE);
-        mark_persistent_change(game);
+        game_mark_persistent_change(game);
         return INTERACT_OK;
     }
     if (face_top && hit_id == BLOCK_FARMLAND &&
@@ -3215,7 +3804,7 @@ static InteractResult place_target(Game *game) {
         game->held_swing = 1.0f;
         game->changed_blocks++;
         game_audio(MINENANO_SOUND_PLACE);
-        mark_persistent_change(game);
+        game_mark_persistent_change(game);
         return INTERACT_OK;
     }
     /* Snow stacking: snow onto snow thickens the hit cell instead of filling
@@ -3242,7 +3831,7 @@ static InteractResult place_target(Game *game) {
                                        game->selected_block, 1);
             game->held_swing = 1.0f;
             game->changed_blocks++;
-            mark_persistent_change(game);
+            game_mark_persistent_change(game);
             return INTERACT_OK;
         }
     }
@@ -3254,6 +3843,11 @@ static InteractResult place_target(Game *game) {
                                 game->z - PLAYER_RADIUS < (float)(lz + 1) &&
                                 head > (float)ly && feet < (float)(ly + 1);
     if (overlaps_player) return INTERACT_BLOCKED;
+    /* The hand rule: only a held block stack places. Hoe tilling and seed
+       planting above already ran on their own rules; everything below spends
+       the selection, so a tool, food or empty hand stops here with its own
+       sentence instead of spending a stale block. */
+    if (game->selected_block == BLOCK_AIR) return INTERACT_NOT_BLOCK;
     if (!game_block_is_placeable(game->selected_block))
         return INTERACT_REFUSED;
     if (!creative_place &&
@@ -3281,12 +3875,31 @@ static InteractResult place_target(Game *game) {
             (void)game_set_meta(game, lx, ly + 1, lz,
                                 (uint8_t)(meta | SHAPE_META_DOOR_UPPER));
     }
-    /* Creative has unlimited blocks; survival consumes one from the pool. */
-    if (!creative_place)
-        (void)game_inv_remove(game, RECIPE_BLOCK, game->selected_block, 1);
+    /* Sand and gravel obey gravity the moment they are placed: a falling block
+       set into mid-air drops to its support on the same press. */
+    if (game->selected_block == BLOCK_SAND ||
+        game->selected_block == BLOCK_GRAVEL)
+        trigger_sand_gravel_fall(game, lx, ly, lz);
+    /* Creative has unlimited blocks; survival consumes one from the hand's
+       own slot, so the stack the bar shows is the stack that shrinks. The
+       pool-wide fallback only runs when the hand desynced (never through
+       the verbs, which all sync) and keeps the spend honest regardless. */
+    if (!creative_place) {
+        const uint8_t focus = game->hotbar_index < 9
+                                  ? game->hotbar[game->hotbar_index]
+                                  : HOTBAR_EMPTY;
+        if (focus < INV_SLOT_LIMIT && game->slots[focus].count > 0 &&
+            game->slots[focus].kind == RECIPE_BLOCK &&
+            game->slots[focus].id == game->selected_block)
+            game->slots[focus].count--;
+        else
+            (void)game_inv_remove(game, RECIPE_BLOCK, game->selected_block,
+                                   1);
+        game_sync_hand(game);
+    }
     game->held_swing = 1.0f;   /* view-model pulse */
     game->changed_blocks++;
-    mark_persistent_change(game);
+    game_mark_persistent_change(game);
     return INTERACT_OK;
 }
 
@@ -3551,7 +4164,48 @@ static uint32_t navigation_repeat(Game *game, uint32_t held, uint32_t pressed,
 
 /* Defined with the inventory screen below; the cycler repairs a consumed
    focus through it. */
-static void inventory_ensure_selection(Game *game);
+static void inventory_cursor_move(Game *game, int delta);
+
+/* The hand, derived. The focused hotbar shortcut names one pool slot and
+   that slot's content is the hand: a tool slot means the tool (cache synced
+   from the slot, placement id cleared so a pickaxe can never place dirt), a
+   block stack means the block (tool cache cleared), anything else — food,
+   empty, unbound — means neither. Creative keeps a virtual selection made
+   from the catalog (placement without stock), so there an empty hand leaves
+   selected_block alone; survival has no thin-air placement, so it clears.
+   Callers: every path that changes the hand instead of touching the cache. */
+void game_sync_hand(Game *game) {
+    if (!game) return;
+    const uint8_t old_tool = game->tool_kind;
+    const uint8_t old_tier = game->pickaxe_tier;
+    const uint8_t old_selected = game->selected_block;
+    const uint8_t focus =
+        game->hotbar_index < 9 ? game->hotbar[game->hotbar_index] : HOTBAR_EMPTY;
+    const int live = focus < INV_SLOT_LIMIT && game->slots[focus].count > 0;
+    if (live && game->slots[focus].kind == RECIPE_TOOL) {
+        const InvSlot *slot = &game->slots[focus];
+        game->tool_kind = TOOL_OUTPUT_KIND(slot->id);
+        game->pickaxe_tier = TOOL_OUTPUT_TIER(slot->id);
+        game->pickaxe_durability = slot->durability;
+        game->selected_block = BLOCK_AIR;
+    } else {
+        game->tool_kind = TOOL_NONE;
+        game->pickaxe_tier = PICKAXE_NONE;
+        game->pickaxe_durability = 0;
+        if (live && game->slots[focus].kind == RECIPE_BLOCK)
+            game->selected_block = game->slots[focus].id;
+        else if (game->game_mode != GAME_MODE_CREATIVE)
+            game->selected_block = BLOCK_AIR;
+    }
+    /* Beta item-name popup: any hand change re-arms a short label window.
+       The frame timer still watches selected_block for the catalog's virtual
+       selections, which never pass through here. */
+    if (game->tool_kind != old_tool || game->pickaxe_tier != old_tier ||
+        game->selected_block != old_selected) {
+        game->label_block = game->selected_block;
+        game->label_timer = 2.5f;
+    }
+}
 
 void game_hotbar_reset_default(Game *game) {    if (!game) return;
     int slots = MINENANO_HOTBAR_SLOTS;
@@ -3576,6 +4230,7 @@ void game_hotbar_reset_default(Game *game) {    if (!game) return;
         }
     }
     if (first_live >= 0) game->hotbar_index = (uint8_t)first_live;
+    game_sync_hand(game);
 }
 
 int game_hotbar_assign(Game *game, int slot, uint8_t block) {
@@ -3593,6 +4248,7 @@ int game_hotbar_assign(Game *game, int slot, uint8_t block) {
     game->hotbar[slot] = (uint8_t)found;
     game->hotbar_index = (uint8_t)slot;
     game->selected_block = block;
+    game_sync_hand(game);
     return 1;
 }
 
@@ -3608,17 +4264,22 @@ int game_hotbar_bind(Game *game, int hotbar_slot, int inv_slot) {
     if (!game || hotbar_slot < 0 || hotbar_slot >= 9) return 0;
     if (inv_slot < 0 || inv_slot >= INV_SLOT_LIMIT) return 0;
     const InvSlot *slot = &game->slots[inv_slot];
+    /* The bar holds whatever the pool holds: blocks place, tools work, and
+       only food stays out (it is used from its slot, never held). An empty
+       slot clears the binding (the other direction of the same transfer).
+       The shortcut then tracks that slot for the rest of the session. */
     if (slot->count == 0) {
         game->hotbar[hotbar_slot] = HOTBAR_EMPTY;
         game->hotbar_index = (uint8_t)hotbar_slot;
+        game_sync_hand(game);
         return 1;
     }
-    /* The bar renders blocks (it feeds `selected_block`, the placement id):
-       a material stack has no shortcut to hold. */
-    if (slot->kind != RECIPE_BLOCK) return 0;
+    if (slot->kind != RECIPE_BLOCK && slot->kind != RECIPE_TOOL &&
+        !(slot->kind == RECIPE_MATERIAL && game_item_is_hand_item(slot->id)))
+        return 0;
     game->hotbar[hotbar_slot] = (uint8_t)inv_slot;
     game->hotbar_index = (uint8_t)hotbar_slot;
-    game->selected_block = slot->id;
+    game_sync_hand(game);
     return 1;
 }
 
@@ -3629,28 +4290,17 @@ int game_hotbar_slot(const Game *game, int hotbar_slot) {
 
 void game_hotbar_cycle(Game *game, int direction) {
     if (!game) return;
+    /* Cycle the focus across live shortcuts: any stocked slot (block or
+       tool) is a stop, because each slot has its usability and the hand
+       follows the focus. An empty well is never a stop. */
     int index = game->hotbar_index < 9 ? game->hotbar_index : 0;
-    int in_hotbar = 0;
-    for (int i = 0; i < 9; ++i) {
-        if (game_hotbar_block(game, i) == game->selected_block) {
-            index = i;
-            in_hotbar = 1;
-            break;
-        }
-    }
-    /* The focused slot temporarily shows an inventory selection that is not
-       one of the nine shortcuts. Continue cycling from that visible slot. */
-    if (!in_hotbar) index = direction > 0 ? 9 - 1 : 0;
     for (int attempt = 0; attempt < 9; ++attempt) {
         index = (index + direction + 9) % 9;
-        /* A consumed stack leaves an empty well: skip it in both modes
-           instead of selecting a block with nothing behind it. */
-        if (game_hotbar_block(game, index) >= 0) break;
+        const uint8_t bound = game->hotbar[index];
+        if (bound < INV_SLOT_LIMIT && game->slots[bound].count > 0) break;
     }
     game->hotbar_index = (uint8_t)index;
-    const int shown = game_hotbar_block(game, index);
-    if (shown >= 0) game->selected_block = (uint8_t)shown;
-    else inventory_ensure_selection(game);
+    game_sync_hand(game);
 }
 
 /* Cursor motion on the CATALOG pane: linear over the whole library, wrapping
@@ -3664,11 +4314,13 @@ static void catalog_move(Game *game, int delta) {
     int index = (int)game->catalog_index + delta;
     index = ((index % count) + count) % count;
     game->catalog_index = (uint8_t)index;
+    /* Creative alone selects from the catalog: the virtual selection places
+       without stock. Survival never arms from here — the catalog is
+       consultation only, and the hand follows hotbar slots, not browsing. */
+    if (game->game_mode != GAME_MODE_CREATIVE) return;
     if (game_catalog_kind(index) != RECIPE_BLOCK) return;
     const uint8_t id = (uint8_t)game_catalog_id(index);
-    if (game->game_mode == GAME_MODE_CREATIVE ||
-        game_inv_count(game, RECIPE_BLOCK, id) > 0)
-        game->selected_block = id;
+    game->selected_block = id;
 }
 
 /* Cursor motion on the INVENTORY pane: a 9-wide grid of the 36 slots,
@@ -3678,18 +4330,6 @@ static void inventory_cursor_move(Game *game, int delta) {
     index = ((index % INV_SLOT_LIMIT) + INV_SLOT_LIMIT) % INV_SLOT_LIMIT;
     game->inv_cursor = (uint8_t)index;
     inventory_sync_mark(game);
-}
-
-static void inventory_ensure_selection(Game *game) {
-    if (game->game_mode == GAME_MODE_CREATIVE) return;   /* any block is fine */
-    if (game_inv_count(game, RECIPE_BLOCK, game->selected_block) > 0) return;
-    for (int i = 0; i < MINENANO_BLOCK_COUNT; ++i) {
-        const uint8_t candidate = MINENANO_BLOCK_LIST[i];
-        if (game_inv_count(game, RECIPE_BLOCK, candidate) > 0) {
-            game->selected_block = candidate;
-            return;
-        }
-    }
 }
 
 /* ------------------------------------------------------------------------- */
@@ -3769,7 +4409,18 @@ int game_inv_mark(Game *game, int slot) {
         inv_swap_slots(game->slots, source, slot);
         game->inv_source = INV_SOURCE_NONE;
         game_notify(game, STATUS_MOVED);
-        mark_persistent_change(game);
+        game_mark_persistent_change(game);
+        game_sync_hand(game);
+        return 1;
+    }
+    if (same && src->kind == RECIPE_TOOL) {
+        /* Two identical tools never merge (cap 1): MOVE exchanges their wear
+           instead of refusing, so sorting tools feels like sorting blocks. */
+        inv_swap_slots(game->slots, source, slot);
+        game->inv_source = INV_SOURCE_NONE;
+        game_notify(game, STATUS_MOVED);
+        game_mark_persistent_change(game);
+        game_sync_hand(game);
         return 1;
     }
     const unsigned want = src->count;
@@ -3780,7 +4431,8 @@ int game_inv_mark(Game *game, int slot) {
     }
     if (game->slots[source].count == 0) game->inv_source = INV_SOURCE_NONE;
     game_notify(game, STATUS_MOVED);
-    mark_persistent_change(game);
+    game_mark_persistent_change(game);
+    game_sync_hand(game);
     return 1;
 }
 
@@ -3796,6 +4448,12 @@ int game_inv_split(Game *game, int slot) {
     const int source = game->inv_source;
     InvSlot *src = &game->slots[source];
     InvSlot *dst = &game->slots[slot];
+    /* Tools do not split: half of an unstackable tool is not a thing, and
+       silently moving the whole tool would lie about what SPLIT does. */
+    if (src->kind == RECIPE_TOOL) {
+        game_notify(game, STATUS_CANNOT_MOVE);
+        return 0;
+    }
     if (dst->count > 0 &&
         (dst->kind != src->kind || dst->id != src->id)) {
         game_notify(game, STATUS_CANNOT_MOVE);
@@ -3809,7 +4467,8 @@ int game_inv_split(Game *game, int slot) {
         return 0;
     }
     game_notify(game, STATUS_SPLIT);
-    mark_persistent_change(game);
+    game_mark_persistent_change(game);
+    game_sync_hand(game);
     return 1;
 }
 
@@ -3824,24 +4483,36 @@ int game_inv_drop(Game *game, int slot) {
     }
     /* Pointed at the marked slot: the whole stack goes. Anywhere else: one
        item, so the common case (shedding a surplus) is one press and the
-       destructive one (emptying a stack) is deliberate. */
+       destructive one (emptying a stack) is deliberate. Tools go whole or
+       not at all — one press, one tool — and a worn tool drops worn. */
     const int whole = game->inv_source == (uint8_t)slot;
     const uint8_t kind = s->kind, id = s->id;
-    const uint8_t take = (uint8_t)(whole ? s->count : 1);
+    const uint8_t take = (uint8_t)(whole || kind == RECIPE_TOOL ? s->count : 1);
+    const uint16_t worn = s->durability;
     const float fx = sinf(game->yaw), fz = cosf(game->yaw);
     s->count = (uint8_t)(s->count - take);
-    if (s->count == 0) game->inv_source = INV_SOURCE_NONE;
-    if (!game_spawn_item(game, kind, id, take,
-                         game->x + fx * 1.5f,
-                         game->y - PLAYER_EYE_HEIGHT + 1.2f,
-                         game->z + fz * 1.5f)) {
+    if (s->count == 0) {
+        game->inv_source = INV_SOURCE_NONE;
+        s->durability = 0;
+    }
+    const float drop_x = game->x + fx * 1.5f;
+    const float drop_y = game->y - PLAYER_EYE_HEIGHT + 1.2f;
+    const float drop_z = game->z + fz * 1.5f;
+    const int spawned =
+        kind == RECIPE_TOOL
+            ? game_spawn_item_worn(game, kind, id, take, drop_x, drop_y,
+                                   drop_z, worn)
+            : game_spawn_item(game, kind, id, take, drop_x, drop_y, drop_z);
+    if (!spawned) {
         /* The world has no entity slot for it: put it back. A drop that
            fails must never destroy the stack. */
         s->count = (uint8_t)(s->count + take);
+        s->durability = worn;
         game_notify(game, STATUS_CANNOT_MOVE);
         return 0;
     }
-    mark_persistent_change(game);
+    game_mark_persistent_change(game);
+    game_sync_hand(game);
     game_notify(game, STATUS_DROPPED);
     return 1;
 }
@@ -3860,9 +4531,10 @@ int game_inv_equip(Game *game, int slot) {
         game_notify(game, STATUS_UNBOUND);
         return 0;
     }
-    if (game->slots[slot].kind != RECIPE_BLOCK) {
-        /* Materials have no shortcut: the bar drives placement, and an icon
-           that cannot be placed would promise something the game cannot do. */
+    if (game->slots[slot].kind != RECIPE_BLOCK &&
+        game->slots[slot].kind != RECIPE_TOOL) {
+        /* Food stays out: it is used from its slot, never held. The bar
+           holds what the hand can work — blocks to place, tools to work. */
         game_notify(game, STATUS_CANNOT_MOVE);
         return 0;
     }
@@ -3879,11 +4551,31 @@ int game_inv_use(Game *game, int slot) {
     inventory_sync_mark(game);
     game->inv_cursor = (uint8_t)slot;
     InvSlot *s = &game->slots[slot];
+    /* Armor is worn from its slot: Y equips the pointed piece into its body
+       slot, swapping whatever was already there back into the pool (or the
+       ground if the pool is full, so a piece is never lost). This is the one
+       use verb armor has; food below is the other. */
+    if (s->count > 0 && s->kind == RECIPE_MATERIAL && item_is_armor(s->id)) {
+        const int body = armor_slot_for(s->id);
+        const uint8_t old = game->armor[body];
+        game->armor[body] = s->id;
+        if (old != 0 &&
+            game_inv_add(game, RECIPE_MATERIAL, old, 1) != 0)
+            (void)game_spawn_item(game, RECIPE_MATERIAL, old, 1, game->x,
+                                  game->y - PLAYER_EYE_HEIGHT + 1.2f, game->z);
+        s->count = (uint8_t)(s->count - 1);
+        if (s->count == 0) inventory_sync_mark(game);
+        game_mark_persistent_change(game);
+        game_sync_hand(game);
+        game_notify(game, STATUS_ARMOR_EQUIPPED);
+        return 1;
+    }
     uint8_t heal = 0;
     if (s->count > 0 && s->kind == RECIPE_MATERIAL) {
         if (s->id == ITEM_APPLE) heal = APPLE_HEAL;
         else if (s->id == ITEM_BREAD) heal = BREAD_HEAL;
         else if (s->id == ITEM_PORK) heal = PORK_HEAL;
+        else if (s->id == ITEM_MILK_BUCKET) heal = MILK_HEAL;
     }
     if (heal == 0 || game->health >= MAX_PLAYER_HEALTH) {
         game_notify(game, STATUS_NOTHING_TO_EAT);
@@ -3898,8 +4590,279 @@ int game_inv_use(Game *game, int slot) {
         if (healed > MAX_PLAYER_HEALTH) healed = MAX_PLAYER_HEALTH;
         game->health = (uint8_t)healed;
     }
-    mark_persistent_change(game);
+    game_mark_persistent_change(game);
+    game_sync_hand(game);
     game_notify(game, STATUS_ATE);
+    return 1;
+}
+
+/* ------------------------------------------------------------------------- */
+/* Chest storage                                                             */
+/* ------------------------------------------------------------------------- */
+/*
+   A chest is the classic two-grid screen: the 18 chest slots on top, the
+   player's own 36-slot pool underneath, and ONE cursor that walks all 54
+   positions of the combined view. That is what makes a chest usable with the
+   same three verbs the inventory pane already taught — A to mark and move (the
+   direction falls out of where the mark and the cursor are), L+X to split,
+   L+A to drop — instead of a whole second vocabulary. The chest slots live in
+   the ChestEntity pool, the pool slots in Game.slots, so a two-slot transfer
+   helper works across the two arrays without copying either.
+
+   `chest_open` stores which chest is open as index+1 (0 = closed); the pool
+   index space is derived, never stored, so a chest can never point at a pool
+   slot that moved. A chest record is created lazily when one is first opened
+   or a stack is stored in it, and lives in the M16-sized ChestEntity pool that
+   region files persist beside the blocks. */
+#define CHEST_VIEW_SLOTS (CHEST_SLOT_COUNT + INV_SLOT_LIMIT)
+
+const ChestEntity *game_open_chest(const Game *game) {
+    if (!game || game->chest_open == 0) return NULL;
+    const int index = (int)game->chest_open - 1;
+    if (index < 0 || index >= game->chest_count) return NULL;
+    return &game->chests[index];
+}
+
+int game_chest_view_slots(void) { return CHEST_VIEW_SLOTS; }
+
+static InvSlot *chest_view_slot(Game *game, int index) {
+    if (index < 0 || index >= CHEST_VIEW_SLOTS) return NULL;
+    if (index < CHEST_SLOT_COUNT) {
+        if (game->chest_open == 0) return NULL;
+        const int ci = (int)game->chest_open - 1;
+        if (ci < 0 || ci >= game->chest_count) return NULL;
+        return &game->chests[ci].slots[index];
+    }
+    return &game->slots[index - CHEST_SLOT_COUNT];
+}
+
+/* Move up to `amount` from src to dst across the two arrays. Empty takes the
+   stack (capped at one full stack), a matching stack merges up to the cap, a
+   different stack refuses (the caller swaps). Durability rides along so a
+   worn tool stored in a chest is not repaired. Mirrors inv_transfer, which it
+   cannot call because the two slots are not in the same array. */
+static unsigned chest_transfer_slots(InvSlot *src, InvSlot *dst,
+                                     unsigned amount) {
+    if (!src || !dst || src == dst || src->count == 0 || amount == 0)
+        return 0;
+    const uint8_t kind = src->count ? src->kind : dst->kind;
+    unsigned cap = inv_stack_limit(kind);
+    if (cap == 0) return 0;
+    unsigned moved = src->count < amount ? src->count : amount;
+    if (dst->count == 0) {
+        if (moved > cap) moved = cap;
+        dst->kind = src->kind;
+        dst->id = src->id;
+        dst->count = (uint8_t)moved;
+        dst->durability = src->durability;
+    } else if (dst->kind == src->kind && dst->id == src->id) {
+        const unsigned room = cap - dst->count;
+        if (moved > room) moved = room;
+        dst->count = (uint8_t)(dst->count + moved);
+    } else {
+        return 0;
+    }
+    src->count = (uint8_t)(src->count - moved);
+    if (src->count == 0) src->durability = 0;
+    return moved;
+}
+
+static void chest_swap(InvSlot *a, InvSlot *b) {
+    const InvSlot tmp = *a;
+    *a = *b;
+    *b = tmp;
+}
+
+/* A stale mark (the chest slot emptied underneath it) would move something the
+   player did not pick, so the mark is dropped exactly as the inventory pane's
+   is. */
+static void chest_sync_mark(Game *game) {
+    if (game->chest_selection >= CHEST_VIEW_SLOTS) game->chest_selection = 0;
+    if (game->inv_source == INV_SOURCE_NONE) return;
+    const InvSlot *s = chest_view_slot(game, game->inv_source);
+    if (!s || s->count == 0) game->inv_source = INV_SOURCE_NONE;
+}
+
+static void chest_view_move(Game *game, int delta) {
+    int index = (int)game->chest_selection + delta;
+    index = ((index % CHEST_VIEW_SLOTS) + CHEST_VIEW_SLOTS) % CHEST_VIEW_SLOTS;
+    game->chest_selection = (uint8_t)index;
+    chest_sync_mark(game);
+}
+
+static int chest_view_mark(Game *game, int index) {
+    InvSlot *dst = chest_view_slot(game, index);
+    if (!dst) return 0;
+    game->chest_selection = (uint8_t)index;
+    chest_sync_mark(game);
+    if (game->inv_source == INV_SOURCE_NONE) {
+        if (dst->count == 0) {
+            game_notify(game, STATUS_SELECT_SLOT);
+            return 0;
+        }
+        game->inv_source = (uint8_t)index;
+        game_notify(game, STATUS_SELECTED);
+        return 0;
+    }
+    if (game->inv_source == (uint8_t)index) {
+        game->inv_source = INV_SOURCE_NONE;
+        return 0;
+    }
+    InvSlot *src = chest_view_slot(game, game->inv_source);
+    if (!src) {
+        game->inv_source = INV_SOURCE_NONE;
+        return 0;
+    }
+    const int same =
+        dst->count > 0 && dst->kind == src->kind && dst->id == src->id;
+    if (dst->count > 0 && (!same || src->kind == RECIPE_TOOL)) {
+        chest_swap(src, dst);
+        game->inv_source = INV_SOURCE_NONE;
+        game_notify(game, STATUS_MOVED);
+        game_mark_persistent_change(game);
+        game_sync_hand(game);
+        return 1;
+    }
+    const unsigned moved = chest_transfer_slots(src, dst, src->count);
+    if (moved == 0) {
+        /* A full destination: name the chest when that is what is full, so
+           "the chest is full" reads differently from a generic refusal. */
+        game_notify(game, index < CHEST_SLOT_COUNT ? STATUS_CHEST_FULL
+                                                   : STATUS_CANNOT_MOVE);
+        return 0;
+    }
+    if (src->count == 0) game->inv_source = INV_SOURCE_NONE;
+    game_notify(game, STATUS_MOVED);
+    game_mark_persistent_change(game);
+    game_sync_hand(game);
+    return 1;
+}
+
+static int chest_view_split(Game *game, int index) {
+    InvSlot *dst = chest_view_slot(game, index);
+    if (!dst) return 0;
+    game->chest_selection = (uint8_t)index;
+    chest_sync_mark(game);
+    if (game->inv_source == INV_SOURCE_NONE ||
+        game->inv_source == (uint8_t)index) {
+        game_notify(game, STATUS_SELECT_SLOT);
+        return 0;
+    }
+    InvSlot *src = chest_view_slot(game, game->inv_source);
+    if (!src || src->kind == RECIPE_TOOL) {
+        game_notify(game, STATUS_CANNOT_MOVE);
+        return 0;
+    }
+    if (dst->count > 0 &&
+        (dst->kind != src->kind || dst->id != src->id)) {
+        game_notify(game, STATUS_CANNOT_MOVE);
+        return 0;
+    }
+    const unsigned half = (unsigned)((src->count + 1u) / 2u);
+    const unsigned moved = chest_transfer_slots(src, dst, half);
+    if (moved == 0) {
+        game_notify(game, STATUS_CANNOT_MOVE);
+        return 0;
+    }
+    game_notify(game, STATUS_SPLIT);
+    game_mark_persistent_change(game);
+    game_sync_hand(game);
+    return 1;
+}
+
+static int chest_view_drop(Game *game, int index) {
+    InvSlot *s = chest_view_slot(game, index);
+    if (!s || s->count == 0) {
+        game_notify(game, STATUS_NO_BLOCKS_LEFT);
+        return 0;
+    }
+    game->chest_selection = (uint8_t)index;
+    const int whole = game->inv_source == (uint8_t)index;
+    const uint8_t kind = s->kind, id = s->id;
+    const uint8_t take =
+        (uint8_t)(whole || kind == RECIPE_TOOL ? s->count : 1);
+    const uint16_t worn = s->durability;
+    const float fx = sinf(game->yaw), fz = cosf(game->yaw);
+    s->count = (uint8_t)(s->count - take);
+    if (s->count == 0) {
+        s->durability = 0;
+        if (game->inv_source == (uint8_t)index) game->inv_source = INV_SOURCE_NONE;
+    }
+    const int spawned =
+        kind == RECIPE_TOOL
+            ? game_spawn_item_worn(game, kind, id, take, game->x + fx * 1.5f,
+                                   game->y - PLAYER_EYE_HEIGHT + 1.2f,
+                                   game->z + fz * 1.5f, worn)
+            : game_spawn_item(game, kind, id, take, game->x + fx * 1.5f,
+                              game->y - PLAYER_EYE_HEIGHT + 1.2f,
+                              game->z + fz * 1.5f);
+    if (!spawned) {
+        s->count = (uint8_t)(s->count + take);
+        s->durability = worn;
+        game_notify(game, STATUS_CANNOT_MOVE);
+        return 0;
+    }
+    game_mark_persistent_change(game);
+    game_sync_hand(game);
+    game_notify(game, STATUS_DROPPED);
+    return 1;
+}
+
+/* Opens the chest at the ray target, creating its record on first use. */
+static void chest_open_target(Game *game) {
+    int hx, hy, hz, lx, ly, lz;
+    if (!game_ray_target(game, &hx, &hy, &hz, &lx, &ly, &lz)) return;
+    if (game_block(game, hx, hy, hz) != BLOCK_CHEST) return;
+    ChestEntity *c = game_chest_at(game, hx, hy, hz, 1);
+    if (!c) {
+        game_notify(game, STATUS_INVENTORY_FULL);
+        return;
+    }
+    game->chest_open = (uint8_t)((c - game->chests) + 1);
+    game->chest_selection = 0;
+    game_inv_cursor_default(game);
+    game->inv_source = INV_SOURCE_NONE;
+    game->nav_repeat_timer = -1.0f;
+    game_mark_persistent_change(game);
+}
+
+/* The chest screen. Returns 1 while it owns the frame. */
+static int game_update_chest_input(Game *game, uint32_t held,
+                                   uint32_t pressed, float dt) {
+    if (!game->chest_open) return 0;
+    if (!game_open_chest(game)) {
+        /* The open chest record vanished (a new world, a load): close. */
+        game->chest_open = 0;
+        return 0;
+    }
+    const uint32_t nav_pressed =
+        pressed | navigation_repeat(game, held, pressed, dt);
+    if (nav_pressed & (INPUT_INVENTORY | INPUT_MENU_CANCEL)) {
+        game->chest_open = 0;
+        game->inv_source = INV_SOURCE_NONE;
+        game->nav_repeat_timer = -1.0f;
+        return 1;
+    }
+    if (nav_pressed & INPUT_FORWARD)
+        chest_view_move(game, -9);
+    else if (nav_pressed & INPUT_BACK)
+        chest_view_move(game, 9);
+    else if (nav_pressed & INPUT_STRAFE_LEFT)
+        chest_view_move(game, -1);
+    else if (nav_pressed & INPUT_STRAFE_RIGHT)
+        chest_view_move(game, 1);
+    if (pressed & INPUT_PLACE) {
+        (void)chest_view_split(game, game->chest_selection);
+        return 1;
+    }
+    if (pressed & INPUT_TOGGLE_INVERT) {
+        (void)chest_view_drop(game, game->chest_selection);
+        return 1;
+    }
+    if (pressed & INPUT_MENU_CONFIRM) {
+        (void)chest_view_mark(game, game->chest_selection);
+        return 1;
+    }
     return 1;
 }
 
@@ -3943,7 +4906,9 @@ int game_catalog_index_of_block(uint8_t block) {
    pane is the caller's choice — INVENTORY from the inventory key, CRAFT from
    the recipe key — but the state around it is not. */
 static void inventory_open_at(Game *game, uint8_t tab) {
-    inventory_ensure_selection(game);
+    /* Re-derive the hand from the focused shortcut: pool edits since the
+       screen last closed (crafting, furnace, drops) may have emptied it. */
+    game_sync_hand(game);
     game->inv_source = INV_SOURCE_NONE;
     game_inv_cursor_default(game);
     game->catalog_index =
@@ -3967,6 +4932,10 @@ static void game_update_frame_timers(Game *game, float dt) {
     }
     if (game->break_cooldown > 0.0f) game->break_cooldown -= dt;
     if (game->place_cooldown > 0.0f) game->place_cooldown -= dt;
+    if (game->hurt_flash_timer > 0.0f) {
+        game->hurt_flash_timer -= dt;
+        if (game->hurt_flash_timer < 0.0f) game->hurt_flash_timer = 0.0f;
+    }
     /* Beta item-name popup: any selection change re-arms a short label window. */
     if (game->selected_block != game->label_block) {
         game->label_block = game->selected_block;
@@ -4185,7 +5154,13 @@ static void game_update_movement(Game *game, uint32_t held, float dt) {
         const uint8_t half = (uint8_t)(game->walk_phase / 3.14159265f);
         if (half != game->step_pip) {
             game->step_pip = half;
-            game_audio(MINENANO_SOUND_STEP);
+            /* The footstep reads what is actually underfoot, so sand hisses
+               and planks knock instead of one generic beep for the world. */
+            const uint8_t ground = game_block(
+                game, minenano_floorf(game->x),
+                minenano_floorf(game->y - PLAYER_EYE_HEIGHT) - 1,
+                minenano_floorf(game->z));
+            game_audio(material_step_sound(ground));
         }
     }
     if (game->walk_phase > 6.2831853f) game->walk_phase -= 6.2831853f;
@@ -4229,6 +5204,375 @@ static void game_update_target(Game *game) {
         game->target_x = -1;
         game->target_y = -1;
         game->target_z = -1;
+    }
+}
+
+/* ------------------------------------------------------------------------- */
+/* Held items: buckets and the bow                                            */
+/* ------------------------------------------------------------------------- */
+/*
+   A bow or a bucket is a material, not a block, so the place button cannot
+   mean "place a block" while one is focused. These two use paths hang off the
+   same press and consume the same cooldown, which is why the hand rule reads
+   as "the hand does what the hand can do" rather than "nothing happened".
+*/
+
+/* Replaces one item in the focused shortcut's slot with another state of the
+   same item: used by the bucket, whose empty and filled forms are two ids in
+   one stack. The new item goes back into the pool, or the ground if the pool
+   is full, so the swap never destroys anything. */
+static int hand_item_swap(Game *game, uint8_t from_id, uint8_t to_id) {
+    const uint8_t focus = game->hotbar_index < 9
+                              ? game->hotbar[game->hotbar_index]
+                              : HOTBAR_EMPTY;
+    if (focus >= INV_SLOT_LIMIT) return 0;
+    InvSlot *slot = &game->slots[focus];
+    if (slot->count == 0 || slot->kind != RECIPE_MATERIAL ||
+        slot->id != from_id)
+        return 0;
+    slot->count = (uint8_t)(slot->count - 1);
+    if (slot->count == 0) memset(slot, 0, sizeof(*slot));
+    if (game_inv_add(game, RECIPE_MATERIAL, to_id, 1) != 0)
+        (void)game_spawn_item(game, RECIPE_MATERIAL, to_id, 1, game->x,
+                              game->y - PLAYER_EYE_HEIGHT + 1.2f, game->z);
+    game_sync_hand(game);
+    return 1;
+}
+
+/* Drinking from the hand: the same consumption and heal the inventory pane's
+   use verb performs, for the one item the place button owns as a drink (a milk
+   bucket). It takes from the focused shortcut only, so a stack parked in the
+   pool is never quietly opened instead of the cup in hand. */
+static int game_drink(Game *game, uint8_t item_id, uint8_t heal) {
+    const uint8_t focus = game->hotbar_index < 9
+                              ? game->hotbar[game->hotbar_index]
+                              : HOTBAR_EMPTY;
+    if (focus >= INV_SLOT_LIMIT) return 0;
+    InvSlot *slot = &game->slots[focus];
+    if (slot->count == 0 || slot->kind != RECIPE_MATERIAL ||
+        slot->id != item_id)
+        return 0;
+    if (game->health >= MAX_PLAYER_HEALTH) {
+        game_notify(game, STATUS_NOTHING_TO_EAT);
+        return 0;
+    }
+    slot->count = (uint8_t)(slot->count - 1);
+    if (slot->count == 0) memset(slot, 0, sizeof(*slot));
+    {
+        unsigned healed = (unsigned)game->health + heal;
+        if (healed > MAX_PLAYER_HEALTH) healed = MAX_PLAYER_HEALTH;
+        game->health = (uint8_t)healed;
+    }
+    game_mark_persistent_change(game);
+    game_sync_hand(game);
+    game_notify(game, STATUS_DRANK);
+    return 1;
+}
+
+/* Fluid probe for the bucket: the targeting ray deliberately walks THROUGH
+   fluids (they are not targetable blocks), so a bucket needs its own march
+   that stops on one. Quarter-block steps up to the same reach; a solid cell
+   ends the search, so a bucket cannot fill through a wall. */
+static int fluid_ray_probe(const Game *game, int *out_x, int *out_y,
+                           int *out_z) {
+    const float dx = sinf(game->yaw) * cosf(game->pitch);
+    const float dy = sinf(game->pitch);
+    const float dz = cosf(game->yaw) * cosf(game->pitch);
+    for (float t = 0.3f; t <= REACH; t += 0.25f) {
+        const int x = minenano_floorf(game->x + dx * t);
+        const int y = minenano_floorf(game->y + dy * t);
+        const int z = minenano_floorf(game->z + dz * t);
+        if (y < 0 || y >= WORLD_HEIGHT) return 0;
+        const uint8_t id = game_block(game, x, y, z);
+        if (block_is_fluid(id)) {
+            *out_x = x;
+            *out_y = y;
+            *out_z = z;
+            return 1;
+        }
+        if (game_block_is_solid(id)) return 0;
+    }
+    return 0;
+}
+
+/* Whether a live cow stands in the crosshair within reach: the bucket's other
+   source. The test is the same forward-cone rule the swing uses (the mob has
+   to be what the player is looking at), on the cow's body centre rather than
+   its feet. */
+static int cow_in_reach(const Game *game) {
+    const float fx = sinf(game->yaw) * cosf(game->pitch);
+    const float fy = sinf(game->pitch);
+    const float fz = cosf(game->yaw) * cosf(game->pitch);
+    for (int i = 0; i < MOB_LIMIT; ++i) {
+        const Mob *mob = mobs_at(&game->mobs, i);
+        if (!mob || mob->kind != MOB_KIND_COW) continue;
+        const float dx = mob->x - game->x;
+        const float dy = (mob->y + mob->height * 0.5f) - game->y;
+        const float dz = mob->z - game->z;
+        const float d2 = dx * dx + dy * dy + dz * dz;
+        if (d2 > REACH * REACH) continue;
+        const float len = sqrtf(d2);
+        if (len < 1.0e-4f) return 1;
+        if ((dx * fx + dy * fy + dz * fz) / len < 0.6f) continue;
+        return 1;
+    }
+    return 0;
+}
+
+/* An empty bucket fills from the fluid the crosshair is on; a full one pours
+   its fluid into the last empty cell before the hit. Both directions consume
+   the source cell, exactly like the era's bucket, and both leave the other
+   form in the hand. */
+static void use_bucket(Game *game) {
+    const uint8_t focus = game->hotbar_index < 9
+                              ? game->hotbar[game->hotbar_index]
+                              : HOTBAR_EMPTY;
+    if (focus >= INV_SLOT_LIMIT) return;
+    const InvSlot *held_slot = &game->slots[focus];
+    if (held_slot->count == 0 || held_slot->kind != RECIPE_MATERIAL) return;
+    const uint8_t item = held_slot->id;
+    int hx, hy, hz, lx, ly, lz;
+    const int has_target = game_ray_target(game, &hx, &hy, &hz, &lx, &ly, &lz);
+    if (item == ITEM_BUCKET) {
+        /* The cow is the bucket's third source: aim at one in reach and the
+           pail comes back with milk, before any fluid is looked for. */
+        if (cow_in_reach(game)) {
+            if (hand_item_swap(game, ITEM_BUCKET, ITEM_MILK_BUCKET))
+                game_notify(game, STATUS_BUCKET_FILLED);
+            return;
+        }
+        /* The fluid march, not the targeting ray: a bucket targets what it can
+           see into, and fluids are invisible to the block ray. */
+        if (!fluid_ray_probe(game, &hx, &hy, &hz)) {
+            game_notify(game, STATUS_NOTHING_TO_BUILD_ON);
+            return;
+        }
+        const uint8_t hit = game_block(game, hx, hy, hz);
+        uint8_t filled = 0;
+        if (hit == BLOCK_WATER || hit == BLOCK_FLOWING_WATER)
+            filled = ITEM_WATER_BUCKET;
+        else if (hit == BLOCK_STATIONARY_LAVA || hit == BLOCK_FLOWING_LAVA)
+            filled = ITEM_LAVA_BUCKET;
+        if (!filled) {
+            game_notify(game, STATUS_CANNOT_PLACE);
+            return;
+        }
+        if (game_set_block(game, hx, hy, hz, BLOCK_AIR) != WORLD_ACCESS_OK) {
+            game_notify(game, STATUS_CANNOT_PLACE);
+            return;
+        }
+        (void)game_set_meta(game, hx, hy, hz, 0);
+        game->changed_blocks++;
+        game_mark_persistent_change(game);
+        if (hand_item_swap(game, ITEM_BUCKET, filled))
+            game_notify(game, STATUS_BUCKET_FILLED);
+        return;
+    }
+    if (item == ITEM_WATER_BUCKET || item == ITEM_LAVA_BUCKET) {
+        if (!has_target || lx < 0 || lx >= WORLD_WIDTH || ly < 1 ||
+            ly >= WORLD_HEIGHT - 1 || lz < 0 || lz >= WORLD_DEPTH ||
+            game_block(game, lx, ly, lz) != BLOCK_AIR) {
+            game_notify(game, STATUS_CANNOT_PLACE);
+            return;
+        }
+        const uint8_t fluid =
+            item == ITEM_LAVA_BUCKET ? BLOCK_STATIONARY_LAVA : BLOCK_WATER;
+        if (game_set_block(game, lx, ly, lz, fluid) != WORLD_ACCESS_OK) {
+            game_notify(game, STATUS_CANNOT_PLACE);
+            return;
+        }
+        (void)game_set_meta(game, lx, ly, lz, 0);
+        game->changed_blocks++;
+        game_mark_persistent_change(game);
+        if (hand_item_swap(game, item, ITEM_BUCKET))
+            game_notify(game, STATUS_BUCKET_POURED);
+        return;
+    }
+}
+
+/* --- Bow and arrows ------------------------------------------------------- */
+
+static void game_spawn_arrow(Game *game) {
+    for (int i = 0; i < ARROW_LIMIT; ++i) {
+        if (game->arrows[i].alive) continue;
+        ArrowEntity *a = &game->arrows[i];
+        const float cos_p = cosf(game->pitch);
+        const float dx = sinf(game->yaw) * cos_p;
+        const float dy = sinf(game->pitch);
+        const float dz = cosf(game->yaw) * cos_p;
+        a->x = game->x + dx * 0.45f;
+        a->y = game->y - 0.12f + dy * 0.45f;
+        a->z = game->z + dz * 0.45f;
+        const float speed = 20.0f;
+        a->vx = dx * speed;
+        a->vy = dy * speed;
+        a->vz = dz * speed;
+        a->age = 0.0f;
+        a->hostile = 0;   /* the player's arrow: ends on a mob, not the body */
+        a->projectile = PROJECTILE_ARROW;
+        a->alive = 1;
+        return;
+    }
+}
+
+/* Fires one arrow from the quiver the pool holds. Returns 0 with no arrows,
+   which the caller reports. */
+static int game_bow_fire(Game *game) {
+    if (game_inv_count(game, RECIPE_MATERIAL, ITEM_ARROW) == 0) return 0;
+    (void)game_inv_remove(game, RECIPE_MATERIAL, ITEM_ARROW, 1);
+    game_spawn_arrow(game);
+    game_sync_hand(game);
+    return 1;
+}
+
+/* One egg, thrown. The same ballistics as an arrow but lighter and slower,
+   which is what makes it arc short and land somewhere the player can see. It
+   never drops back as an item: the pool is the quiver, and an egg that came
+   out of the hand goes back into the world as a chance of a chick. */
+static int game_egg_throw(Game *game) {
+    if (game_inv_count(game, RECIPE_MATERIAL, ITEM_EGG) == 0) return 0;
+    for (int i = 0; i < ARROW_LIMIT; ++i) {
+        if (game->arrows[i].alive) continue;
+        ArrowEntity *a = &game->arrows[i];
+        const float cos_p = cosf(game->pitch);
+        const float dx = sinf(game->yaw) * cos_p;
+        const float dy = sinf(game->pitch);
+        const float dz = cosf(game->yaw) * cos_p;
+        const float speed = 14.0f;
+        a->x = game->x + dx * 0.45f;
+        a->y = game->y - 0.12f + dy * 0.45f;
+        a->z = game->z + dz * 0.45f;
+        a->vx = dx * speed;
+        a->vy = dy * speed;
+        a->vz = dz * speed;
+        a->age = 0.0f;
+        a->hostile = 0;
+        a->projectile = PROJECTILE_EGG;
+        a->alive = 1;
+        (void)game_inv_remove(game, RECIPE_MATERIAL, ITEM_EGG, 1);
+        game_sync_hand(game);
+        return 1;
+    }
+    return 0;
+}
+
+/* Beta's egg: one in eight hatches a chick where it lands. The mob pool is
+   the only thing that can hold a mob, so a hatch takes a free slot exactly
+   the way the spawner does — no new entity type, no allocation, and nothing
+   serialized (the pool is session state). */
+static void egg_hatch(Game *game, float x, float y, float z) {
+    const uint32_t roll = block_drop_roll(game, minenano_floorf(x),
+                                          minenano_floorf(y),
+                                          minenano_floorf(z));
+    if (((roll >> 8) & 7u) != 0u) return;   /* 1 in 8 */
+    for (int i = 0; i < MOB_LIMIT; ++i) {
+        if (game->mobs.mobs[i].alive) continue;
+        mob_setup(&game->mobs.mobs[i], MOB_KIND_CHICKEN, x, y, z);
+        return;
+    }
+}
+
+/* A chicken near the player lays an egg into the world: the roster's second
+   product and the only way a player ever gets one. One roll per interval, so
+   a flock does not flood the pool; the egg itself is an ordinary item entity
+   and is picked up like any other drop. */
+static void egg_lay_tick(Game *game, float dt) {
+    if (game->egg_lay_timer > 0.0f) {
+        game->egg_lay_timer -= dt;
+        return;
+    }
+    game->egg_lay_timer = EGG_LAY_INTERVAL;
+    for (int i = 0; i < MOB_LIMIT; ++i) {
+        const Mob *mob = mobs_at(&game->mobs, i);
+        if (!mob || mob->kind != MOB_KIND_CHICKEN) continue;
+        const float dx = mob->x - game->x, dz = mob->z - game->z;
+        if (dx * dx + dz * dz > 16.0f * 16.0f) continue;
+        (void)game_spawn_item(game, RECIPE_MATERIAL, ITEM_EGG, 1,
+                              mob->x, mob->y + 0.3f, mob->z);
+        return;
+    }
+}
+
+/* Fired arrows: light ballistics with a per-substep collision test, so a fast
+   arrow cannot tunnel through a wall or a body. A solid cell of any shape
+   stops it; a mob's own box takes the hit; either way the arrow is spent and
+   drops back as an item, which is what keeps a quiver finite. An egg stops on
+   the same terrain but never drops: its payload is the hatch above. */
+static void arrows_update(Game *game, float dt) {
+    if (!(dt > 0.0f)) return;
+    const MobObserver obs = game_mob_observer(game);
+    for (int i = 0; i < ARROW_LIMIT; ++i) {
+        ArrowEntity *a = &game->arrows[i];
+        if (!a->alive) continue;
+        a->age += dt;
+        if (a->age >= ARROW_LIFETIME) {
+            a->alive = 0;
+            continue;
+        }
+        a->vy -= 14.0f * dt;
+        const float mx = a->vx * dt, my = a->vy * dt, mz = a->vz * dt;
+        const float len = sqrtf(mx * mx + my * my + mz * mz);
+        int steps = (int)(len / 0.25f) + 1;
+        if (steps > 64) steps = 64;
+        float px = a->x, py = a->y, pz = a->z;
+        int hit = 0;
+        for (int s = 0; s < steps; ++s) {
+            const float t = (float)(s + 1) / (float)steps;
+            const float nx = a->x + mx * t;
+            const float ny = a->y + my * t;
+            const float nz = a->z + mz * t;
+            const int by = minenano_floorf(ny);
+            if (by < 0 || by >= WORLD_HEIGHT) {
+                hit = 2;
+                break;
+            }
+            if (game_block_is_solid(game_block(game, minenano_floorf(nx), by,
+                                               minenano_floorf(nz)))) {
+                hit = 1;
+                break;
+            }
+            if (a->hostile) {
+                /* A skeleton's shot ends on the player: the same box the body
+                   occupies, tested at the substep so it cannot tunnel. The
+                   arrow is spent and never drops — a mob's shot is not the
+                   player's ammunition. */
+                const float bw = 0.35f, bh = 1.8f;
+                const float lx = nx - game->x;
+                const float ly = ny - (game->y - 1.0f);
+                const float lz = nz - game->z;
+                if (lx > -bw && lx < bw && lz > -bw && lz < bw &&
+                    ly > -bh && ly < 0.3f) {
+                    hit = 4;
+                    break;
+                }
+            }
+            if (!a->hostile && a->projectile != PROJECTILE_EGG &&
+                mobs_damage_at(&game->mobs, nx, ny, nz, 0.35f, 4, &obs) > 0) {
+                hit = 3;
+                break;
+            }
+            px = nx;
+            py = ny;
+            pz = nz;
+        }
+        a->x = px;
+        a->y = py;
+        a->z = pz;
+        if (hit) {
+            a->alive = 0;
+            if (a->projectile == PROJECTILE_EGG) {
+                /* Never drops back: the egg's whole payload is the chance of
+                   a chick where it came to rest. */
+                egg_hatch(game, px, py, pz);
+            } else if (hit == 4) {
+                game_damage(game, 3);
+            } else if (!a->hostile && hit != 2) {
+                /* A skeleton's spent shaft stays on the ground where it fell:
+                   a mob's ammunition is not the player's quiver top-up. */
+                (void)game_spawn_item(game, RECIPE_MATERIAL, ITEM_ARROW, 1, px,
+                                      py, pz);
+            }
+        }
     }
 }
 
@@ -4316,13 +5660,48 @@ static void game_update_actions(Game *game, uint32_t held, uint32_t pressed,
         game->mining_particle_timer = 0.0f;
     }
     if ((action_bits & INPUT_PLACE) && game->place_cooldown <= 0.0f) {
-        const InteractResult placed = place_target(game);
-        /* Announce a refusal once per press: the held button repeats every
-           0.22 s and must not repeat the same sentence on the panel. */
-        if (placed != INTERACT_OK && (pressed & INPUT_PLACE))
-            game_notify(game, placement_status(placed));
-        if (placed == INTERACT_OK) game_audio(MINENANO_SOUND_PLACE);
-        game->place_cooldown = PLACE_REPEAT;
+        /* A bow or a bucket in the hand owns this button: a material cannot
+           place a block, so the press is the item's own use. */
+        const uint8_t hand_item = game_held_material(game);
+        if (hand_item == ITEM_BOW) {
+            if (game_bow_fire(game)) {
+                game->held_swing = 1.0f;
+                game_audio(MINENANO_SOUND_PLACE);
+                game->place_cooldown = PLACE_REPEAT * 3.0f;
+            } else {
+                if (pressed & INPUT_PLACE) game_notify(game, STATUS_NO_ARROWS);
+                game->place_cooldown = PLACE_REPEAT;
+            }
+        } else if (hand_item == ITEM_EGG) {
+            if (game_egg_throw(game)) {
+                game->held_swing = 1.0f;
+                game_audio(MINENANO_SOUND_PLACE);
+            } else {
+                if (pressed & INPUT_PLACE)
+                    game_notify(game, STATUS_CANNOT_THROW);
+            }
+            game->place_cooldown = PLACE_REPEAT * 3.0f;
+        } else if (hand_item == ITEM_MILK_BUCKET) {
+            if (game_drink(game, ITEM_MILK_BUCKET, MILK_HEAL)) {
+                game->held_swing = 1.0f;
+                game_audio(MINENANO_SOUND_PLACE);
+            }
+            game->place_cooldown = PLACE_REPEAT;
+        } else if (hand_item == ITEM_BUCKET ||
+                   hand_item == ITEM_WATER_BUCKET ||
+                   hand_item == ITEM_LAVA_BUCKET) {
+            use_bucket(game);
+            game->held_swing = 1.0f;
+            game->place_cooldown = PLACE_REPEAT;
+        } else {
+            const InteractResult placed = place_target(game);
+            /* Announce a refusal once per press: the held button repeats every
+               0.22 s and must not repeat the same sentence on the panel. */
+            if (placed != INTERACT_OK && (pressed & INPUT_PLACE))
+                game_notify(game, placement_status(placed));
+            if (placed == INTERACT_OK) game_audio(MINENANO_SOUND_PLACE);
+            game->place_cooldown = PLACE_REPEAT;
+        }
     }
     if (pressed & INPUT_HOTBAR_NEXT) game_hotbar_cycle(game, 1);
     if (pressed & INPUT_HOTBAR_PREV) game_hotbar_cycle(game, -1);
@@ -4374,9 +5753,9 @@ static int game_update_inventory_input(Game *game, uint32_t held,
     if (game->inventory_tab == INVENTORY_TAB_CATALOG) {
         /* The read-only library. Movement is linear over the whole catalog —
            blocks in placement order, then materials — because a catalog that
-           hides what you do not own is a catalog you cannot consult. The
-           placement selection follows only onto a stack you can actually
-           place, so browsing never arms an empty hand. */
+           hides what you do not own is a catalog you cannot consult. Browsing
+           never touches the hand; stepping the focus with L+arrows steps all
+           nine shortcuts raw and re-derives it. */
         if (nav_pressed & INPUT_FORWARD)
             catalog_move(game, -8);
         else if (nav_pressed & INPUT_BACK)
@@ -4385,10 +5764,13 @@ static int game_update_inventory_input(Game *game, uint32_t held,
             catalog_move(game, -1);
         else if (nav_pressed & INPUT_STRAFE_RIGHT)
             catalog_move(game, 1);
-        else if (nav_pressed & INPUT_HOTBAR_PREV)
+        else if (nav_pressed & INPUT_HOTBAR_PREV) {
             game->hotbar_index = (uint8_t)((game->hotbar_index + 8) % 9);
-        else if (nav_pressed & INPUT_HOTBAR_NEXT)
+            game_sync_hand(game);
+        } else if (nav_pressed & INPUT_HOTBAR_NEXT) {
             game->hotbar_index = (uint8_t)((game->hotbar_index + 1) % 9);
+            game_sync_hand(game);
+        }
         if (pressed & (INPUT_MENU_CONFIRM | INPUT_PLACE | INPUT_BREAK)) {
             /* Consultation only: no press here may move, drop or pin
                anything, so the pane says so instead of looking broken. */
@@ -4399,16 +5781,17 @@ static int game_update_inventory_input(Game *game, uint32_t held,
     /* --- INVENTORY pane: the player's real state ------------------------- */
     inventory_sync_mark(game);
     /* D-pad walks the 9x4 pool. L-held arrows arrive as HOTBAR bits (they
-       are suppressed as strafe while L is down) and walk the nine shortcuts
-       instead, which is how the bar is focused without leaving the pane. */
+       are suppressed as strafe while L is down) and step the focus across
+       all nine shortcuts — empties included, because planting a binding
+       with R needs to reach an empty well — re-deriving the hand on every
+       step, so focusing a tool here holds the tool exactly as out in the
+       world. (World cycling instead skips dead wells; see the cycler.) */
     if (nav_pressed & INPUT_HOTBAR_PREV) {
         game->hotbar_index = (uint8_t)((game->hotbar_index + 8) % 9);
-        const int shown_prev = game_hotbar_block(game, game->hotbar_index);
-        if (shown_prev >= 0) game->selected_block = (uint8_t)shown_prev;
+        game_sync_hand(game);
     } else if (nav_pressed & INPUT_HOTBAR_NEXT) {
         game->hotbar_index = (uint8_t)((game->hotbar_index + 1) % 9);
-        const int shown_next = game_hotbar_block(game, game->hotbar_index);
-        if (shown_next >= 0) game->selected_block = (uint8_t)shown_next;
+        game_sync_hand(game);
     } else if (nav_pressed & INPUT_FORWARD) {
         inventory_cursor_move(game, -9);
     } else if (nav_pressed & INPUT_BACK) {
@@ -4464,7 +5847,8 @@ static int game_update_furnace_input(Game *game, uint32_t held,
             f = furnace_at(game, hx, hy, hz, 0);
         if (f && furnace_transfer(game, f, game->furnace_selection)) {
             ++game->changed_blocks;
-            mark_persistent_change(game);
+            game_mark_persistent_change(game);
+            game_sync_hand(game);
         } else {
             game_notify(game, STATUS_NEED_MATERIALS);
         }
@@ -4525,7 +5909,7 @@ static void farm_tick(Game *game) {
                                           seeds, (float)x + 0.5f,
                                           (float)y + 0.5f, (float)z + 0.5f);
                 game->changed_blocks++;
-                mark_persistent_change(game);
+                game_mark_persistent_change(game);
             } else {
                 uint8_t meta = 0;
                 if (world_get_meta(game->world, x, y, z, &meta) !=
@@ -4535,12 +5919,36 @@ static void farm_tick(Game *game) {
                 if (grown != farm_stage(meta)) {
                     (void)game_set_meta(game, x, y, z, grown);
                     game->changed_blocks++;
-                    mark_persistent_change(game);
+                    game_mark_persistent_change(game);
                 }
             }
             break;
         }
     }
+}
+
+
+/* Using a bed: the spawn point moves there and, at night, the player sleeps
+   through to sunrise and wakes a little healed. During the day the bed still
+   sets the spawn, which is the only answer a press deserves on a 240x240
+   panel. One function so the day and night branches cannot disagree about the
+   spawn coordinates. */
+static void use_bed(Game *game, int x, int y, int z) {
+    game->bed_x = (int16_t)x;
+    game->bed_y = (int16_t)y;
+    game->bed_z = (int16_t)z;
+    game->has_bed_spawn = 1;
+    if (game_is_night(game)) {
+        game->day_phase = 0.25f;   /* sunrise */
+        if (game->health + BED_SLEEP_HEAL > MAX_PLAYER_HEALTH)
+            game->health = MAX_PLAYER_HEALTH;
+        else
+            game->health = (uint8_t)(game->health + BED_SLEEP_HEAL);
+        game_notify(game, STATUS_SLEEPING);
+    } else {
+        game_notify(game, STATUS_BED_SET);
+    }
+    game_mark_persistent_change(game);
 }
 
 void game_update(Game *game, uint32_t held, uint32_t pressed, float dt) {
@@ -4572,6 +5980,7 @@ void game_update(Game *game, uint32_t held, uint32_t pressed, float dt) {
         game->inventory_open = 0;
         game->inv_source = INV_SOURCE_NONE;
         game->furnace_open = 0;
+        game->chest_open = 0;
         game->crafting_open = 0;
         game->paused = !game->paused;
         game->menu_confirm = 0;
@@ -4605,6 +6014,9 @@ void game_update(Game *game, uint32_t held, uint32_t pressed, float dt) {
     if (game->tick_div == 0) {
         furnace_tick(game, dt * 3.0f);
         farm_tick(game);
+        /* Grass creep, fluids, fire and redstone live in world_sim.c: the
+           world's own slow rules, split out of this file. */
+        world_sim_tick(game);
         autosave_update(game, dt * 3.0f);
         /* Debris only ages during play: pause and inventory frames already
            returned above, matching the item-entity behavior. */
@@ -4613,6 +6025,7 @@ void game_update(Game *game, uint32_t held, uint32_t pressed, float dt) {
     game->tick_div = (uint8_t)((game->tick_div + 1) % 3);
     survival_tick(game, dt);
     item_entities_update(game, dt);
+    arrows_update(game, dt);
     /* Torch/lava smoke: cosmetic, ~0.5 s cadence, bounded 7x5x7 scan. */
     game->smoke_timer -= dt;
     if (game->smoke_timer <= 0.0f) {
@@ -4640,6 +6053,7 @@ void game_update(Game *game, uint32_t held, uint32_t pressed, float dt) {
         lod2_request_window(game->lod2, minenano_floorf(game->x),
                             minenano_floorf(game->z));
 
+    if (game_update_chest_input(game, held, pressed, dt)) return;
     if (game_update_inventory_input(game, held, pressed, dt)) return;
     if (game_update_furnace_input(game, held, pressed, dt)) return;
     if (game_update_crafting_input(game, held, pressed, dt)) return;
@@ -4649,6 +6063,32 @@ void game_update(Game *game, uint32_t held, uint32_t pressed, float dt) {
     }
     if (pressed & INPUT_CRAFT) {
         int hx, hy, hz, lx, ly, lz;
+        if (game_ray_target(game, &hx, &hy, &hz, &lx, &ly, &lz) &&
+            game_block(game, hx, hy, hz) == BLOCK_BED) {
+            use_bed(game, hx, hy, hz);
+            return;
+        }
+        if (game_ray_target(game, &hx, &hy, &hz, &lx, &ly, &lz) &&
+            game_block(game, hx, hy, hz) == BLOCK_CHEST) {
+            chest_open_target(game);
+            return;
+        }
+        /* Lever and button: Select flips the powered bit the wire sweep
+           reads, which is the whole player-facing surface of the circuit. */
+        if (game_ray_target(game, &hx, &hy, &hz, &lx, &ly, &lz) &&
+            (game_block(game, hx, hy, hz) == BLOCK_LEVER ||
+             game_block(game, hx, hy, hz) == BLOCK_STONE_BUTTON)) {
+            uint8_t meta = 0;
+            if (game->world &&
+                world_get_meta(game->world, hx, hy, hz, &meta) ==
+                    WORLD_ACCESS_OK) {
+                (void)game_set_meta(game, hx, hy, hz, (uint8_t)(meta ^ 0x1u));
+                game->changed_blocks++;
+                game_mark_persistent_change(game);
+                game_notify(game, STATUS_SWITCHED);
+            }
+            return;
+        }
         if (game_ray_target(game, &hx, &hy, &hz, &lx, &ly, &lz) &&
             game_block(game, hx, hy, hz) == BLOCK_CRAFTING_TABLE) {
             game->crafting_open = 1;
@@ -4708,11 +6148,13 @@ int game_can_craft_recipe(const Game *game, uint8_t recipe_id) {
         const uint8_t tier = TOOL_OUTPUT_TIER(recipe->output_id);
         if (kind <= TOOL_NONE || kind >= TOOL_COUNT || tier > TIER_SHEARS)
             return 0;
-        /* Refuse a tool the player already has at the same or better tier:
-           there is one equipped slot, so re-making a worse copy of it would
-           only throw the better one away. A different tool is always allowed
-           and replaces what is equipped (see docs/LIMITATIONS.md). */
-        if (game->tool_kind == kind && game->pickaxe_tier >= tier) return 0;
+        /* Tools are pool items like everything else: the craft needs a free
+           slot (or a free entity cell for the overflow), and re-making a
+           tool you already own is allowed — the pool holds as many as fit,
+           each with its own wear. */
+        if (game_inv_room(game, RECIPE_TOOL, recipe->output_id) == 0 &&
+            !item_entity_slot_free(game))
+            return 0;
     } else if (recipe->output_kind == RECIPE_BLOCK) {
         if (recipe->output_id >= BLOCK_COUNT ||
             !game_block_is_placeable(recipe->output_id))
@@ -4755,11 +6197,22 @@ int game_craft_recipe(Game *game, uint8_t recipe_id) {
                               ingredient->count);
     }
     if (recipe->output_kind == RECIPE_TOOL) {
-        const uint8_t kind = TOOL_OUTPUT_KIND(recipe->output_id);
-        const uint8_t tier = TOOL_OUTPUT_TIER(recipe->output_id);
-        game->tool_kind = kind;
-        game->pickaxe_tier = tier;
-        game->pickaxe_durability = (uint16_t)tool_durability_for(kind, tier);
+        /* A fresh tool lands in the pool at full durability — it never
+           auto-equips over whatever is in hand. The overflow rule is the
+           same as for blocks: a full pool drops it at the player's feet
+           (full wear, so the pickup restores exactly what was made). */
+        const unsigned stored =
+            game_inv_add(game, RECIPE_TOOL, recipe->output_id,
+                         recipe->output_count);
+        if (stored > 0) {
+            const float fx = sinf(game->yaw), fz = cosf(game->yaw);
+            (void)game_spawn_item(game, RECIPE_TOOL, recipe->output_id,
+                                   (uint8_t)stored,
+                                   game->x + fx * 1.5f,
+                                   game->y - PLAYER_EYE_HEIGHT + 1.2f,
+                                   game->z + fz * 1.5f);
+        }
+        game_sync_hand(game);
     } else {
         const unsigned stored =
             game_inv_add(game, recipe->output_kind, recipe->output_id,
@@ -4771,14 +6224,16 @@ int game_craft_recipe(Game *game, uint8_t recipe_id) {
                spawn, so the remainder cannot be lost. */
             const float fx = sinf(game->yaw), fz = cosf(game->yaw);
             (void)game_spawn_item(game, recipe->output_kind, recipe->output_id,
-                                  (uint8_t)stored,
-                                  game->x + fx * 1.5f,
-                                  game->y - PLAYER_EYE_HEIGHT + 1.2f,
-                                  game->z + fz * 1.5f);
+                                   (uint8_t)stored,
+                                   game->x + fx * 1.5f,
+                                   game->y - PLAYER_EYE_HEIGHT + 1.2f,
+                                   game->z + fz * 1.5f);
         }
     }
+    /* Ingredients just left the pool — the focused shortcut may have emptied. */
+    game_sync_hand(game);
     game_audio(MINENANO_SOUND_CRAFT);
-    mark_persistent_change(game);
+    game_mark_persistent_change(game);
     return 1;
 }
 

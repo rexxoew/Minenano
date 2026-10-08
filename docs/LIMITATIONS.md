@@ -69,15 +69,16 @@
    RG Nano still needs hands-on testing; the states are exercised by
    `tests/test_input_tap_hold.c` and `tests/test_lod_input.c`.
 * The inventory browser lists placeable block types, thirteen material counts
-  and the equipped tool. One equipped slot holds a tool **kind** (pickaxe, axe,
-  shovel, sword, shears, hoe) and a **material tier** (wood 60 uses, stone 132,
-  iron 251, diamond 1562; shears 238, hoe shares its tier's durability). Every
+  and every tool in the pool. Tools live in pool slots (one per tool, each
+  with its own wear: wood 60 uses, stone 132, iron 251, diamond 1562; shears
+  238, hoe shares its tier's durability) and are held by pointing a hotbar
+  shortcut at their slot — the hand follows the focused shortcut, so a tool
+  in hand cannot place blocks and a block in hand mines by hand. Every
   tool exists in all four tiers plus shears in iron. The hoe tills grass/dirt
   into farmland on a top-face click; seeds planted on farmland grow through
   eight stages on a bounded random tick, and a mature crop drops wheat plus
-  seeds (bread bakes from 3 wheat, no furnace). Crafting a different tool **replaces** what is equipped,
-  and re-crafting the same tool at an equal or worse tier is refused — there is
-  one slot, not a tool rack. A contextual furnace accepts iron/gold ore, sand
+  seeds (bread bakes from 3 wheat, no furnace). Crafting a tool stocks
+  another copy in the pool (a full pool drops it at the player's feet). A contextual furnace accepts iron/gold ore, sand
   and cobblestone plus coal, planks/logs or sticks as fuel, then produces ingots,
   glass or stone; up to 16 sparse furnace records persist in v10+ saves.
   Crafting is a recipe-first browser of 54 selectable recipes across five
@@ -91,8 +92,15 @@
   `WATER_BLEND` = 96 of 256, `src/renderer/voxel_renderer.c`), and the re-cast
   **resumes from the water surface** instead of walking from the camera again.
   What is still missing is refraction, reflection and any *sorted* translucency
-  (ice included). There is no bucket, so water cannot be placed, and static water
-  does not flow.
+  (ice included). **Water and lava both flow now.** There is a bucket (empty,
+  water, lava, milk) and a flowing cell creeps sideways over solid ground,
+  falls into the cell below and evaporates when no source is left within three
+  blocks; water meeting lava sets the lava into obsidian (a source) or
+  cobblestone (a flowing cell), and lava sets a flammable neighbour alight.
+  The step is the deferred, hashed one in `src/game/world_sim.c`, not a
+  per-cell scheduled tick: a few columns near the player per batch, so a
+  poured ocean drains a beach slowly rather than instantly, and a cave lake
+  does not flood the world while the player is elsewhere.
 * Leaves, glass, plants and rails use binary cutout (clear texels continue the
   ray).
 * **The block-box module is live, and partial shapes are hit, targeted and
@@ -116,9 +124,36 @@
   bottom slab's top surface is painted at y+1 instead of y+0.5 and its side
   shows the whole tile compressed into half a block. Geometry, hits and
   collision are already per-box; the *rendered* silhouette is not.
+* **The survival additions have an honest ceiling, and these are its edges.**
+  The chest is a single block holding 18 slots (the era's single chest holds
+  27), up to 16 chests persist per world, and there is no double chest, chest
+  cart or chest on a donkey. Armor is four slots and damage reduction by
+  defense points (`game_armor_defense_total`); a worn piece does not wear out
+  yet, and there are no enchantments or armor stands. A bucket fills from the
+  aimed cell and pours onto the ground ahead — milk is drunk, not poured — and
+  there is no dispenser, cauldron or bucket-in-furnace use. The bow fires on
+  the press (no charge time) out of a fixed arrow pool shared with skeletons,
+  and a spent arrow comes back as an item where it stopped. Sand and gravel
+  move a whole stack down to its first supported cell in one step: there is no
+  falling-block animation, no crush damage, and no gravity for any other block.
+  A bed sleeps instantly through to dawn and anchors the respawn; there is no
+  sleep animation, no "bed is obstructed" rule, and no change to where monsters
+  may spawn. Redstone conducts and inverts (the wire meta bit, a torch
+  inverting its support, a lever or button toggling) but does not actuate:
+  pistons, doors and dispensers ignore a powered wire, and a lit repeater is a
+  source rather than a delay. Fire is lit by lava setting a flammable neighbour
+  alight — there is no flint-and-steel use verb — and spread and burnout are the
+  bounded hashed pass in `src/game/world_sim.c`, so a forest fire eats a few
+  cells per batch rather than running on the era's per-chunk tick.
 * There is **no multiplayer**, and the entities are the fixed-pool item drops
-  plus a fixed pool of 24 mobs (pigs and sheep by day, zombies by night, with
-  contact damage routed through the same respawn path as falls). Mob movement
+  plus a fixed pool of 24 mobs. Eight kinds exist: pig, sheep, cow and chicken
+  by day, zombie, skeleton, creeper and spider by night (the hostiles despawn at
+  dawn). Cows give leather and milk (a bucket in hand plus a press), chickens
+  lay and can be made to throw an egg, spiders climb and leap, skeletons shoot
+  arrows from the same fixed arrow pool the player's bow uses, and a creeper
+  that closes to melee range detonates instead of biting. A hurt animal flees
+  (`MOB_AI_FLEE`) rather than standing in its hurt state. Contact damage is
+  routed through the same respawn path as falls. Mob movement
   resolves collisions per axis, so a body blocked diagonally slides along the
   free axis instead of stopping dead, and its clearance reads the same partial
   shape boxes the player collides against: a slab is a half-block step, stairs
@@ -190,3 +225,7 @@
   (`docs/POST_AUDIT_HARDENING.md`).
 * The SwedenMC codebase is reference-only because its repository has no
   redistribution license and describes a decompiled-source origin.
+* **The Nether dimension is deferred and documented as pending.** Nether generation,
+  Obsidian portal ignition (`BLOCK_NETHER_PORTAL`), dimension transitions, Ghasts,
+  and Zombie Pigmen are planned and documented in `docs/NETHER_ROADMAP.md`.
+

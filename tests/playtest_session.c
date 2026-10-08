@@ -1269,8 +1269,15 @@ static void scenario_craft(Session *s, int *keep_playing) {
        probe does the same, then sweeps the pitch back down until the ray
        finds the table again. The starter kit is one plank short of
        table+sticks+pickaxe (4+2+3 of 8), so the pickaxe itself may be
-       unaffordable: that is a recorded design fact, not a defect. */
-    if (s->game.pickaxe_tier == PICKAXE_NONE) {
+       unaffordable: that is a recorded design fact, not a defect. A crafted
+       pickaxe lands in the pool (nothing equips by itself), so the probe
+       counts tool stacks, not the hand. */
+    unsigned tools_before = 0;
+    for (int i = 0; i < INV_SLOT_LIMIT; ++i)
+        if (s->game.slots[i].count > 0 &&
+            s->game.slots[i].kind == RECIPE_TOOL)
+            ++tools_before;
+    if (tools_before == 0) {
         hold(s, RG_BTN_NORTH);   /* look up, away from the table */
         frames(s, 30);
         release(s, RG_BTN_NORTH);
@@ -1313,20 +1320,34 @@ static void scenario_craft(Session *s, int *keep_playing) {
         if (reopened) {
             int picked = 0;
             for (int i = 0; i < MINENANO_CRAFT_RECIPE_COUNT && !picked; ++i) {
-                const uint8_t tier_before = s->game.pickaxe_tier;
+                unsigned tools_now = 0;
+                for (int k = 0; k < INV_SLOT_LIMIT; ++k)
+                    if (s->game.slots[k].count > 0 &&
+                        s->game.slots[k].kind == RECIPE_TOOL)
+                        ++tools_now;
                 tap(s, RG_BTN_EAST);
-                if (s->game.pickaxe_tier > tier_before) picked = 1;
+                unsigned tools_after = 0;
+                unsigned tool_wear = 0;
+                for (int k = 0; k < INV_SLOT_LIMIT; ++k)
+                    if (s->game.slots[k].count > 0 &&
+                        s->game.slots[k].kind == RECIPE_TOOL) {
+                        ++tools_after;
+                        tool_wear = s->game.slots[k].durability;
+                    }
+                if (tools_after > tools_now) picked = 1;
                 else tap(s, RG_BTN_DPAD_DOWN);
+                if (picked)
+                    note(s, "wood pickaxe: pool tools=%u wear=%u planks=%d",
+                         tools_after, tool_wear,
+                         (int)game_inv_count(&s->game, RECIPE_BLOCK,
+                                             BLOCK_PLANKS));
             }
-            note(s, "wood pickaxe: tier=%d durability=%d planks=%d",
-                 (int)s->game.pickaxe_tier, (int)s->game.pickaxe_durability,
-                 (int)game_inv_count(&s->game, RECIPE_BLOCK, BLOCK_PLANKS));
             /* Table(4) + sticks(2) + pickaxe(3) = 9 planks; the kit holds 8,
                so the pickaxe may be unaffordable exactly here. */
             expect(s, picked ||
                       game_inv_count(&s->game, RECIPE_BLOCK, BLOCK_PLANKS) < 3,
                    "the browser left the pickaxe uncrafted with 3+ planks in "
-                   "hand (tier %d, planks %d)", (int)s->game.pickaxe_tier,
+                   "hand (planks %d)",
                    (int)game_inv_count(&s->game, RECIPE_BLOCK, BLOCK_PLANKS));
             tap(s, RG_BTN_SOUTH);
         } else {

@@ -38,7 +38,9 @@ The repository has an audited, playable software voxel slice running at native
   every block and material with its `HAVE` count. Catalog coverage is
   nominal: textures, metadata/states, geometry, drops and behavior are not yet
   faithful across the registry. Basic progression includes sticks, four
-  pickaxe tiers, durability and tier-gated ore drops. Grass, glass, gravel and
+  pickaxe tiers, per-slot tool wear and tier-gated ore drops — tools live in
+  pool slots (held by pointing a shortcut at them; a tool in hand works but
+  never places) instead of a separate equipped slot. Grass, glass, gravel and
   leaves have Beta-era drop rules, including flint and saplings. A furnace supports iron and
   gold smelting through up to 16 sparse saved furnace records. A contextual
   crafting-table recipe browser previews furnace, chest, torch, building-block
@@ -46,6 +48,21 @@ The repository has an audited, playable software voxel slice running at native
   browses, A crafts, and B closes. It is recipe-first, not a manual grid for
   moving items. Full Beta crafting, other drop rules and remaining block
   behaviors are unfinished.
+- **Survival content:** the classic set the audit named as missing is in. A
+  placed chest opens real storage (18 slots, its cursor runs over the chest and
+  the 36-slot pool together, up to 16 chests persist); armor occupies four
+  slots and reduces incoming damage by defense points, with at least one point
+  always taken; buckets carry water, lava and milk; a bow fires ballistic
+  arrows out of a fixed pool that skeletons share, and an egg is thrown (one in
+  eight hatches a chick). Dying in Survival scatters the pool where the body
+  fell and the respawn honours a bed. Sand and gravel fall, an orphaned leaf
+  canopy decays, water and lava flow (obsidian on a source, cobblestone on a
+  flowing cell), fire spreads and burns out, redstone wire conducts with the
+  torch inverter, and grass creeps back over bare dirt. Eight mob kinds — pig,
+  sheep, cow, chicken, zombie, skeleton, creeper and spider — are articulated
+  low-poly bodies out of a 24-mob pool, and a hurt animal flees. Damage flashes
+  the screen. These rules run in `src/game/world_sim.c`, on a bounded deferred
+  pass, so they never eat a frame.
 - **Game modes:** **Survival** (damage, drops, tool wear, finite stock) and
   **Creative** (invincible, one-hit breaking of any block, unlimited placement
   and the whole catalog selectable). The mode is picked on the title screen,
@@ -215,9 +232,11 @@ The RG Nano controls follow the Nintendo button diamond (confirmed in
   references), **CATALOG** (every block and material, read-only) and
   **CRAFT** (the recipe browser). On INVENTORY: `Up/Down/Left/Right` moves
   the cursor, `A` marks and moves a stack (twice = place, matching stack
-  merges, different stack swaps), `L+X` splits half, `L+A` drops one, `R`
-  points the focused hotbar shortcut at the slot, `Y` eats, `B` closes.
-  `L`+arrows (or `-`/`=`) walks the 9 assignable hotbar slots.
+  merges, different stack swaps), `L+X` splits half (tools refuse), `L+A`
+  drops one (tools drop whole and worn), `R` points the focused hotbar
+  shortcut at the slot (blocks and tools), `Y` eats, `B` closes.
+  `L`+arrows (or `-`/`=`) walks the 9 assignable hotbar slots. The hand
+  follows the focused shortcut: a tool in hand works but never places.
 
 `Select + L/R` is preserved for firmware volume/brightness shortcuts (the
 chord suppresses all game input until released).

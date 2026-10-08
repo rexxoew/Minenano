@@ -83,6 +83,40 @@ static void capture_drop(void *ctx, uint8_t kind, float x, float y, float z) {
     drop_cap.z = z;
 }
 
+/* Skeleton shots and creeper blasts are announced through the observer, so
+   the module can be tested without a Game, an arrow pool or a world. */
+static struct {
+    int called;
+    float x, y, z, tx, ty, tz;
+} shot_cap;
+
+static void capture_shot(void *ctx, float x, float y, float z, float tx,
+                         float ty, float tz) {
+    (void)ctx;
+    shot_cap.called = 1;
+    shot_cap.x = x;
+    shot_cap.y = y;
+    shot_cap.z = z;
+    shot_cap.tx = tx;
+    shot_cap.ty = ty;
+    shot_cap.tz = tz;
+}
+
+static struct {
+    int called;
+    float x, y, z, radius;
+} boom_cap;
+
+static void capture_boom(void *ctx, float x, float y, float z,
+                         float radius) {
+    (void)ctx;
+    boom_cap.called = 1;
+    boom_cap.x = x;
+    boom_cap.y = y;
+    boom_cap.z = z;
+    boom_cap.radius = radius;
+}
+
 static int count_kind(const MobPool *pool, uint8_t kind) {
     int count = 0;
     for (int i = 0; i < MOB_LIMIT; ++i) {
@@ -173,7 +207,8 @@ int main(void) {
         MobPool pool;
         mobs_init(&pool, 11u);
         make_mob(&pool.mobs[0], MOB_KIND_ZOMBIE, 8.0f, 1.0f, 0.0f, 20.0f);
-        const MobObserver clear = {clear_los, NULL, NULL, NULL};
+        const MobObserver clear = {clear_los, NULL, NULL, NULL,
+                                   NULL, NULL, NULL, NULL};
         (void)mobs_update(&pool, 0.05f, 0.0f, 1.0f, 0.0f, 1, &flat_terrain,
                           &clear);
         const Mob *seen = mobs_at(&pool, 0);
@@ -188,7 +223,8 @@ int main(void) {
         mobs_init(&pool, 13u);
         make_mob(&pool.mobs[0], MOB_KIND_ZOMBIE, 2.5f, 1.0f, 0.5f, 20.0f);
         pool.mobs[0].attack_cooldown = 0.0f;
-        const MobObserver blind = {wall_los, NULL, NULL, NULL};
+        const MobObserver blind = {wall_los, NULL, NULL, NULL,
+                                   NULL, NULL, NULL, NULL};
         for (int step = 0; step < 20 * 20; ++step) {
             (void)mobs_update(&pool, 0.05f, 10.0f, 1.0f, 0.5f, 1,
                               &wall_terrain, &blind);
@@ -222,7 +258,8 @@ int main(void) {
         CHECK(hurt->ai_state == MOB_AI_HURT);
 
         memset(&drop_cap, 0, sizeof(drop_cap));
-        const MobObserver loot = {NULL, NULL, capture_drop, NULL};
+        const MobObserver loot = {NULL, NULL, capture_drop, NULL,
+                                  NULL, NULL, NULL, NULL};
         CHECK(mobs_player_attack(&pool, 0.0f, 1.0f, 0.0f, 0.0f, 3.5f, 10,
                                  &loot) == 10);
         CHECK(mobs_at(&pool, 2) == NULL);
@@ -246,7 +283,8 @@ int main(void) {
         mobs_init(&pool, 77u);
         make_mob(&pool.mobs[0], MOB_KIND_PIG, 4.0f, 1.0f, 4.0f, 10.0f);
         memset(&drop_cap, 0, sizeof(drop_cap));
-        const MobObserver loot = {NULL, NULL, capture_drop, NULL};
+        const MobObserver loot = {NULL, NULL, capture_drop, NULL,
+                                  NULL, NULL, NULL, NULL};
         /* Face the pig: player at origin looking +x/+z. */
         CHECK(mobs_player_attack(&pool, 0.0f, 1.0f, 0.0f, 0.7853982f, 8.0f,
                                  100, &loot) == 100);
@@ -338,6 +376,116 @@ int main(void) {
         }
         CHECK(spawned);
         CHECK(count_kind(&pool, MOB_KIND_ZOMBIE) == 0);
+    }
+
+    /* --- A skeleton announces a shot instead of dealing contact damage --- */
+    {
+        MobPool pool;
+        mobs_init(&pool, 5150u);
+        make_mob(&pool.mobs[0], MOB_KIND_SKELETON, 6.0f, 1.0f, 0.0f, 20.0f);
+        memset(&shot_cap, 0, sizeof(shot_cap));
+        const MobObserver watch = {clear_los, NULL, NULL, NULL, capture_shot,
+                                   NULL, NULL, NULL};
+        int damage = 0;
+        for (int step = 0; step < 20; ++step) {
+            damage += mobs_update(&pool, 0.05f, 0.0f, 1.0f, 0.0f, 1,
+                                  &flat_terrain, &watch);
+        }
+        const Mob *skel = mobs_at(&pool, 0);
+        CHECK(skel != NULL);
+        /* The bow is not a claw: nothing was returned as contact damage. */
+        CHECK(damage == 0);
+        CHECK(shot_cap.called == 1);
+        /* From the skeleton's eye, aimed at the player's feet-box. */
+        CHECK(shot_cap.y > 1.0f);
+        CHECK(shot_cap.tx < shot_cap.x);
+        CHECK(fabsf(shot_cap.ty - 1.0f) < 0.001f);
+        /* The cooldown is what stops a machine-gun: one shot, not twenty. */
+        for (int step = 0; step < 4; ++step) {
+            (void)mobs_update(&pool, 0.05f, 0.0f, 1.0f, 0.0f, 1,
+                              &flat_terrain, &watch);
+        }
+        CHECK(shot_cap.called == 1);
+    }
+
+    /* --- A creeper announces the blast at the point of detonation ------- */
+    {
+        MobPool pool;
+        mobs_init(&pool, 808u);
+        make_mob(&pool.mobs[0], MOB_KIND_CREEPER, 1.5f, 1.0f, 0.5f, 20.0f);
+        pool.mobs[0].ai_state = MOB_AI_ATTACK;
+        pool.mobs[0].state_timer = 0.01f;
+        memset(&boom_cap, 0, sizeof(boom_cap));
+        memset(&drop_cap, 0, sizeof(drop_cap));
+        const MobObserver blast = {clear_los, NULL, capture_drop, NULL,
+                                   NULL, NULL, capture_boom, NULL};
+        const int damage =
+            mobs_update(&pool, 0.05f, 0.0f, 1.0f, 0.0f, 1,
+                        &flat_terrain, &blast);
+        CHECK(mobs_at(&pool, 0) == NULL);          /* the body is gone */
+        CHECK(boom_cap.called == 1);
+        CHECK(boom_cap.radius > 0.0f);
+        CHECK(fabsf(boom_cap.x - 1.5f) < 0.001f);
+        CHECK(drop_cap.called == 1);               /* sulphur where it stood */
+        CHECK(drop_cap.kind == MOB_KIND_CREEPER);
+        CHECK(damage > 0);                          /* the blast hurts */
+        CHECK(damage <= 12);
+        /* No observer: the detonation still works, it just tears nothing. */
+        make_mob(&pool.mobs[1], MOB_KIND_CREEPER, 1.5f, 1.0f, 0.5f, 20.0f);
+        pool.mobs[1].ai_state = MOB_AI_ATTACK;
+        pool.mobs[1].state_timer = 0.01f;
+        CHECK(mobs_update(&pool, 0.05f, 0.0f, 1.0f, 0.0f, 1,
+                          &flat_terrain, NULL) > 0);
+        CHECK(mobs_at(&pool, 1) == NULL);
+    }
+
+    /* --- A spider climbs the wall it just walked into ------------------- */
+    {
+        /* The player stands on the far side of the wall: a walking mob gets
+           around it by detouring, a spider goes over it. */
+        MobPool pool;
+        mobs_init(&pool, 31u);
+        make_mob(&pool.mobs[0], MOB_KIND_SPIDER, 4.0f, 1.0f, 0.5f, 16.0f);
+        const MobObserver clear = {clear_los, NULL, NULL, NULL,
+                                   NULL, NULL, NULL, NULL};
+        /* Phase 1: pressed against the wall, it goes up rather than giving up. */
+        for (int step = 0; step < 20 * 3; ++step) {
+            (void)mobs_update(&pool, 0.05f, 10.0f, 1.0f, 0.5f, 1,
+                              &wall_terrain, &clear);
+        }
+        const Mob *climbing = mobs_at(&pool, 0);
+        CHECK(climbing != NULL);
+        CHECK(climbing->y > 1.5f);
+        /* And it never tunnelled into the wall while going up. */
+        CHECK(climbing->x + climbing->width * 0.5f <= 5.0f + 0.001f);
+        /* Phase 2: it reaches the top and walks over onto the far side. */
+        for (int step = 0; step < 20 * 6; ++step) {
+            (void)mobs_update(&pool, 0.05f, 10.0f, 1.0f, 0.5f, 1,
+                              &wall_terrain, &clear);
+        }
+        const Mob *over = mobs_at(&pool, 0);
+        CHECK(over != NULL);
+        CHECK(over->x > 5.0f);
+    }
+
+    /* --- A spider leaps at prey it cannot yet reach ---------------------- */
+    {
+        MobPool pool;
+        mobs_init(&pool, 4242u);
+        make_mob(&pool.mobs[0], MOB_KIND_SPIDER, 3.0f, 1.0f, 0.0f, 16.0f);
+        pool.mobs[0].ai_state = MOB_AI_CHASE;
+        pool.mobs[0].target_visible = 1;
+        pool.mobs[0].yaw = 1.5707963f;
+        (void)mobs_update(&pool, 0.05f, 0.0f, 1.0f, 0.0f, 1, &flat_terrain,
+                          NULL);
+        const Mob *leaper = mobs_at(&pool, 0);
+        CHECK(leaper != NULL);
+        CHECK(leaper->vy > 0.0f);   /* airborne, not walking */
+        CHECK(leaper->jump_cooldown > 0.0f);
+        const float cooldown = leaper->jump_cooldown;
+        (void)mobs_update(&pool, 0.05f, 0.0f, 1.0f, 0.0f, 1, &flat_terrain,
+                          NULL);
+        CHECK(mobs_at(&pool, 0)->jump_cooldown < cooldown);
     }
 
     (void)printf("all mobs checks passed\n");

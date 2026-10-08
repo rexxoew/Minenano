@@ -236,3 +236,34 @@ custo intercalada (`tests/lod_benchmark.c`, braço 0) — que este experimento
 visual.
 
 **O preset não foi alterado nesta tarefa.**
+
+---
+
+## 7. Emenda 2026-10-08 — interiores e ícones re-capturados
+
+O lote de sobrevivência (§`docs/CHANGELOG.md`) mexeu em três coisas que o gate
+vê: o ícone de item passou a amostrar o **tile inteiro** (16×16 → 8×8 por
+subamostra 2×2, no lugar do crop central), o fog de **SHORT foi 9 → 12**
+(passo 18 → 22), e o dano passou a piscar a tela. As cenas de interior do §1
+(`13-cave`, `14-cave-torch`, `15-village`) foram re-capturadas em 240×240
+NORMAL com o renderer de envio, junto de `10-inventory` e do catálogo `items`:
+
+| cena | luminância média | p10 | p50 | p90 | cores (RGB distintos) |
+|---|---|---|---|---|---|
+| 13-cave | 20,9 | 10 | 14 | 43 | 560 |
+| 14-cave-torch | 61,7 | 19 | 63 | 100 | 1063 |
+| 15-village | 118,5 | 52 | 111 | 187 | 7980 |
+| 10-inventory | 169,4 | 133 | 198 | 198 | 684 |
+| items (catálogo) | 168,9 | 101 | 198 | 198 | 1451 |
+
+Leitura: a caverna sem tocha continua sendo o preto honesto (1% de pixels
+quase-pretos, mas 560 cores e p90 = 43 — há estrutura, não é quadro vazio), a
+caverna com tocha acende o bolsão (p50 63 contra 14), e a vila é a cena de
+maior variedade do gate (7 980 cores). Nenhuma cena virou quadro liso.
+
+Reprodução: `powershell -File tests/render-preview.ps1 -Overlay <cena>
+-OutputName gate-<cena> -RenderDist 1` para cada captura, a fotometria com
+`python scripts/gate_capture_stats.py <capture.ppm>...` e a folha de contato com
+as cinco em `python scripts/gate_contact_sheet.py` (escreve
+`build/gate-sheet.html`, PNGs embutidos como data URI, um arquivo só). Nenhum
+número de RG Nano é afirmado aqui — o aparelho não foi executado.

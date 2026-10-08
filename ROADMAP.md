@@ -28,15 +28,36 @@ reference for scope, not evidence that all Beta blocks are implemented. See
   torch, stairs, fence, ladder, trapdoor, wooden door and four pickaxe tiers.
   Outside the table, quick craft only handles 2x2 essentials. This
   preview/browser is not a manual grid for moving items.- **Inventory and crafting UX — implemented in source:** one pool of 36 slots
-  holds every stack, the hotbar stores slot **references**, and the verbs are
-  buttons rather than drags: move/merge/swap, move stack, split in half, quick
-  transfer to a shortcut, equip, drop and eat, with a per-pane hint line and a
-  toast for refusals. The CRAFT pane is result-oriented (`have/need` per
+  holds every stack (blocks, materials and tools, one tool per slot with its
+  own wear), the hotbar stores slot **references**, and the hand follows the
+  focused shortcut (a tool in hand works but never places); the verbs are
+  buttons rather than drags: move/merge/swap, move stack, split in half
+  (tools refuse), quick transfer of blocks and tools to a shortcut, worn tool
+  drops, and eat, with a per-pane hint line and a toast for refusals. The
+  CRAFT pane is result-oriented (`have/need` per
   ingredient with a drawn tick or cross, `READY`/`MISSING`, a lit `[CRAFT]`)
   and a full pool sends the result to the ground instead of destroying it.
-  Measured host captures at 240x240 and the layered audit are in
-  [`docs/INVENTORY_CRAFT_UI.md`](docs/INVENTORY_CRAFT_UI.md); the device pass is
-  still open.
+  Pane text is dark-on-light at larger sizes for the key lines. MNR2 is at
+  format version 6 (tools in slots, per-slot wear; v5 refuses like every
+  earlier layout change). Measured host captures at 240x240 and the layered
+  audit are in
+  [`docs/INVENTORY_CRAFT_UI.md`](docs/INVENTORY_CRAFT_UI.md); the device pass
+  is still open (reopened once by this pass — new layout, new captures).
+- **Survival mechanics — implemented in source:** the classic set the audit
+  named as missing is in. A chest opens a real 18-slot storage pane whose
+  cursor runs over the chest and the 36-slot pool together (up to 16 chests
+  persist); armor occupies four slots and reduces damage by defense points; a
+  bucket carries water, lava and milk; a bow fires ballistic arrows out of a
+  fixed pool that skeletons share; dying scatters the pool on the ground and
+  the bed anchors the respawn. Sand and gravel fall, leaf canopies decay,
+  water and lava flow (obsidian on a source, cobblestone on a flowing cell),
+  fire spreads and burns out, redstone wire conducts with the torch inverter,
+  and a bed sleeps through to dawn. Five mobs joined pig, sheep and zombie:
+  spider, skeleton, creeper, cow and chicken, with a flee state for hurt
+  animals. Damage now flashes the screen, item icons sample the whole tile, and
+  SHORT fog moved 9 -> 12 blocks. The deferred world rules live in
+  `src/game/world_sim.c`; `game.c` dropped from 6765 to 6450 lines. The device
+  pass is still open.
 - **Feature parity — incomplete:** the 97-entry internal catalog maps the Beta
   block registry, but most blocks do not yet have faithful geometry, metadata,
   recipes, drops, or behavior. This is not a claim of a complete Beta game.
@@ -53,19 +74,24 @@ calls, captures in `build/tests/playtest/`:
 - The crafting table's browser is honest — it lists each ingredient as
   `have/need` in green/red with `READY` / `NEED ITEMS` — but with the starter
   kit every one of the 19 recipes reads `NEED ITEMS` until the tree is felled.
-- Survival has no entities (iteration 47): the mob module was removed outright.
-  A flat billboard could be seen through blocks and read as a floating square on
-  a 240x240 panel, and a true 3D body needs a ray-vs-box intersection inside the
-  renderer's DDA loop — a renderer phase of its own, not a data change. Health,
-  damage, drowning, falls, respawn and tool wear are all implemented and
-  measured, so the pressure that remains is environmental: food never drains and
-  health regenerates.
-- Chests and beds are craftable and placeable but inert (no storage UI, no
-  sleeping). Audio is a best-effort square-wave beeper on /dev/dsp (break,
-  place, step, hurt, craft), silent when the device has no DSP.
-- The world comes up in ~354 streaming units (5.9 s on the host), now behind a
-  loading screen with real progress, and a block edit costs one 94–125 ms frame
-  (region commit). Both are performance items rather than gameplay ones.
+- Survival has entities now, and they are the 3D kind the earlier text said
+  needed a renderer phase: a fixed pool of 24 articulated low-poly mobs across
+  eight kinds (`src/renderer/mob_model.c`), plus fixed pools of item drops and
+  arrows. A creeper detonates at melee range instead of biting, skeletons shoot
+  back, spiders climb and leap, and a hurt animal flees. Health, damage,
+  drowning, falls, respawn and tool wear remain implemented and measured, so
+  the pressure that is left is environmental: food never drains and health
+  regenerates.
+- A chest is storage (18 slots, cursor over chest + pool, 16 persisted per
+  world) and a bed sleeps through to dawn and anchors the respawn. Audio is
+  still a best-effort square-wave beeper on /dev/dsp (break, place, step, hurt,
+  craft), silent when the device has no DSP.
+- The world comes up in ~354 streaming units (5.9 s on the host) behind a
+  loading screen with real progress. The "94–125 ms edit frame" this line used
+  to quote is retired: it came from a pre-A1 measurement with a 15.6 ms
+  resolution timer (see `docs/LIMITATIONS.md`), and the current cost of an
+  edit-to-commit frame is an open measurement the frame-instrumentation task
+  owns.
 
 ## Next milestones
 

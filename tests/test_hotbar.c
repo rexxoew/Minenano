@@ -230,6 +230,48 @@ int main(void) {
         game_free(&game);
     }
 
+    /* --- 8: tools ride shortcuts; the hand follows ---------------------- */
+    {
+        Game game;
+        new_game(&game, TEST_SEED);
+        game.game_mode = GAME_MODE_SURVIVAL;
+        memset(game.slots, 0, sizeof(game.slots));
+        memset(game.hotbar, HOTBAR_EMPTY, sizeof(game.hotbar));
+        (void)game_inv_add(&game, RECIPE_BLOCK, BLOCK_DIRT, 5);
+        (void)game_inv_add(&game, RECIPE_TOOL,
+                           TOOL_OUTPUT(TOOL_PICKAXE, PICKAXE_WOOD), 1);
+        (void)game_inv_add(&game, RECIPE_MATERIAL, ITEM_STICK, 3);
+        int tool_slot = -1, stick_slot = -1;
+        for (int i = 0; i < INV_SLOT_LIMIT; ++i) {
+            if (game.slots[i].count == 0) continue;
+            if (game.slots[i].kind == RECIPE_TOOL) tool_slot = i;
+            if (game.slots[i].kind == RECIPE_MATERIAL) stick_slot = i;
+        }
+        CHECK(tool_slot >= 0 && stick_slot >= 0);
+        /* Food/material has no shortcut; a tool binds like a block. */
+        CHECK(game_hotbar_bind(&game, 2, stick_slot) == 0);
+        CHECK(game_hotbar_bind(&game, 0, tool_slot) == 1);
+        CHECK(game.tool_kind == TOOL_PICKAXE);
+        CHECK(game.pickaxe_tier == PICKAXE_WOOD);
+        CHECK(game.pickaxe_durability ==
+              (unsigned)PICKAXE_WOOD_DURABILITY);
+        CHECK(game.selected_block == BLOCK_AIR);
+        CHECK(game_hotbar_bind(&game, 1, game_find_block_slot(&game,
+                                                              BLOCK_DIRT))
+              == 1);
+        CHECK(game.tool_kind == TOOL_NONE);
+        CHECK(game.selected_block == BLOCK_DIRT);
+        /* Cycling stops at the tool: each slot keeps its usability. */
+        game_hotbar_cycle(&game, -1);
+        CHECK(game.hotbar_index == 0);
+        CHECK(game.tool_kind == TOOL_PICKAXE);
+        CHECK(game.selected_block == BLOCK_AIR);
+        game_hotbar_cycle(&game, 1);
+        CHECK(game.hotbar_index == 1);
+        CHECK(game.selected_block == BLOCK_DIRT);
+        game_free(&game);
+    }
+
     (void)puts("all hotbar checks passed successfully!");
     return 0;
 }

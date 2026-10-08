@@ -37,12 +37,14 @@ $sources = @(
     (Join-Path $root 'src\game\shapes.c'),
     (Join-Path $root 'src\game\mobs.c'),
     (Join-Path $root 'src\game\farming.c'),
+    (Join-Path $root 'src\game\world_sim.c'),
     (Join-Path $root 'src\platform\rg_nano\input_map.c'),
     (Join-Path $root 'src\platform\rg_nano\input_events.c'),
     (Join-Path $root 'src\platform\rg_nano\audio.c'),
     (Join-Path $root 'src\platform\rg_nano\fbdev.c'),
     (Join-Path $root 'src\renderer\sky.c'),
-    (Join-Path $root 'src\renderer\voxel_renderer.c')
+    (Join-Path $root 'src\renderer\voxel_renderer.c'),
+    (Join-Path $root 'src\renderer\mob_model.c')
 )
 # -fno-math-errno keeps libm calls out of the raycaster hot path and lets the
 # compiler contract multiplies/adds into VFPv4 instructions. The renderer is

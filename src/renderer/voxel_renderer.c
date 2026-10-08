@@ -1,5 +1,6 @@
 #include "voxel_renderer.h"
 #include "lod2.h"
+#include "mob_model.h"
 #include "shapes.h"
 #include "sky.h"
 #include "worldgen.h"
@@ -700,7 +701,14 @@ static const struct {
        scene (docs/NANO_PERFORMANCE_PROFILE.md 2.4), which is exactly the
        NORMAL/SHORT exploration hitch. The frame is byte-identical either way
        (tests/test_renderer.c), so it ships on everywhere. */
-    {18, 9.0f, 9.0f, 1},    /* short */
+    /* Short. Fog 9 -> 12 and the step budget 18 -> 22 in step with it: nine
+       blocks of fog was close enough that the terrain silhouette dissolved
+       into haze before the player could read the relief (audit 5.10), which
+       makes the battery-saving preset useless for navigation rather than
+       merely plainer. 12 keeps the same >= 1 block per step coverage (22 >
+       12) and costs ~22% more traversal than the old 18-step budget — the
+       price of being able to see where you are going. */
+    {22, 12.0f, 12.0f, 1},    /* short */
     /* Normal. Fog 24 -> 28, steps 30 -> 34, measured with the
        tests/fog_distance_ab.c pair ship24_vs_n28: identical traversal
        counts on all nine gate scenes, frame deltas inside the harness's
@@ -1538,9 +1546,8 @@ static int block_is_flat(uint8_t id) {
            id == BLOCK_DETECTOR_RAIL || id == BLOCK_REDSTONE_WIRE;
 }
 
-static int block_is_water(uint8_t id) {
-    return id == BLOCK_WATER || id == BLOCK_FLOWING_WATER;
-}
+/* block_is_water() comes from game.h, so the renderer's idea of water and
+   the simulation's idea of water can never disagree. */
 
 static uint32_t shade(Color c, float light, float fog, uint32_t fog_color) {
     const float fog_r = (float)((fog_color >> 16) & 0xffu);
@@ -1832,28 +1839,20 @@ static void draw_item_icon(Fbdev *fb, int dst_x, int dst_y, uint8_t id) {
         rectangle(fb, dst_x, dst_y, 8, 8, pack(block_color(id)));
         return;
     }
-    /* The whole 16x16 tile reduced to 8x8 by nearest 2x2 subsample, not the
-       old centre crop: cross-sprites (torch, plants, rails) keep their
-       silhouette instead of degrading into a centre stain (audit 5.19), and
-       uniform tiles read the same noise sparser. Same 64 atlas loads either
-       way, and nearest (never a blur) keeps the era's crisp pixels. */
+    /* The whole 16x16 tile reduced to 8x8 by nearest 2x2 subsample — the
+       centre crop is gone for every tile, not just the sparse ones. The old
+       "centre when the middle has ink" rule still clipped exactly the items
+       whose art lives at the edges: a torch lost its shaft between the two
+       blades, a tool lost its handle, a flower lost its stem, so the icon
+       read as a smear instead of a silhouette (audit 5.19/5.23). Sampling
+       all four quadrants of the tile costs the same 64 atlas loads and keeps
+       every shape. Nearest, never a blur, keeps the era's crisp pixels. */
     const unsigned tile = item_tile(id, 0);
-    /* Content-chosen crop: tiles whose centre 8x8 is under a quarter opaque
-       are exactly the sparse cross-sprites the centre crop erases (tile 20
-       and 126 read fully transparent today); they get the full-tile
-       subsample, everything else keeps the old centre pixels byte for byte.
-       At most 64 extra alpha reads per icon, L1-hot, same order as a frame's
-       tens of thousands of rays. */
-    int centre_ink = 0;
-    for (int py = 0; py < 8; ++py)
-        for (int px = 0; px < 8; ++px)
-            if (atlas_alpha(tile, 4 + px, 4 + py) >= 128) ++centre_ink;
-    const int stride = centre_ink < 16 ? 2 : 0;
     for (int py = 0; py < 8; ++py) {
         uint32_t *row = &fb->pixels[(size_t)(dst_y + py) * fb->width];
         for (int px = 0; px < 8; ++px) {
-            const int tx = stride ? px * 2 : 4 + px;
-            const int ty = stride ? py * 2 : 4 + py;
+            const int tx = px * 2;
+            const int ty = py * 2;
             if (atlas_alpha(tile, tx, ty) < 128) continue;
             row[dst_x + px] = pack(tinted_texel(id, tile, tx, ty));
         }
@@ -1874,9 +1873,15 @@ static const uint32_t TEXT_BAD = 0xff8080;
 /* Panel-ink pair for the era light panels (audit 5.22): dark labels and
    faint secondary text. Only bare text sitting directly on the panel
    background uses these; text inside dark wells, pills and bars keeps the
-   light inks, and HUD-over-world text is untouched. */
-static const uint32_t TEXT_DARK = 0x404040;
-static const uint32_t TEXT_FAINT = 0x5a5a5a;
+   light inks, and HUD-over-world text is untouched. Deepened 2026-10-08:
+   0x404040 on 0xc6c6c6 was ~3:1 and washed out at arm's length. */
+static const uint32_t TEXT_DARK = 0x1f1f1f;
+static const uint32_t TEXT_FAINT = 0x3d3d3d;
+/* Verdict inks for light backgrounds: the HUD greens/reds above disappear
+   on the panel grey, so pane verdicts, have/need lines and toasts use
+   these dark variants instead. Dark bars keep TEXT_GOOD/TEXT_BAD. */
+static const uint32_t PANEL_GOOD = 0x1d6b2f;
+static const uint32_t PANEL_BAD = 0x9c1f1f;
 
 static void draw_slot_well(Fbdev *fb, int x, int y, int width, int height, int selected) {
     rectangle(fb, x, y, width, height, selected ? PANEL_SLOT_SEL : PANEL_SLOT_BG);
@@ -2018,6 +2023,10 @@ static void draw_reticle(Fbdev *fb, uint32_t color) {
         rectangle(fb, px[k], py[k], 1, 1, color);
 }
 
+/* Defined with the inventory pane below; the hotbar draws a held material
+   (bow, bucket) through the same icon path as a pool slot. */
+static void draw_stack_icon(Fbdev *fb, int x, int y, uint8_t kind, uint8_t id);
+
 static void draw_hotbar(Fbdev *fb, const Game *game) {
     const int slot_width = 18, gap = 2;
     const int slots = MINENANO_HOTBAR_SLOTS;
@@ -2034,29 +2043,63 @@ static void draw_hotbar(Fbdev *fb, const Game *game) {
            bar even when it is outside the nine assigned shortcuts. A
            consumed shortcut shows as an empty well, never a stale icon. */
         const int override_slot = !selected_in_bar && i == slots - 1;
-        const int shown = override_slot ? game->selected_block
-                                        : game_hotbar_block(game, i);
-        const unsigned count =
-            shown < 0 ? 0
-            : override_slot
-                ? game_inv_count(game, RECIPE_BLOCK, game->selected_block)
-                : game_hotbar_count(game, i);
-        if (shown < 0) {
+        const int focused = i == game->hotbar_index;
+        if (override_slot) {
+            const int shown = game->selected_block;
+            const unsigned count =
+                game_inv_count(game, RECIPE_BLOCK, game->selected_block);
+            if (!visual_draw_ui_asset(fb, 3u, x, top, slot_width, 20))
+                rectangle(fb, x, top, slot_width, 20, 0x15202a);
+            const uint32_t border = TEXT_GOLD;
+            rectangle(fb, x, top, slot_width, 1, border);
+            rectangle(fb, x, top + 19, slot_width, 1, border);
+            rectangle(fb, x, top, 1, 20, border);
+            rectangle(fb, x + slot_width - 1, top, 1, 20, border);
+            draw_item_icon(fb, x + 5, top + 2, (uint8_t)shown);
+            draw_number(fb, x + 10, top + 12, count, 0xf2f2df);
+            continue;
+        }
+        const uint8_t bound = game->hotbar[i];
+        /* Blocks and tools ride shortcuts, and so do the materials the hand
+           can actually use (the game's own predicate, so a new hand item
+           lights its well without a fourth copy of the list here). Food still
+           never binds. */
+        const int live =
+            bound < INV_SLOT_LIMIT && game->slots[bound].count > 0 &&
+            (game->slots[bound].kind == RECIPE_BLOCK ||
+             game->slots[bound].kind == RECIPE_TOOL ||
+             (game->slots[bound].kind == RECIPE_MATERIAL &&
+              game_item_is_hand_item(game->slots[bound].id)));
+        if (!live) {
             rectangle(fb, x, top, slot_width, 20, 0x15202a);
             continue;
         }
-        const uint8_t id = (uint8_t)shown;
-        if (!visual_draw_ui_asset(fb,
-                                  id == game->selected_block ? 3u : 2u,
-                                  x, top, slot_width, 20))
+        const InvSlot *bound_slot = &game->slots[bound];
+        if (!visual_draw_ui_asset(
+                fb,
+                focused || (bound_slot->kind == RECIPE_BLOCK &&
+                            bound_slot->id == game->selected_block)
+                    ? 3u
+                    : 2u,
+                x, top, slot_width, 20))
             rectangle(fb, x, top, slot_width, 20, 0x15202a);
-        const uint32_t border = id == game->selected_block ? TEXT_GOLD : 0x6c7981;
+        /* The gold frame marks the focused shortcut — the hand — whatever it
+           holds, block or tool. */
+        const uint32_t border = focused ? TEXT_GOLD : 0x6c7981;
         rectangle(fb, x, top, slot_width, 1, border);
         rectangle(fb, x, top + 19, slot_width, 1, border);
         rectangle(fb, x, top, 1, 20, border);
         rectangle(fb, x + slot_width - 1, top, 1, 20, border);
-        draw_item_icon(fb, x + 5, top + 2, id);
-        draw_number(fb, x + 10, top + 12, count, 0xf2f2df);
+        if (bound_slot->kind == RECIPE_TOOL) {
+            draw_tool_icon(fb, x + 5, top + 2,
+                           TOOL_OUTPUT_KIND(bound_slot->id));
+        } else {
+            /* Blocks through the atlas, held materials through their catalog
+               sprite: one icon path for whatever the bar can hold. */
+            draw_stack_icon(fb, x + 5, top + 2, bound_slot->kind,
+                            bound_slot->id);
+            draw_number(fb, x + 10, top + 12, bound_slot->count, 0xf2f2df);
+        }
     }
     /* The equipped tool and the selected block are a Beta-style popup: they
        show for a couple of seconds after the selection changes (game.c arms
@@ -2066,12 +2109,19 @@ static void draw_hotbar(Fbdev *fb, const Game *game) {
        strip between the hotbar (top) and the tool label is the only place
        the hearts can go without covering the world view. */
     if (game->label_timer > 0.0f) {
-        char tool[32];
-        tool_label(game, tool, sizeof(tool));
-        /* Left-aligned: the lower right corner belongs to the view model. */
-        draw_text_bar(fb, 6, top - 46, tool, 0x9fb0ba, 2);
-        draw_text_bar(fb, 6, top - 30, game_block_name(game->selected_block),
-                      TEXT_WHITE, 2);
+        /* Left-aligned: the lower right corner belongs to the view model. The
+           popup names the hand — the tool with its wear, or the block — and
+           stays silent for food and empty hands, which have no world use. */
+        if (game->tool_kind != TOOL_NONE) {
+            char tool[32];
+            tool_label(game, tool, sizeof(tool));
+            draw_text_bar(fb, 6, top - 46, tool, 0x9fb0ba, 2);
+        } else if (game->selected_block != BLOCK_AIR &&
+                   game_block_is_placeable(game->selected_block)) {
+            draw_text_bar(fb, 6, top - 30,
+                          game_block_name(game->selected_block), TEXT_WHITE,
+                          2);
+        }
     }
     /* Health is part of the bottom strip's layout, so it is drawn here rather
        than from the HUD dispatch: the two must not be able to disagree about
@@ -2365,6 +2415,27 @@ static uint8_t material_icon_block(uint8_t item_id) {
     case ITEM_IRON_INGOT: return BLOCK_IRON_ORE;
     case ITEM_GOLD_INGOT: return BLOCK_GOLD_ORE;
     case ITEM_STICK: return BLOCK_WOOD;
+    case ITEM_FEATHER: return BLOCK_WOOL;
+    case ITEM_LEATHER: return BLOCK_DIRT;
+    case ITEM_BONE: return BLOCK_SNOW_BLOCK;
+    case ITEM_ARROW: return BLOCK_DISPENSER;
+    case ITEM_SULPHUR: return BLOCK_TNT;
+    case ITEM_STRING: return BLOCK_COBWEB;
+    case ITEM_BOW: return BLOCK_DISPENSER;
+    case ITEM_BUCKET: return BLOCK_IRON_BLOCK;
+    case ITEM_WATER_BUCKET: return BLOCK_WATER;
+    case ITEM_LAVA_BUCKET: return BLOCK_FLOWING_LAVA;
+    case ITEM_LEATHER_HELMET: case ITEM_LEATHER_CHESTPLATE:
+    case ITEM_LEATHER_LEGGINGS: case ITEM_LEATHER_BOOTS:
+        return BLOCK_DIRT;
+    case ITEM_IRON_HELMET: case ITEM_IRON_CHESTPLATE:
+    case ITEM_IRON_LEGGINGS: case ITEM_IRON_BOOTS:
+        return BLOCK_IRON_BLOCK;
+    case ITEM_DIAMOND_HELMET: case ITEM_DIAMOND_CHESTPLATE:
+    case ITEM_DIAMOND_LEGGINGS: case ITEM_DIAMOND_BOOTS:
+        return BLOCK_DIAMOND_BLOCK;
+    case ITEM_EGG: return BLOCK_SNOW_BLOCK;
+    case ITEM_MILK_BUCKET: return BLOCK_IRON_BLOCK;
     default: return BLOCK_STONE;
     }
 }
@@ -2493,41 +2564,90 @@ static void draw_inventory_pane(Fbdev *fb, const Game *game, int left,
             rectangle(fb, x + 2, y + cell_height - 4, cell_width - 6, 1,
                       TEXT_GOLD);
         if (slot->count == 0) continue;
-        draw_stack_icon(fb, x + 4, y + 4, slot->kind, slot->id);
-        draw_number(fb, x + cell_width - 11, y + cell_height - 9,
-                    slot->count, TEXT_WHITE);
+        if (slot->kind == RECIPE_TOOL)
+            draw_tool_icon(fb, x + 4, y + 4, TOOL_OUTPUT_KIND(slot->id));
+        else
+            draw_stack_icon(fb, x + 4, y + 4, slot->kind, slot->id);
+        /* Tools show no corner count: one tool fills its slot, and the wear
+           lives in the detail line below. Blocks and materials keep theirs. */
+        if (slot->kind != RECIPE_TOOL)
+            draw_number(fb, x + cell_width - 11, y + cell_height - 9,
+                        slot->count, TEXT_DARK);
     }
 
     /* What is under the cursor, in the largest type the panel fits: name,
-       quantity, the stack ratio (the honest FULL/PARTIAL reading) and the
-       equipped tool, which the inventory screen otherwise hides. */
+       quantity, the stack ratio (the honest FULL/PARTIAL reading) — or, for
+       a tool, its remaining uses — plus the hand line, which names exactly
+       what the focused shortcut holds so every slot's usability is visible
+       without guessing. */
     const int detail_y = grid_y + GRID_ROWS * cell_height + 4;
     const InvSlot *cur = &game->slots[cursor];
     rectangle(fb, left + 2, detail_y - 3, width - 4, 1, PANEL_EDGE);
     if (cur->count > 0) {
-        const char *name = cur->kind == RECIPE_BLOCK
-                               ? game_block_name(cur->id)
-                               : game_item_name(cur->id);
+        char name[24];
+        if (cur->kind == RECIPE_TOOL) {
+            const uint8_t tool = TOOL_OUTPUT_KIND(cur->id);
+            const uint8_t tier = TOOL_OUTPUT_TIER(cur->id);
+            if (tool == TOOL_SHEARS)
+                snprintf(name, sizeof(name), "SHEARS");
+            else
+                snprintf(name, sizeof(name), "%s %s", game_tier_name(tier),
+                         game_tool_noun(tool));
+        } else if (cur->kind == RECIPE_BLOCK)
+            snprintf(name, sizeof(name), "%s", game_block_name(cur->id));
+        else
+            snprintf(name, sizeof(name), "%s", game_item_name(cur->id));
         const int scale = text_width(name, 2) <= width - 40 ? 2 : 1;
-        char quantity[16];
-        snprintf(quantity, sizeof(quantity), "X%u", (unsigned)cur->count);
-        draw_text(fb, left + width - 2 - text_width(quantity, 1),
-                  detail_y + (scale == 2 ? 2 : 0), quantity, TEXT_WHITE, 1);
-        draw_text(fb, left + 2, detail_y, name, TEXT_GOLD, scale);
-        char ratio[20];
-        snprintf(ratio, sizeof(ratio), "%u/%u", (unsigned)cur->count,
-                 inv_stack_limit(cur->kind));
-        draw_text(fb, left + 2, detail_y + 14, ratio, TEXT_FAINT, 1);
+        if (cur->kind != RECIPE_TOOL) {
+            char quantity[16];
+            snprintf(quantity, sizeof(quantity), "X%u",
+                     (unsigned)cur->count);
+            draw_text(fb, left + width - 2 - text_width(quantity, 2),
+                      detail_y + (scale == 2 ? 2 : 0), quantity, TEXT_DARK,
+                      2);
+        }
+        draw_text(fb, left + 2, detail_y, name, TEXT_DARK, scale);
+        if (cur->kind == RECIPE_TOOL) {
+            char durability[20];
+            snprintf(durability, sizeof(durability), "DUR %u/%d",
+                     (unsigned)cur->durability,
+                     tool_durability_for(TOOL_OUTPUT_KIND(cur->id),
+                                         TOOL_OUTPUT_TIER(cur->id)));
+            draw_text(fb, left + 2, detail_y + 14, durability, TEXT_DARK, 1);
+        } else {
+            char ratio[20];
+            snprintf(ratio, sizeof(ratio), "%u/%u", (unsigned)cur->count,
+                     inv_stack_limit(cur->kind));
+            draw_text(fb, left + 2, detail_y + 14, ratio, TEXT_FAINT, 1);
+        }
     } else {
         draw_text(fb, left + 2, detail_y, "EMPTY SLOT", TEXT_FAINT, 2);
     }
     if (marked >= 0 && marked < INV_SLOT_LIMIT && marked != cursor)
         draw_text(fb, left + width - text_width("MARKED", 1) - 2,
-                  detail_y + 14, "MARKED", TEXT_GOLD, 1);
+                  detail_y + 14, "MARKED", TEXT_DARK, 1);
     {
-        char tool[32];
-        tool_label(game, tool, sizeof(tool));
-        draw_text(fb, left + 2, detail_y + 24, tool, TEXT_FAINT, 1);
+        /* The hand: what the focused shortcut actually holds. A tool shows
+           its short label with wear, a block its name, anything else reads
+           EMPTY — the slot's usability, stated, not implied. */
+        const uint8_t focus =
+            game->hotbar_index < 9 ? game->hotbar[game->hotbar_index]
+                                   : HOTBAR_EMPTY;
+        char hand[40];
+        if (focus < INV_SLOT_LIMIT && game->slots[focus].count > 0) {
+            const InvSlot *hand_slot = &game->slots[focus];
+            if (hand_slot->kind == RECIPE_TOOL) {
+                char tool[32];
+                tool_label(game, tool, sizeof(tool));
+                snprintf(hand, sizeof(hand), "HAND %s", tool);
+            } else if (hand_slot->kind == RECIPE_BLOCK)
+                snprintf(hand, sizeof(hand), "HAND %s",
+                         game_block_name(hand_slot->id));
+            else
+                snprintf(hand, sizeof(hand), "HAND EMPTY");
+        } else
+            snprintf(hand, sizeof(hand), "HAND EMPTY");
+        draw_text(fb, left + 2, detail_y + 24, hand, TEXT_DARK, 1);
     }
 
     /* The nine shortcuts, which are references into the pool above — the same
@@ -2539,14 +2659,22 @@ static void draw_inventory_pane(Fbdev *fb, const Game *game, int left,
         const int strip_x = left + 4;
         for (int i = 0; i < 9; ++i) {
             const int x = strip_x + i * (strip_w + 2);
-            const int shown = game_hotbar_block(game, i);
+            const uint8_t bound = game->hotbar[i];
+            const int live = bound < INV_SLOT_LIMIT &&
+                             game->slots[bound].count > 0;
             const int focused = i == game->hotbar_index;
             draw_slot_well(fb, x, strip_y, strip_w, 18, focused);
-            if (shown < 0) continue;
-            draw_stack_icon(fb, x + 3, strip_y + 2, RECIPE_BLOCK,
-                            (uint8_t)shown);
-            draw_number(fb, x + 3, strip_y + 11,
-                        (int)game_hotbar_count(game, i), TEXT_WHITE);
+            if (!live) continue;
+            const InvSlot *bound_slot = &game->slots[bound];
+            if (bound_slot->kind == RECIPE_TOOL)
+                draw_tool_icon(fb, x + 3, strip_y + 2,
+                               TOOL_OUTPUT_KIND(bound_slot->id));
+            else {
+                draw_stack_icon(fb, x + 3, strip_y + 2, bound_slot->kind,
+                                bound_slot->id);
+                draw_number(fb, x + 3, strip_y + 11,
+                            (int)bound_slot->count, TEXT_DARK);
+            }
             draw_number(fb, x + strip_w - 6, strip_y + 2, i + 1, 0x303030);
         }
     }
@@ -2588,7 +2716,7 @@ static void draw_inventory_catalog(Fbdev *fb, const Game *game, int left,
                        index == cursor);
         draw_stack_icon(fb, x + 3, y + 3, kind, id);
         draw_number(fb, x + 14, y + 9, (int)owned,
-                    owned > 0 ? TEXT_WHITE : 0x555555);
+                    owned > 0 ? TEXT_DARK : TEXT_FAINT);
     }
     /* The entry the cursor is on: name in the large font when it is stocked
        (or in creative, where everything is reachable), dimmed otherwise — the
@@ -2601,13 +2729,19 @@ static void draw_inventory_catalog(Fbdev *fb, const Game *game, int left,
         const char *name = game_catalog_name(cursor);
         const int scale = text_width(name, 2) <= width - 40 ? 2 : 1;
         draw_text(fb, left + 2, detail_y, name,
-                  owned > 0 ? TEXT_GOLD : TEXT_FAINT, scale);
+                  owned > 0 ? TEXT_DARK : TEXT_FAINT, scale);
     }
     {
+        const char *entry = game_catalog_name(cursor);
         char have[24];
         snprintf(have, sizeof(have), "HAVE %d", owned);
-        draw_text(fb, left + width - text_width(have, 1) - 2, detail_y,
-                  have, owned > 0 ? TEXT_WHITE : 0x555555, 1);
+        /* Larger only when both fit side by side: a long entry name keeps
+           its scale-2 row and HAVE drops to scale 1 rather than collide. */
+        const int have_scale =
+            text_width(entry, 2) + text_width(have, 2) <= width - 4 ? 2 : 1;
+        draw_text(fb, left + width - text_width(have, have_scale) - 2,
+                  detail_y, have, owned > 0 ? TEXT_DARK : TEXT_FAINT,
+                  have_scale);
         draw_text(fb, left + 2, detail_y + 14,
                   game_catalog_kind(cursor) == RECIPE_BLOCK ? "BLOCK" : "ITEM",
                   TEXT_FAINT, 1);
@@ -2647,7 +2781,8 @@ static void draw_inventory_craft(Fbdev *fb, const Game *game, int left, int top,
             const int w = text_width(name, 1);
             const int selected = c == game->craft_category;
             if (selected) draw_slot_well(fb, x - 1, top + 1, w + 2, 9, 0);
-            draw_text(fb, x, top + 2, name, selected ? TEXT_GOLD : 0x6c7981, 1);
+            draw_text(fb, x, top + 2, name, selected ? TEXT_DARK : TEXT_FAINT,
+                      1);
             x += w + 5;
         }
     }
@@ -2659,7 +2794,7 @@ static void draw_inventory_craft(Fbdev *fb, const Game *game, int left, int top,
     if (group_count > 0) {
         draw_text(fb, left + 2, top + 14,
                   game_craft_group_name(game->craft_category, game->craft_group),
-                  TEXT_WHITE, 1);
+                  TEXT_DARK, 1);
         char position[16];
         snprintf(position, sizeof(position), "%d/%d", game->craft_group + 1,
                  group_count);
@@ -2674,7 +2809,7 @@ static void draw_inventory_craft(Fbdev *fb, const Game *game, int left, int top,
             const char *label = game_craft_variant_label(
                 game->craft_category, game->craft_group, v);
             const int selected = v == game->craft_variant;
-            draw_text(fb, x, top + 26, label, selected ? TEXT_GOLD : 0x6c7981,
+            draw_text(fb, x, top + 26, label, selected ? TEXT_DARK : TEXT_FAINT,
                       1);
             x += text_width(label, 1) + 5;
         }
@@ -2686,7 +2821,7 @@ static void draw_inventory_craft(Fbdev *fb, const Game *game, int left, int top,
        rather than "NEED ITEMS" so the chip stays narrow enough to leave the
        recipe name its room. */
     const char *const verdict = ready ? "READY" : "MISSING";
-    const uint32_t verdict_color = ready ? 0x87d68b : TEXT_BAD;
+    const uint32_t verdict_color = ready ? PANEL_GOOD : PANEL_BAD;
     const int verdict_width = text_width(verdict, 1);
     draw_text(fb, left + 2, top + 40, recipe->name, TEXT_DARK, 1);
     const int chip_x = left + width - verdict_width - 8;
@@ -2709,15 +2844,15 @@ static void draw_inventory_craft(Fbdev *fb, const Game *game, int left, int top,
     }
     const int arrow_x = grid_x + grid_size + 12;
     const int out_x = arrow_x + 22;
-    draw_text(fb, arrow_x, grid_y + 20, "->", TEXT_GOLD, 2);
+    draw_text(fb, arrow_x, grid_y + 20, "->", TEXT_DARK, 2);
     if (recipe->output_kind == RECIPE_BLOCK) {
         draw_item_icon(fb, out_x, grid_y + 16, recipe->output_id);
         draw_number(fb, out_x + 12, grid_y + 20, recipe->output_count,
-                    TEXT_WHITE);
+                    TEXT_DARK);
     } else if (recipe->output_kind == RECIPE_MATERIAL) {
         draw_material_icon(fb, out_x - 2, grid_y + 14, recipe->output_id);
         draw_number(fb, out_x + 12, grid_y + 20, recipe->output_count,
-                    TEXT_WHITE);
+                    TEXT_DARK);
     } else {
         /* A tool output: icon plus the recipe's own name, which already
            carries the tier ("WOOD PICKAXE"). It used to say "WOOD PICK",
@@ -2728,7 +2863,7 @@ static void draw_inventory_craft(Fbdev *fb, const Game *game, int left, int top,
            text-only. */
         const uint8_t tool_kind = TOOL_OUTPUT_KIND(recipe->output_id);
         draw_tool_icon(fb, out_x, grid_y + 14, tool_kind);
-        draw_text(fb, out_x - 4, grid_y + 24, recipe->name, TEXT_GOLD, 1);
+        draw_text(fb, out_x - 4, grid_y + 24, recipe->name, TEXT_DARK, 1);
     }
 
     /* REQUIRED: the one question this pane answers — why can (or can't) I make
@@ -2750,11 +2885,11 @@ static void draw_inventory_craft(Fbdev *fb, const Game *game, int left, int top,
         snprintf(cost, sizeof(cost), "%s %02u/%02u", name, have,
                  ingredient->count);
         draw_text(fb, left + 2, cost_y, cost,
-                  line_ok ? 0x87d68b : TEXT_BAD, 1);
+                  line_ok ? PANEL_GOOD : PANEL_BAD, 1);
         if (line_ok)
-            draw_mark_tick(fb, left + width - 12, cost_y - 1, 0x87d68b);
+            draw_mark_tick(fb, left + width - 12, cost_y - 1, PANEL_GOOD);
         else
-            draw_mark_cross(fb, left + width - 12, cost_y - 1, TEXT_BAD);
+            draw_mark_cross(fb, left + width - 12, cost_y - 1, PANEL_BAD);
         cost_y += 10;
         if (cost_y > top + height - 30) break;
     }
@@ -2768,7 +2903,7 @@ static void draw_inventory_craft(Fbdev *fb, const Game *game, int left, int top,
         const int by = top + height - button_height - 4;
         draw_slot_well(fb, bx, by, button_width, button_height, ready);
         draw_text(fb, bx + (button_width - text_width("CRAFT", 1)) / 2,
-                  by + 4, "CRAFT", ready ? TEXT_GOLD : 0x6c7981, 1);
+                  by + 4, "CRAFT", ready ? TEXT_DARK : TEXT_FAINT, 1);
     }
 }
 
@@ -2812,8 +2947,9 @@ static void draw_inventory_screen(Fbdev *fb, const Game *game, int tab) {
            nothing had happened. This band is the panel's own reserved line, so
            showing the message here cannot cover any content. */
         draw_text_centered(fb, hint_y, game_status_text(game->status_message),
-                           game_status_is_bad(game->status_message) ? TEXT_BAD
-                                                                    : TEXT_GOOD,
+                           game_status_is_bad(game->status_message)
+                               ? PANEL_BAD
+                               : PANEL_GOOD,
                            2);
     } else {
         draw_text_centered(fb, hint_y,
@@ -2845,7 +2981,7 @@ static void draw_furnace(Fbdev *fb, const Game *game) {
     const int left = (fb->width - width) / 2;
     const int top = (fb->height - height) / 2;
     draw_panel(fb, left, top, width, height);
-    draw_text_centered(fb, top + 9, "FURNACE", TEXT_GOLD, 2);
+    draw_text_centered(fb, top + 9, "FURNACE", TEXT_DARK, 2);
     const char *labels[3] = {"INPUT", "FUEL", "OUTPUT"};
     char value[32];
     const int row_y[3] = {top + 31, top + 50, top + 69};
@@ -2853,7 +2989,7 @@ static void draw_furnace(Fbdev *fb, const Game *game) {
         const int sel = game->furnace_selection == i;
         draw_slot_well(fb, left + 10, row_y[i] - 2, width - 20, 16, sel);
         draw_text(fb, left + 16, row_y[i], labels[i],
-                  sel ? TEXT_GOLD : TEXT_WHITE, 2);
+                  sel ? TEXT_DARK : TEXT_FAINT, 2);
         uint8_t id = 0, count = 0;
         if (f) {
             if (i == 0) { id = f->input_id; count = f->input_count; }
@@ -2868,7 +3004,7 @@ static void draw_furnace(Fbdev *fb, const Game *game) {
                 snprintf(value, sizeof(value), "%02u", count);
         } else snprintf(value, sizeof(value), "EMPTY");
         draw_text(fb, left + width - text_width(value, 2) - 16, row_y[i],
-                  value, TEXT_WHITE, 2);
+                  value, TEXT_DARK, 2);
     }
     if (f && f->cook_ticks) {
         const int bar_width = (width - 24) * f->cook_ticks / 200;
@@ -2880,12 +3016,103 @@ static void draw_furnace(Fbdev *fb, const Game *game) {
        the question instead of only in a world HUD the panel is covering. */
     if (game->status_message != STATUS_NONE) {
         draw_text_centered(fb, top + 101, game_status_text(game->status_message),
-                           game_status_is_bad(game->status_message) ? TEXT_BAD
-                                                                    : TEXT_GOOD,
+                           game_status_is_bad(game->status_message) ? PANEL_BAD
+                                                                    : PANEL_GOOD,
                            2);
     } else {
         draw_text_centered(fb, top + 101, "UP DOWN SELECT  A MOVE  B CLOSE",
-                           0x9fb0ba, 1);
+                           TEXT_FAINT, 1);
+    }
+}
+
+/* The chest screen: the classic two grids in one panel. The 18 chest slots sit
+   on top, the player's own 36 pool slots underneath, and ONE cursor walks all
+   54 positions (game_chest_view_slots()). The same slot wells, item icons and
+   corner counts the inventory pane uses are drawn here from the same helpers,
+   so the two screens cannot drift apart about how an item looks. */
+static void draw_chest(Fbdev *fb, const Game *game) {
+    const ChestEntity *chest = game_open_chest(game);
+    const int width = fb->width < 240 ? fb->width - 8 : 232;
+    const int height = fb->height < 240 ? fb->height - 12 : 228;
+    const int left = (fb->width - width) / 2;
+    const int top = (fb->height - height) / 2;
+    draw_panel(fb, left, top, width, height);
+    draw_text_centered(fb, top + 5, "CHEST", TEXT_DARK, 2);
+
+    enum { COLS = 9 };
+    const int cell_w = (width - 8) / COLS;
+    const int cell_h = 22;
+    const int grid_x = left + 4;
+    const int grid_y = top + 20;
+    const int count = game_chest_view_slots();
+    const int cursor = game->chest_selection < count ? game->chest_selection : 0;
+    const int marked = game->inv_source;
+
+    for (int i = 0; i < count; ++i) {
+        const int col = i % COLS;
+        const int row = i / COLS;
+        const int x = grid_x + col * cell_w;
+        const int y = grid_y + row * cell_h;
+        const InvSlot *slot = NULL;
+        if (i < CHEST_SLOT_COUNT)
+            slot = chest ? &chest->slots[i] : NULL;
+        else
+            slot = &game->slots[i - CHEST_SLOT_COUNT];
+        draw_slot_well(fb, x, y, cell_w - 2, cell_h - 2, i == cursor);
+        if (marked == i)
+            rectangle(fb, x + 2, y + cell_h - 4, cell_w - 6, 1, TEXT_GOLD);
+        if (!slot || slot->count == 0) continue;
+        if (slot->kind == RECIPE_TOOL)
+            draw_tool_icon(fb, x + 3, y + 3, TOOL_OUTPUT_KIND(slot->id));
+        else
+            draw_stack_icon(fb, x + 3, y + 3, slot->kind, slot->id);
+        if (slot->kind != RECIPE_TOOL)
+            draw_number(fb, x + cell_w - 10, y + cell_h - 9, slot->count,
+                        TEXT_DARK);
+    }
+    /* A divider names the two halves: the chest's own rows above it, the
+       player's pool below. Without it, six identical rows read as one grid of
+       54 and the direction of a move is guesswork. */
+    {
+        const int divider_y = grid_y + 2 * cell_h - 2;
+        rectangle(fb, left + 4, divider_y, width - 8, 1, PANEL_EDGE);
+        draw_text(fb, left + 6, divider_y + 2, "YOUR ITEMS", TEXT_FAINT, 1);
+    }
+
+    const int detail_y = grid_y + 6 * cell_h + 6;
+    const InvSlot *cur = NULL;
+    if (cursor < CHEST_SLOT_COUNT)
+        cur = chest ? &chest->slots[cursor] : NULL;
+    else
+        cur = &game->slots[cursor - CHEST_SLOT_COUNT];
+    if (cur && cur->count > 0) {
+        char name[24];
+        if (cur->kind == RECIPE_TOOL)
+            snprintf(name, sizeof(name), "%s %s",
+                     game_tier_name(TOOL_OUTPUT_TIER(cur->id)),
+                     game_tool_noun(TOOL_OUTPUT_KIND(cur->id)));
+        else if (cur->kind == RECIPE_BLOCK)
+            snprintf(name, sizeof(name), "%s", game_block_name(cur->id));
+        else
+            snprintf(name, sizeof(name), "%s", game_item_name(cur->id));
+        char quantity[16];
+        snprintf(quantity, sizeof(quantity), "X%u", (unsigned)cur->count);
+        draw_text(fb, left + 6, detail_y, name, TEXT_DARK, 2);
+        draw_text(fb, left + width - text_width(quantity, 2) - 6,
+                  detail_y, quantity, TEXT_DARK, 2);
+    } else {
+        draw_text(fb, left + 6, detail_y, "EMPTY SLOT", TEXT_FAINT, 2);
+    }
+    if (game->status_message != STATUS_NONE) {
+        draw_text_centered(fb, top + height - 13,
+                           game_status_text(game->status_message),
+                           game_status_is_bad(game->status_message) ? PANEL_BAD
+                                                                    : PANEL_GOOD,
+                           2);
+    } else {
+        draw_text_centered(fb, top + height - 13,
+                           "A MOVE  L+X HALF  Y DROP  B CLOSE",
+                           TEXT_FAINT, 1);
     }
 }
 
@@ -6277,14 +6504,16 @@ static void draw_break_particles(uint32_t *target, int w, int h,
     }
 }
 
-/* Mob billboards: one body+head sprite per living mob, projected through the
-    same camera basis as the world and hidden behind geometry by visibility
-    rays, exactly like the break debris above. Sizes come from the entity's
-    own body volume (mobs.h), so what collides is what is shown, scaled with
-    1/depth so a zombie fills the screen up close and shrinks into the haze
-    far away. Colors are flat era-style slabs (no lighting pass): pigs read
-    pink, sheep off-white, zombies swamp green. At most 2*MOB_LIMIT rays, and
-    only for mobs inside the fog distance. */
+/* Mob models: articulated low-poly cuboids (mob_model.h), projected through
+   the same camera basis as the world and hidden behind geometry by visibility
+   rays, exactly like the break debris above. Sizes come from the collision
+   volumes in mobs.h, so what collides is what is shown, scaled with 1/depth
+   so a zombie fills the screen up close and shrinks into the haze far away.
+   Shading is flat era-style per-face brightness over the kind's base colours
+   (no lighting pass): pigs read pink, sheep off-white, zombies swamp green.
+   At most 2*MOB_LIMIT rays, and only for mobs inside the fog distance.
+   Mob-vs-world occlusion uses the two rays below; depth *within* a mob is a
+   local painter sort inside mob_model_draw, never a global depth buffer. */
 static void draw_mobs(uint32_t *target, int w, int h, const Game *game) {
     const float cos_p = cosf(game->pitch);
     const float sin_p = sinf(game->pitch);
@@ -6329,44 +6558,14 @@ static void draw_mobs(uint32_t *target, int w, int h, const Game *game) {
 
     for (int oi = 0; oi < ordered_count; ++oi) {
         const Mob *const m = ordered[oi];
-        /* Body proportions follow the entity volume: the head is the top
-           30%, the torso the rest, the width the full body width. */
-        const float body_h = m->height * 0.7f;
-        const float body_w = m->width;
-        const float head_h = m->height - body_h;
-        uint32_t body, head;
-        switch (m->kind) {
-            case MOB_KIND_PIG:
-                body = 0xe59aaeu; head = 0xf2c2ceu;
-                break;
-            case MOB_KIND_SHEEP:
-                body = 0xdcdcd2u; head = 0x8a8a82u;
-                break;
-            default: /* zombie */
-                body = 0x567e3eu; head = 0x6e9a4eu;
-                break;
-        }
-        /* Feet-anchored projection: the body sits on the ground it walks. */
-        const float dx = m->x - game->x;
-        const float dy = m->y - game->y;
-        const float dz = m->z - game->z;
-        const float depth = dx * fw_x + dy * fw_y + dz * fw_z;
-        if (depth <= 0.5f || depth > ray_fog_distance) continue;
-        const float right = dx * rt_x + dz * rt_z;
-        const float up = dx * up_x + dy * up_y + dz * up_z;
-        const int fx = (int)(half_w + (right / depth) * half_w);
-        const int fy = (int)(half_h - (up / depth) * half_h);
-        const int total_h = (int)((body_h + head_h) * 0.68f * half_h / depth);
-        if (total_h < 2) continue;
-        if (fx < -total_h || fx >= w + total_h ||
-            fy < -total_h || fy >= h + total_h)
-            continue;
-        /* Two visibility rays — feet and head. A body sticking out above a
-           low wall stays visible through the head ray (a feet-only ray hid
-           the whole mob); a mob fully behind terrain fails both. This is the
-           five-case rule from the audit: behind one block or a wall hides,
-           under terrain hides, inside a cave shows through air, and a
-           partially occluded mob shows because one ray passes. */
+        /* Feet-anchored projection lives inside mob_model_draw; here only
+           the world-occlusion verdict: two visibility rays, feet and head.
+           A body sticking out above a low wall stays visible through the
+           head ray (a feet-only ray hid the whole mob); a mob fully behind
+           terrain fails both. This is the five-case rule from the audit:
+           behind one block or a wall hides, under terrain hides, inside a
+           cave shows through air, and a partially occluded mob shows because
+           one ray passes. */
         int visible = 0;
         for (int s = 0; s < 2 && !visible; ++s) {
             const float sy =
@@ -6392,18 +6591,78 @@ static void draw_mobs(uint32_t *target, int w, int h, const Game *game) {
                 visible = 1;
         }
         if (!visible) continue;
-        const int body_px = (int)(body_h * 0.68f * half_h / depth);
-        const int head_px = (int)(head_h * 0.68f * half_h / depth);
-        const int wide = (int)(body_w * 0.68f * half_w / depth);
-        const int wide_clamped = wide < 2 ? 2 : wide;
-        for (int row = 0; row < body_px + head_px; ++row) {
-            const int py = fy - row;
-            if (py < 0 || py >= h) continue;
-            const uint32_t color = row < head_px ? head : body;
-            for (int col = 0; col < wide_clamped; ++col) {
-                const int px = fx - wide_clamped / 2 + col;
-                if (px < 0 || px >= w) continue;
-                target[(size_t)py * w + px] = color;
+        MobCam mcam;
+        mcam.fw_x = fw_x;
+        mcam.fw_y = fw_y;
+        mcam.fw_z = fw_z;
+        mcam.rt_x = rt_x;
+        mcam.rt_z = rt_z;
+        mcam.up_x = up_x;
+        mcam.up_y = up_y;
+        mcam.up_z = up_z;
+        mcam.half_w = half_w;
+        mcam.half_h = half_h;
+        mob_model_draw(target, w, h, &mcam, game->x, game->y, game->z, m,
+                       ray_fog_distance);
+    }
+}
+
+/* Fired arrows: a small quad projected through the same camera basis as every
+   other world-space overlay and hidden behind geometry by one cast, so a shot
+   in flight is visible in the world instead of being an invisible hit. */
+static void draw_arrows(uint32_t *target, int w, int h, const Game *game) {
+    const float cos_p = cosf(game->pitch);
+    const float sin_p = sinf(game->pitch);
+    const float sin_y = sinf(game->yaw);
+    const float cos_y = cosf(game->yaw);
+    const float fw_x = sin_y * cos_p, fw_y = sin_p, fw_z = cos_y * cos_p;
+    const float rt_x = cos_y * 0.68f, rt_z = -sin_y * 0.68f;
+    const float up_x = -sin_y * sin_p * 0.68f, up_y = cos_p * 0.68f,
+                up_z = -cos_y * sin_p * 0.68f;
+    const float half_w = (float)w * 0.5f;
+    const float half_h = (float)h * 0.5f;
+    const uint32_t shaft = 0xd8c9a3u;
+    const uint32_t head = 0xf0f0f0u;
+    const uint32_t egg_body = 0xf4efe2u;
+    const uint32_t egg_shade = 0xd8cfa8u;
+    for (int i = 0; i < ARROW_LIMIT; ++i) {
+        const ArrowEntity *const a = &game->arrows[i];
+        if (!a->alive) continue;
+        const float dx = a->x - game->x;
+        const float dy = a->y - game->y;
+        const float dz = a->z - game->z;
+        const float depth = dx * fw_x + dy * fw_y + dz * fw_z;
+        if (depth <= 0.4f || depth > ray_fog_distance) continue;
+        const float dist = sqrtf(dx * dx + dy * dy + dz * dz);
+        uint8_t occluder;
+        int axis = 0, step = 0, bx = 0, by = 0, bz = 0;
+        float hit_distance = 0.0f;
+        if (dist > 0.001f &&
+            cast(game, dx / dist, dy / dist, dz / dist, 1, NULL, &occluder,
+                 &axis, &step, &hit_distance, &bx, &by, &bz) &&
+            hit_distance < dist - 0.25f)
+            continue;
+        const float px =
+            half_w + ((dx * rt_x + dz * rt_z) / depth) * half_w;
+        const float py =
+            half_h - ((dx * up_x + dy * up_y + dz * up_z) / depth) * half_h;
+        const int size = depth < 6.0f ? 3 : 2;
+        /* An egg is a pale speck, not a shaft: same projection, different
+           paint, so a thrown egg cannot be mistaken for an arrow in flight. */
+        const uint32_t shaft_col = a->projectile == PROJECTILE_EGG ? egg_body
+                                                                   : shaft;
+        const uint32_t head_col = a->projectile == PROJECTILE_EGG ? egg_shade
+                                                                  : head;
+        const int x0 = (int)px - size / 2;
+        const int y0 = (int)py - size / 2;
+        for (int yy = 0; yy < size; ++yy) {
+            const int sy = y0 + yy;
+            if (sy < 0 || sy >= h) continue;
+            uint32_t *row = &target[(size_t)sy * (size_t)w];
+            for (int xx = 0; xx < size; ++xx) {
+                const int sx = x0 + xx;
+                if (sx < 0 || sx >= w) continue;
+                row[sx] = (yy == 0 && xx == 0) ? head_col : shaft_col;
             }
         }
     }
@@ -6438,6 +6697,7 @@ static void draw_item_entities(uint32_t *target, int w, int h,
         const ItemEntity *const it = &game->items[i];
         if (!it->alive) continue;
         uint8_t look_id;
+        uint8_t drop_tool = TOOL_NONE;
         unsigned tile = UINT32_MAX;
         if (it->kind == RECIPE_MATERIAL) {
             tile = material_catalog_icon(it->id);
@@ -6445,6 +6705,13 @@ static void draw_item_entities(uint32_t *target, int w, int h,
                 look_id = material_icon_block(it->id);
             else
                 look_id = 0xffu;   /* catalog path below */
+        } else if (it->kind == RECIPE_TOOL) {
+            /* A dropped tool reads as the tool it is: the atlas sprite
+               where one exists, the provisional glyph otherwise. No block
+               tint — a pickaxe is not grass. */
+            drop_tool = TOOL_OUTPUT_KIND(it->id);
+            tile = tool_icon_tile(drop_tool);
+            look_id = tile == 0 ? 0xfeu : 0xfdu;
         } else {
             if (it->id >= BLOCK_COUNT) continue;
             look_id = it->id;
@@ -6506,6 +6773,20 @@ static void draw_item_entities(uint32_t *target, int w, int h,
                     color = ((uint32_t)(uint8_t)(rgba >> 16) << 16) |
                             ((uint32_t)(uint8_t)(rgba >> 8) << 8) |
                             (uint32_t)(uint8_t)rgba;
+                } else if (look_id == 0xfdu) {
+                    /* Tool sprite, untinted: the whole 16x16 tile reduced to
+                       the drop size, transparent texels skipped. */
+                    const int tx = ox * 16 / size;
+                    const int ty = oy * 16 / size;
+                    if (atlas_alpha(tile, tx, ty) < 128) continue;
+                    color = pack(atlas_sample(tile, tx, ty));
+                } else if (look_id == 0xfeu) {
+                    /* No sprite for this tool: the provisional 8x8 glyph,
+                       scaled to the drop the same way. */
+                    const int gx = ox * 8 / size;
+                    const int gy = oy * 8 / size;
+                    color = tool_glyph_pixel(drop_tool, gx, gy);
+                    if (color == 0) continue;
                 } else {
                     int centre_ink = 0;
                     for (int qy = 0; qy < 8; ++qy)
@@ -6800,7 +7081,7 @@ static void present_scaled(Fbdev *fb, int w, int h) {
    `tgt_x` is the targeted block's X (-1 when none), which colours the reticle. */
 static void draw_hud(Fbdev *fb, const Game *game, int16_t tgt_x) {
     if (!game->paused && !game->inventory_open && !game->furnace_open &&
-        !game->crafting_open) {
+        !game->chest_open && !game->crafting_open) {
         const uint32_t reticle_color = tgt_x >= 0 ? TEXT_GOLD : TEXT_WHITE;
         draw_reticle(fb, reticle_color);
         /* Every HUD label sits on a dark bar: at 240x240 the sky and terrain
@@ -6835,6 +7116,8 @@ static void draw_hud(Fbdev *fb, const Game *game, int16_t tgt_x) {
         }
         draw_perf_overlay(fb, game);
         draw_hotbar(fb, game);
+    } else if (game->chest_open) {
+        draw_chest(fb, game);
     } else if (game->furnace_open) {
         draw_furnace(fb, game);
     } else if (game->crafting_open) {
@@ -6843,6 +7126,14 @@ static void draw_hud(Fbdev *fb, const Game *game, int16_t tgt_x) {
         draw_inventory(fb, game);
     } else {
         draw_menu(fb, game);
+    }
+    if (game->hurt_flash_timer > 0.0f) {
+        const uint32_t red = 0xcc2020u;
+        const int thick = 4;
+        rectangle(fb, 0, 0, fb->width, thick, red);
+        rectangle(fb, 0, fb->height - thick, fb->width, thick, red);
+        rectangle(fb, 0, 0, thick, fb->height, red);
+        rectangle(fb, fb->width - thick, 0, thick, fb->height, red);
     }
 }
 
@@ -7198,10 +7489,14 @@ void voxel_renderer_draw(Fbdev *fb, const Game *game) {
        them, and a pool with no live items costs one loop of skips. */
     if (hud_enabled) draw_item_entities(target, w, h, game);
 
+    /* Fired arrows ride the same layer, above the drops so a shot in flight
+       is never hidden by the loot under it. */
+    if (hud_enabled) draw_arrows(target, w, h, game);
+
     /* The first-person view model sits above the world and the debris but
        below the panels, so an open menu never shows a hand behind it. */
     if (hud_enabled && !game->paused && !game->inventory_open &&
-        !game->furnace_open && !game->crafting_open)
+        !game->furnace_open && !game->chest_open && !game->crafting_open)
         draw_held_item(target, w, h, fb->width, fb->height, game);
 
     if (!native) present_scaled(fb, w, h);

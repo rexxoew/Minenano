@@ -198,9 +198,9 @@ $includeArgs = @('-I', (Join-Path $root 'include'),
                  '-I', (Join-Path $root 'src\game'),
                  '-I', (Join-Path $root 'src\renderer'))
 $gameSources = @('shapes', 'game', 'save', 'world', 'region_store', 'worldgen',
-                 'lod', 'lod2', 'calib', 'mobs', 'farming') |
+                 'lod', 'lod2', 'calib', 'mobs', 'farming', 'world_sim') |
     ForEach-Object { Join-Path $root "src\game\$_.c" }
-$rendererSources = @('sky', 'voxel_renderer') |
+$rendererSources = @('sky', 'voxel_renderer', 'mob_model') |
     ForEach-Object { Join-Path $root "src\renderer\$_.c" }
 # The input tests link these; they are self-contained (their own headers plus
 # string.h/stdio.h) and read no MINENANO_TESTING, so they share the game-side
@@ -424,6 +424,24 @@ $env:MINENANO_SAVE_DIR = $flowSave
 $flowCode = $LASTEXITCODE
 $env:MINENANO_SAVE_DIR = $prevSaveDir
 if ($flowCode -ne 0) { throw "Inventory-flow checks failed (exit $flowCode)." }
+# The survival pass: chest storage, armor, buckets, arrows, sand/gravel
+# gravity, leaf decay and the bed spawn, driven through real button edges.
+# It writes a save (the chest round-trip), so it gets a private directory.
+$survivalExe = Join-Path $testDir 'test_survival_pass.exe'
+Invoke-Zig cc -target x86_64-windows-gnu -O2 -Wall -Wextra `
+    -I (Join-Path $root 'src\game') `
+    (Join-Path $root 'tests\test_survival_pass.c') `
+    -L $testDir -lminenano -lm -o $survivalExe
+if ($LASTEXITCODE -ne 0) { throw 'Survival-pass test build failed.' }
+$survivalSave = Join-Path $testDir 'survival-save'
+try { Remove-Item -Recurse -Force $survivalSave -ErrorAction SilentlyContinue } catch { }
+New-Item -ItemType Directory -Force -Path $survivalSave | Out-Null
+$prevSurvivalDir = $env:MINENANO_SAVE_DIR
+$env:MINENANO_SAVE_DIR = $survivalSave
+& $survivalExe
+$survivalCode = $LASTEXITCODE
+$env:MINENANO_SAVE_DIR = $prevSurvivalDir
+if ($survivalCode -ne 0) { throw "Survival-pass checks failed (exit $survivalCode)." }
 $worldExe = Join-Path $testDir 'test_world.exe'
 Invoke-Zig cc -target x86_64-windows-gnu -O2 -Wall -Wextra `
     -I (Join-Path $root 'src\game') `
@@ -702,9 +720,9 @@ if ($LASTEXITCODE -ne 0) { throw 'Voxel renderer smoke checks failed.' }
 # Mob rendering under occlusion (audit §6): behind a wall, partially hidden by
 # a step edge, in a roofed pocket, buried in rock, on open ground, and two mobs
 # overlapping on one screen column resolving by depth rather than pool order.
-# Each case renders the frame with and without the mob and counts the mob's
-# flat billboard colours, and the obscured cases assert the feet/head rays the
-# renderer actually uses. Hermetic save directory like the other staged tests:
+# Each case renders the frame with and without the mob and counts differing
+# pixels (colour-agnostic: cuboid faces shade per orientation), and the
+# obscured cases assert the feet/head rays the renderer actually uses. Hermetic save directory like the other staged tests:
 # the arena writes resident edits the streamer would otherwise flush.
 $mobRenderExe = Join-Path $testDir 'test_mob_render.exe'
 Invoke-Zig cc -target x86_64-windows-gnu -O2 -Wall -Wextra `
@@ -720,6 +738,41 @@ New-Item -ItemType Directory -Force -Path $mobRenderSave | Out-Null
 $env:MINENANO_SAVE_DIR = $mobRenderSave
 & $mobRenderExe (Join-Path $root 'assets\minenano-atlas.ppm')
 if ($LASTEXITCODE -ne 0) { throw 'Mob-render checks failed.' }
+Remove-Item Env:MINENANO_SAVE_DIR -ErrorAction SilentlyContinue
+# Mob 3D animation and visual/collision consistency: IDLE determinism, WALK /
+# HURT / ATTACK silhouette changes, dead mobs drawing nothing, and every
+# model's rest bounds against its collider. Same hermetic save rule.
+$mobAnimExe = Join-Path $testDir 'test_mob_anim.exe'
+Invoke-Zig cc -target x86_64-windows-gnu -O2 -Wall -Wextra `
+    -DMINENANO_TESTING `
+    -I (Join-Path $root 'include') -I (Join-Path $root 'src\game') `
+    -I (Join-Path $root 'src\renderer') `
+    (Join-Path $root 'tests\test_mob_anim.c') `
+    -L $testDir -lminenano_testing -lm -o $mobAnimExe
+if ($LASTEXITCODE -ne 0) { throw 'Mob-anim check build failed.' }
+$mobAnimSave = Join-Path $testDir 'mob-anim-save'
+Remove-Item -Recurse -Force $mobAnimSave -ErrorAction SilentlyContinue
+New-Item -ItemType Directory -Force -Path $mobAnimSave | Out-Null
+$env:MINENANO_SAVE_DIR = $mobAnimSave
+& $mobAnimExe (Join-Path $root 'assets\minenano-atlas.ppm')
+if ($LASTEXITCODE -ne 0) { throw 'Mob-anim checks failed.' }
+Remove-Item Env:MINENANO_SAVE_DIR -ErrorAction SilentlyContinue
+# Mob 3D cost: full frames with 0/1/4/8/16/24 visible mobs, with the stage
+# split and the 8-mob tripwire. Same hermetic save rule.
+$mobBenchExe = Join-Path $testDir 'mob3d_bench.exe'
+Invoke-Zig cc -target x86_64-windows-gnu -O2 -Wall -Wextra `
+    -DMINENANO_TESTING `
+    -I (Join-Path $root 'include') -I (Join-Path $root 'src\game') `
+    -I (Join-Path $root 'src\renderer') `
+    (Join-Path $root 'tests\mob3d_bench.c') `
+    -L $testDir -lminenano_testing -lm -o $mobBenchExe
+if ($LASTEXITCODE -ne 0) { throw 'Mob3d-bench build failed.' }
+$mobBenchSave = Join-Path $testDir 'mob3d-bench-save'
+Remove-Item -Recurse -Force $mobBenchSave -ErrorAction SilentlyContinue
+New-Item -ItemType Directory -Force -Path $mobBenchSave | Out-Null
+$env:MINENANO_SAVE_DIR = $mobBenchSave
+& $mobBenchExe (Join-Path $root 'assets\minenano-atlas.ppm')
+if ($LASTEXITCODE -ne 0) { throw 'Mob3d-bench gates failed.' }
 Remove-Item Env:MINENANO_SAVE_DIR -ErrorAction SilentlyContinue
 # LOD1 interior-prune gate (E.1): prune OFF vs ON over the same poses must
 # produce byte-identical rays, exactly 4 fewer resident chunks and 64 KiB

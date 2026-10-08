@@ -39,11 +39,12 @@ mkdir -p "$root/build/armv7"
   "$root/src/game/lod2.c" \
   "$root/src/game/shapes.c" \
   "$root/src/game/mobs.c" \
-  "$root/src/game/farming.c" \
+  "$root/src/game/farming.c" "$root/src/game/world_sim.c" \
   "$root/src/platform/rg_nano/input_map.c" \
   "$root/src/platform/rg_nano/input_events.c" \
   "$root/src/platform/rg_nano/audio.c" \
   "$root/src/platform/rg_nano/fbdev.c" "$root/src/renderer/sky.c" \
+  "$root/src/renderer/mob_model.c" \
   "$root/src/renderer/voxel_renderer.c" \
   -lm -o "$root/build/armv7/minenano"
 echo "Built $root/build/armv7/minenano"

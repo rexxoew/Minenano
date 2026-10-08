@@ -584,7 +584,8 @@ int main(void) {
         set_stock(&game, RECIPE_BLOCK, BLOCK_PLANKS, 3);
         set_stock(&game, RECIPE_MATERIAL, ITEM_STICK, 2);
         CHECK(game_craft_recipe(&game, CRAFT_RECIPE_WOOD_PICK));
-        CHECK(game.pickaxe_tier == PICKAXE_WOOD);
+        CHECK(game_inv_count(&game, RECIPE_TOOL,
+                             TOOL_OUTPUT(TOOL_PICKAXE, PICKAXE_WOOD)) == 1);
 
         /* Gated ore without a pickaxe: block intact, no drop, no particles. */
         game.x = 8.5f;
@@ -1002,6 +1003,12 @@ int main(void) {
 
         game_set_game_mode(&game, GAME_MODE_SURVIVAL);
         CHECK(game_set_block(&game, 8, 6, 9, BLOCK_AIR) == WORLD_ACCESS_OK);
+        /* Survival with an empty hand refuses: clear every stock, re-derive
+           the hand, and the placement has nothing to spend. */
+        set_stock(&game, RECIPE_BLOCK, BLOCK_DIRT, 0);
+        set_stock(&game, RECIPE_BLOCK, BLOCK_PLANKS, 0);
+        game_sync_hand(&game);
+        CHECK(game.selected_block == BLOCK_AIR);
         game.place_cooldown = 0.0f;
         game_update(&game, INPUT_PLACE, INPUT_PLACE, 0.05f);
         CHECK(game_block(&game, 8, 6, 9) == BLOCK_AIR);

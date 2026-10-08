@@ -7,7 +7,10 @@
 #define MOB_GRAVITY 20.0f
 #define MOB_FALL_SPEED 40.0f
 #define MOB_PASSIVE_SPEED 1.2f
+#define MOB_FLEE_SPEED 2.5f
 #define MOB_ZOMBIE_SPEED 2.2f
+#define MOB_SKELETON_SPEED 2.0f
+#define MOB_CREEPER_SPEED 1.8f
 #define MOB_WANDER_MIN 2.0f
 #define MOB_WANDER_MAX 5.0f
 #define MOB_CHASE_RANGE 16.0f
@@ -17,6 +20,20 @@
 #define MOB_ATTACK_COOLDOWN 1.0f
 #define MOB_ATTACK_BEAT 0.35f
 #define MOB_HURT_TIME 0.4f
+#define MOB_FLEE_TIME 4.0f
+#define MOB_CREEPER_FUSE_RANGE 2.5f
+#define MOB_CREEPER_FUSE_TIME 1.5f
+#define MOB_SKELETON_SHOOT_RANGE 12.0f
+#define MOB_SKELETON_SHOOT_COOLDOWN 2.0f
+#define MOB_SPIDER_SPEED 2.8f
+/* A spider that cannot walk forward and can see its prey climbs instead:
+   the height it gains per second while pressed against a wall. */
+#define MOB_SPIDER_CLIMB_SPEED 2.2f
+/* Leaps at the player when this close and grounded. */
+#define MOB_SPIDER_JUMP_RANGE 4.0f
+#define MOB_SPIDER_JUMP_SPEED 7.0f
+#define MOB_SPIDER_JUMP_COOLDOWN 1.6f
+#define MOB_CREEPER_BLAST_RADIUS 2.5f
 #define MOB_EYE_FACTOR 0.85f
 #define MOB_EPSILON 0.0005f
 #define MOB_MAX_DT 0.1f
@@ -32,6 +49,11 @@
 #define MOB_PIG_HEALTH 10.0f
 #define MOB_SHEEP_HEALTH 8.0f
 #define MOB_ZOMBIE_HEALTH 20.0f
+#define MOB_CREEPER_HEALTH 20.0f
+#define MOB_SKELETON_HEALTH 20.0f
+#define MOB_COW_HEALTH 10.0f
+#define MOB_CHICKEN_HEALTH 4.0f
+#define MOB_SPIDER_HEALTH 16.0f
 
 #define MOB_PI 3.14159265358979323846f
 #define MOB_FORWARD_DOT 0.3f
@@ -108,6 +130,11 @@ static Mob *mob_free_slot(MobPool *pool) {
     return NULL;
 }
 
+static int mob_is_hostile(uint8_t kind) {
+    return kind == MOB_KIND_ZOMBIE || kind == MOB_KIND_SKELETON ||
+           kind == MOB_KIND_CREEPER || kind == MOB_KIND_SPIDER;
+}
+
 /* Body volume and health per kind. Shared by setup and the spawner, so the
    box a spawn is tested against is the box the body then collides with. */
 static int mob_volume(uint8_t kind, float *width, float *height,
@@ -127,6 +154,31 @@ static int mob_volume(uint8_t kind, float *width, float *height,
             *width = MOB_ZOMBIE_WIDTH;
             *height = MOB_ZOMBIE_HEIGHT;
             *health = MOB_ZOMBIE_HEALTH;
+            return 1;
+        case MOB_KIND_CREEPER:
+            *width = MOB_CREEPER_WIDTH;
+            *height = MOB_CREEPER_HEIGHT;
+            *health = MOB_CREEPER_HEALTH;
+            return 1;
+        case MOB_KIND_SKELETON:
+            *width = MOB_SKELETON_WIDTH;
+            *height = MOB_SKELETON_HEIGHT;
+            *health = MOB_SKELETON_HEALTH;
+            return 1;
+        case MOB_KIND_COW:
+            *width = MOB_COW_WIDTH;
+            *height = MOB_COW_HEIGHT;
+            *health = MOB_COW_HEALTH;
+            return 1;
+        case MOB_KIND_CHICKEN:
+            *width = MOB_CHICKEN_WIDTH;
+            *height = MOB_CHICKEN_HEIGHT;
+            *health = MOB_CHICKEN_HEALTH;
+            return 1;
+        case MOB_KIND_SPIDER:
+            *width = MOB_SPIDER_WIDTH;
+            *height = MOB_SPIDER_HEIGHT;
+            *health = MOB_SPIDER_HEALTH;
             return 1;
         default:
             return 0;
@@ -171,11 +223,27 @@ static void mob_spawn_attempt(MobPool *pool, float px, float py, float pz,
 
         uint8_t kind = MOB_KIND_PIG;
         if (is_night) {
-            kind = MOB_KIND_ZOMBIE;
-        } else if (mob_rng_unit(pool) < 0.5f) {
-            kind = MOB_KIND_PIG;
+            const float r = mob_rng_unit(pool);
+            if (r < 0.40f) {
+                kind = MOB_KIND_ZOMBIE;
+            } else if (r < 0.62f) {
+                kind = MOB_KIND_SKELETON;
+            } else if (r < 0.82f) {
+                kind = MOB_KIND_CREEPER;
+            } else {
+                kind = MOB_KIND_SPIDER;
+            }
         } else {
-            kind = MOB_KIND_SHEEP;
+            const float r = mob_rng_unit(pool);
+            if (r < 0.40f) {
+                kind = MOB_KIND_PIG;
+            } else if (r < 0.80f) {
+                kind = MOB_KIND_SHEEP;
+            } else if (r < 0.90f) {
+                kind = MOB_KIND_COW;
+            } else {
+                kind = MOB_KIND_CHICKEN;
+            }
         }
         float width = 0.0f, height = 0.0f, health = 0.0f;
         if (!mob_volume(kind, &width, &height, &health)) return;
@@ -199,7 +267,7 @@ static void mob_spawn_attempt(MobPool *pool, float px, float py, float pz,
             mob->state_timer =
                 MOB_WANDER_MIN +
                 mob_rng_unit(pool) * (MOB_WANDER_MAX - MOB_WANDER_MIN);
-            if (kind == MOB_KIND_ZOMBIE)
+            if (mob_is_hostile(kind))
                 mob->attack_cooldown = MOB_ATTACK_COOLDOWN;
             return;
         }
@@ -239,6 +307,30 @@ static int mob_try_axis(Mob *mob, const MobTerrain *terrain, float nx,
     return 1;
 }
 
+/* A spider climbs: when the heading is blocked it rises along the wall
+   instead of walking into it, which is what lets it take a shortcut up a
+   cliff the walking kinds have to go around. The lift is the frame's own
+   climb distance, and the body keeps its heading so the next frame can
+   resume the walk from a higher ledge. Returns 1 when the body rose. */
+static int mob_try_climb(Mob *mob, const MobTerrain *terrain, float dt) {
+    if (mob->health <= 0.0f) return 0;
+    float rise = MOB_SPIDER_CLIMB_SPEED * dt;
+    if (rise <= 0.0f) return 0;
+    const float hw = mob->width * 0.5f;
+    /* Climbing is not flying: a body with no ceiling keeps rising only the
+       distance of one step per frame, and the box test is what stops it
+       inside solid terrain. */
+    if (rise > 0.25f) rise = 0.25f;
+    const float ny = mob->y + rise;
+    if (mob_box_blocked(terrain, mob->x, ny, mob->z, hw, mob->height)) return 0;
+    mob->y = ny;
+    /* A wall climb is a contact, not a fall: a spider hanging on a cliff
+       must not be dropped by the gravity pass mid-climb, so the upward
+       velocity is zeroed and the ground flag is left alone. */
+    mob->vy = 0.0f;
+    return 1;
+}
+
 /* Blocked on an axis while grounded: step onto the obstacle when a lift
    clears the destination. Returns 1 when the body moved. */
 static int mob_try_step_up(Mob *mob, const MobTerrain *terrain, float nx,
@@ -265,6 +357,13 @@ static int mob_try_step_up(Mob *mob, const MobTerrain *terrain, float nx,
    body moved at all (a slide counts). */
 static int mob_move_horizontal(Mob *mob, const MobTerrain *terrain, float dx,
                                float dz) {
+    /* A heading of due east has cos(yaw) ~ 1e-8, not zero: without this the
+       "free" axis carries a sub-microscopic step, reports success, and the
+       caller never learns the body is actually pinned. Anything below a
+       thousandth of a frame's step is no movement at all. */
+    if (fabsf(dx) < 1.0e-6f) dx = 0.0f;
+    if (fabsf(dz) < 1.0e-6f) dz = 0.0f;
+    if (dx == 0.0f && dz == 0.0f) return 0;
     int moved = 0;
     int stepped = 0;
     if (dx != 0.0f) {
@@ -285,6 +384,43 @@ static int mob_move_horizontal(Mob *mob, const MobTerrain *terrain, float dx,
         }
     }
     return moved;
+}
+
+/* Wall following, one step deep. A body whose heading is blocked probes
+   headings to either side and takes the first that moves, so a zombie walks
+   around a tree or a fence post instead of grinding into it forever. This is
+   not a pathfinder — it is a greedy detour, and it cannot solve a maze — but
+   it is the difference between "stuck" and "gets there", and it costs at
+   most eight box tests on the frames where the direct heading fails.
+
+   While chasing, the heading deliberately is NOT committed: the chase re-aims
+   at the player every step, so the mob slides around the obstacle while still
+   closing in. While wandering, the detour heading IS committed, which is what
+   makes it follow a wall instead of re-probing the same corner each step. */
+static const float MOB_PROBE_OFFSETS[] = {0.6f,  -0.6f, 1.2f,  -1.2f,
+                                          1.8f,  -1.8f, 2.6f,  -2.6f};
+#define MOB_PROBE_COUNT 8
+
+static int mob_move_with_detour(Mob *mob, const MobTerrain *terrain,
+                                float speed, float dt) {
+    if (mob_move_horizontal(mob, terrain, sinf(mob->yaw) * speed * dt,
+                            cosf(mob->yaw) * speed * dt))
+        return 1;
+    /* A spider climbs before it detours: going up a wall it just walked into
+       is the answer, and it keeps the mob closing on prey that is standing on
+       the far side instead of circling the obstacle. The detour below is the
+       fallback for the frame the wall has no headroom (a low ceiling). */
+    if (mob->kind == MOB_KIND_SPIDER && mob_try_climb(mob, terrain, dt))
+        return 1;
+    for (int i = 0; i < MOB_PROBE_COUNT; ++i) {
+        const float yaw = mob->yaw + MOB_PROBE_OFFSETS[i];
+        if (mob_move_horizontal(mob, terrain, sinf(yaw) * speed * dt,
+                                cosf(yaw) * speed * dt)) {
+            if (mob->ai_state != MOB_AI_CHASE) mob->yaw = yaw;
+            return 1;
+        }
+    }
+    return 0;
 }
 
 /* Highest feet position in [blocked, free] that clears the terrain, by
@@ -349,7 +485,7 @@ static int mob_can_see(const Mob *mob, float px, float py, float pz,
 /* --- Per-mob simulation --------------------------------------------------- */
 
 static int mob_acquire(const Mob *mob, float px, float pz) {
-    if (mob->kind != MOB_KIND_ZOMBIE) return 0;
+    if (!mob_is_hostile(mob->kind)) return 0;
     const float pdx = px - mob->x;
     const float pdz = pz - mob->z;
     return pdx * pdx + pdz * pdz <= MOB_CHASE_RANGE * MOB_CHASE_RANGE;
@@ -360,6 +496,7 @@ static int mob_update_one(MobPool *pool, Mob *mob, float dt, float px,
                           const MobTerrain *terrain,
                           const MobObserver *obs) {
     if (mob->attack_cooldown > 0.0f) mob->attack_cooldown -= dt;
+    if (mob->jump_cooldown > 0.0f) mob->jump_cooldown -= dt;
     if (mob->state_timer > 0.0f) mob->state_timer -= dt;
 
     const float pdx = px - mob->x;
@@ -370,19 +507,58 @@ static int mob_update_one(MobPool *pool, Mob *mob, float dt, float px,
 
     switch (mob->ai_state) {
         case MOB_AI_HURT:
-            /* Flinch in place, then fall back to wandering; a zombie with a
+            /* Flinch in place, then fall back to wandering; a hostile with a
                visible target re-acquires below. */
             if (mob->state_timer <= 0.0f) {
                 mob->ai_state = MOB_AI_WANDER;
                 mob->state_timer = MOB_WANDER_MIN;
             }
             break;
+        case MOB_AI_FLEE:
+            if (mob->state_timer <= 0.0f) {
+                mob->ai_state = MOB_AI_WANDER;
+                mob->state_timer = MOB_WANDER_MIN;
+                break;
+            }
+            /* Flee away from player: heading opposite to player */
+            mob->yaw = atan2f(-pdx, -pdz);
+            break;
         case MOB_AI_ATTACK:
-            /* The strike beat: stand still, then chase again. */
-            if (mob->state_timer <= 0.0f) mob->ai_state = MOB_AI_CHASE;
+            if (mob->kind == MOB_KIND_CREEPER) {
+                if (player_h2 > (MOB_CREEPER_FUSE_RANGE + 1.5f) * (MOB_CREEPER_FUSE_RANGE + 1.5f)) {
+                    /* Player retreated: defuse back to chase */
+                    mob->ai_state = MOB_AI_CHASE;
+                    break;
+                }
+                if (mob->state_timer <= 0.0f) {
+                    /* Detonate! The body dies, its loot drops where it stood,
+                       the game tears the terrain out (the callback) and the
+                       blast damage travels back as this step's return. The
+                       radius is the one the game's blocks and this damage
+                       share, so a body just outside the hole still takes
+                       the hit. */
+                    mob->alive = 0;
+                    if (obs && obs->drop)
+                        obs->drop(obs->drop_ctx, mob->kind, mob->x, mob->y + 0.5f, mob->z);
+                    if (obs && obs->explode)
+                        obs->explode(obs->explode_ctx, mob->x, mob->y + 0.5f,
+                                     mob->z, MOB_CREEPER_BLAST_RADIUS);
+                    const int blast = (int)(MOB_CREEPER_BLAST_RADIUS + 2.5f);
+                    const float pdist = sqrtf(player_h2 + (mob->y - py) * (mob->y - py));
+                    if (pdist < (float)blast) {
+                        int boom_dmg =
+                            (int)(12.0f * (1.0f - pdist / (float)blast)) + 2;
+                        if (boom_dmg > 12) boom_dmg = 12;
+                        return boom_dmg;
+                    }
+                    return 0;
+                }
+            } else if (mob->state_timer <= 0.0f) {
+                mob->ai_state = MOB_AI_CHASE;
+            }
             break;
         case MOB_AI_CHASE: {
-            if (too_far || mob->kind != MOB_KIND_ZOMBIE) {
+            if (too_far || !mob_is_hostile(mob->kind)) {
                 mob->ai_state = MOB_AI_WANDER;
                 mob->state_timer = MOB_WANDER_MIN;
                 break;
@@ -395,10 +571,15 @@ static int mob_update_one(MobPool *pool, Mob *mob, float dt, float px,
                 break;
             }
             mob->yaw = atan2f(pdx, pdz);
+            if (mob->kind == MOB_KIND_CREEPER &&
+                player_h2 <= MOB_CREEPER_FUSE_RANGE * MOB_CREEPER_FUSE_RANGE) {
+                mob->ai_state = MOB_AI_ATTACK;
+                mob->state_timer = MOB_CREEPER_FUSE_TIME;
+            }
             break;
         }
         case MOB_AI_IDLE: {
-            /* Stand still until the timer runs out; a zombie that acquires
+            /* Stand still until the timer runs out; a hostile that acquires
                still wakes straight into the chase. */
             if (mob_acquire(mob, px, pz) &&
                 mob_can_see(mob, px, py, pz, obs)) {
@@ -449,15 +630,26 @@ static int mob_update_one(MobPool *pool, Mob *mob, float dt, float px,
         }
     }
 
-    /* Only the walking states travel; HURT flinches and ATTACK plants. */
-    if (mob->ai_state == MOB_AI_WANDER || mob->ai_state == MOB_AI_CHASE) {
-        const float speed = (mob->kind == MOB_KIND_ZOMBIE) ? MOB_ZOMBIE_SPEED
-                                                           : MOB_PASSIVE_SPEED;
-        const float dx = sinf(mob->yaw) * speed * dt;
-        const float dz = cosf(mob->yaw) * speed * dt;
-        if (!mob_move_horizontal(mob, terrain, dx, dz)) {
-            /* Nothing moved on either axis: pick a new heading next step. A
-               body that only slid was not blocked and keeps its heading. */
+    /* Walking and fleeing states travel; HURT flinches and ATTACK plants. */
+    if (mob->ai_state == MOB_AI_WANDER || mob->ai_state == MOB_AI_CHASE ||
+        mob->ai_state == MOB_AI_FLEE) {
+        float speed = MOB_PASSIVE_SPEED;
+        if (mob->ai_state == MOB_AI_FLEE) {
+            speed = MOB_FLEE_SPEED;
+        } else if (mob->ai_state == MOB_AI_CHASE) {
+            if (mob->kind == MOB_KIND_ZOMBIE)
+                speed = MOB_ZOMBIE_SPEED;
+            else if (mob->kind == MOB_KIND_SKELETON)
+                speed = MOB_SKELETON_SPEED;
+            else if (mob->kind == MOB_KIND_CREEPER)
+                speed = MOB_CREEPER_SPEED;
+            else if (mob->kind == MOB_KIND_SPIDER)
+                speed = MOB_SPIDER_SPEED;
+        }
+        if (!mob_move_with_detour(mob, terrain, speed, dt)) {
+            /* Both the heading and every detour probe were blocked: pick a
+               new heading next step. A body that only slid was not blocked
+               and keeps its heading. */
             if (mob->ai_state == MOB_AI_WANDER) mob->state_timer = 0.0f;
         }
     }
@@ -469,8 +661,8 @@ static int mob_update_one(MobPool *pool, Mob *mob, float dt, float px,
     const float dz = mob->z - pz;
     const float dist2 = dx * dx + dy * dy + dz * dz;
 
-    /* Day despawns zombies; every kind despawns far from the player. */
-    if (mob->kind == MOB_KIND_ZOMBIE && !is_night) {
+    /* Day despawns hostiles; every kind despawns far from the player. */
+    if (mob_is_hostile(mob->kind) && !is_night) {
         mob->alive = 0;
         return 0;
     }
@@ -479,9 +671,19 @@ static int mob_update_one(MobPool *pool, Mob *mob, float dt, float px,
         return 0;
     }
 
-    if (mob->kind == MOB_KIND_ZOMBIE &&
+    if ((mob->kind == MOB_KIND_ZOMBIE || mob->kind == MOB_KIND_SPIDER) &&
         mob->ai_state == MOB_AI_CHASE) {
         const float h2 = dx * dx + dz * dz;
+        /* A spider leaps at prey that is still a few blocks away; the leap
+           is the fangs' approach, so the bite itself still needs the melee
+           range below. */
+        if (mob->kind == MOB_KIND_SPIDER && mob->on_ground &&
+            mob->jump_cooldown <= 0.0f &&
+            h2 <= MOB_SPIDER_JUMP_RANGE * MOB_SPIDER_JUMP_RANGE) {
+            mob->jump_cooldown = MOB_SPIDER_JUMP_COOLDOWN;
+            mob->vy = MOB_SPIDER_JUMP_SPEED;
+            mob->on_ground = 0;
+        }
         if (h2 <= MOB_ATTACK_RANGE * MOB_ATTACK_RANGE &&
             dy > -MOB_ATTACK_VERTICAL && dy < MOB_ATTACK_VERTICAL &&
             mob->attack_cooldown <= 0.0f) {
@@ -489,6 +691,22 @@ static int mob_update_one(MobPool *pool, Mob *mob, float dt, float px,
             mob->ai_state = MOB_AI_ATTACK;
             mob->state_timer = MOB_ATTACK_BEAT;
             return 1;
+        }
+    } else if (mob->kind == MOB_KIND_SKELETON &&
+               mob->ai_state == MOB_AI_CHASE &&
+               mob->target_visible) {
+        const float h2 = dx * dx + dz * dz;
+        if (h2 <= MOB_SKELETON_SHOOT_RANGE * MOB_SKELETON_SHOOT_RANGE &&
+            mob->attack_cooldown <= 0.0f) {
+            mob->attack_cooldown = MOB_SKELETON_SHOOT_COOLDOWN;
+            /* The shot is a real projectile: announce it and let the game
+               fly the arrow (or report nothing when no game is listening,
+               which is how the module tests run). No contact damage is
+               returned — the hurt arrives with the arrow, not the bow. */
+            if (obs && obs->shot)
+                obs->shot(obs->shot_ctx, mob->x, mob->y + mob->height * MOB_EYE_FACTOR,
+                          mob->z, px, py, pz);
+            return 0;
         }
     }
     return 0;
@@ -522,6 +740,58 @@ int mobs_update(MobPool *pool, float dt, float px, float py, float pz,
     return damage;
 }
 
+/* One landed hit: subtract the health, kill or flinch, and report a kill
+   through the observer. The single place the two attack paths (a swing and a
+   projectile) agree about what a hit does. */
+static void mob_apply_hit(Mob *mob, int damage, const MobObserver *obs) {
+    mob->health -= (float)damage;
+    if (mob->health <= 0.0f) {
+        mob->health = 0.0f;
+        mob->alive = 0;
+        if (obs && obs->drop)
+            obs->drop(obs->drop_ctx, mob->kind, mob->x, mob->y + 0.5f, mob->z);
+        return;
+    }
+    if (!mob_is_hostile(mob->kind)) {
+        mob->ai_state = MOB_AI_FLEE;
+        mob->state_timer = MOB_FLEE_TIME;
+    } else {
+        mob->ai_state = MOB_AI_HURT;
+        mob->state_timer = MOB_HURT_TIME;
+    }
+}
+
+int mobs_damage_at(MobPool *pool, float x, float y, float z, float radius,
+                   int damage, const MobObserver *obs) {
+    if (!pool || damage <= 0 || !(radius > 0.0f)) return 0;
+    Mob *best = NULL;
+    float best_d2 = 0.0f;
+    for (int i = 0; i < MOB_LIMIT; ++i) {
+        Mob *mob = &pool->mobs[i];
+        if (!mob->alive) continue;
+        /* Closest point of the body box to the sample point, so a shot into
+           a mob's edge still lands. */
+        const float half = mob->width * 0.5f;
+        float cx = x, cy = y, cz = z;
+        if (cx < mob->x - half) cx = mob->x - half;
+        else if (cx > mob->x + half) cx = mob->x + half;
+        if (cy < mob->y) cy = mob->y;
+        else if (cy > mob->y + mob->height) cy = mob->y + mob->height;
+        if (cz < mob->z - half) cz = mob->z - half;
+        else if (cz > mob->z + half) cz = mob->z + half;
+        const float dx = cx - x, dy = cy - y, dz = cz - z;
+        const float d2 = dx * dx + dy * dy + dz * dz;
+        if (d2 > radius * radius) continue;
+        if (!best || d2 < best_d2) {
+            best = mob;
+            best_d2 = d2;
+        }
+    }
+    if (!best) return 0;
+    mob_apply_hit(best, damage, obs);
+    return damage;
+}
+
 int mobs_player_attack(MobPool *pool, float px, float py, float pz, float yaw,
                        float reach, int damage, const MobObserver *obs) {
     if (!pool || damage <= 0 || !(reach > 0.0f)) return 0;
@@ -552,19 +822,9 @@ int mobs_player_attack(MobPool *pool, float px, float py, float pz, float yaw,
     }
 
     if (!best) return 0;
-    best->health -= (float)damage;
-    if (best->health <= 0.0f) {
-        best->health = 0.0f;
-        best->alive = 0;
-        /* A kill becomes loot through the observer; the module never names
-           the item vocabulary itself. */
-        if (obs && obs->drop)
-            obs->drop(obs->drop_ctx, best->kind, best->x, best->y + 0.5f,
-                      best->z);
-    } else {
-        best->ai_state = MOB_AI_HURT;
-        best->state_timer = MOB_HURT_TIME;
-    }
+    /* A kill becomes loot through the observer; the module never names the
+       item vocabulary itself. */
+    mob_apply_hit(best, damage, obs);
     return damage;
 }
 

@@ -23,14 +23,29 @@ static unsigned char s_step[STEP_SAMPLES];
 static unsigned char s_hurt[HURT_SAMPLES];
 static unsigned char s_craft[CRAFT_SAMPLES];
 static unsigned char s_pickup[PICKUP_SAMPLES];
+/* Material variants of break and step. Same sample budget and same event
+   table; only the fill frequency changes, which is the whole of what a
+   square-wave beeper can honestly say about timber vs sand vs foliage. */
+static unsigned char s_break_stone[BREAK_SAMPLES];
+static unsigned char s_break_wood[BREAK_SAMPLES];
+static unsigned char s_break_sand[BREAK_SAMPLES];
+static unsigned char s_break_grass[BREAK_SAMPLES];
+static unsigned char s_step_stone[STEP_SAMPLES];
+static unsigned char s_step_wood[STEP_SAMPLES];
+static unsigned char s_step_sand[STEP_SAMPLES];
+static unsigned char s_step_grass[STEP_SAMPLES];
 
 static unsigned char *const s_buffers[MINENANO_SOUND_COUNT] = {
-    s_break, s_place, s_step, s_hurt, s_craft, s_pickup
+    s_break, s_place, s_step, s_hurt, s_craft, s_pickup,
+    s_break_stone, s_break_wood, s_break_sand, s_break_grass,
+    s_step_stone, s_step_wood, s_step_sand, s_step_grass
 };
 
 static const int s_lengths[MINENANO_SOUND_COUNT] = {
     BREAK_SAMPLES, PLACE_SAMPLES, STEP_SAMPLES, HURT_SAMPLES, CRAFT_SAMPLES,
-    PICKUP_SAMPLES
+    PICKUP_SAMPLES,
+    BREAK_SAMPLES, BREAK_SAMPLES, BREAK_SAMPLES, BREAK_SAMPLES,
+    STEP_SAMPLES, STEP_SAMPLES, STEP_SAMPLES, STEP_SAMPLES
 };
 
 static int s_fd = -1;
@@ -62,6 +77,16 @@ static void audio_open(void) {
     audio_fill_tone(s_craft, CRAFT_TONE_A, 523u, 48);
     audio_fill_tone(s_craft + CRAFT_TONE_A, CRAFT_TONE_B, 784u, 48);
     audio_fill_tone(s_pickup, PICKUP_SAMPLES, 1320u, 40);
+    /* Material variants: stone cracks lowest, timber thuds mid, sand hisses
+       high and dry, foliage rustles highest. */
+    audio_fill_tone(s_break_stone, BREAK_SAMPLES, 110u, 52);
+    audio_fill_tone(s_break_wood, BREAK_SAMPLES, 240u, 48);
+    audio_fill_tone(s_break_sand, BREAK_SAMPLES, 620u, 36);
+    audio_fill_tone(s_break_grass, BREAK_SAMPLES, 900u, 32);
+    audio_fill_tone(s_step_stone, STEP_SAMPLES, 150u, 44);
+    audio_fill_tone(s_step_wood, STEP_SAMPLES, 300u, 44);
+    audio_fill_tone(s_step_sand, STEP_SAMPLES, 560u, 36);
+    audio_fill_tone(s_step_grass, STEP_SAMPLES, 780u, 34);
 
     s_fd = fd;
 }

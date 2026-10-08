@@ -31,3 +31,9 @@ nul
 # control deliberately; a stray one in the tree is not).
 /minenano.opk
 /*.opk
+
+# Host test binaries that a manual zig cc leaves next to the source. The
+# suite writes its own into /build/tests; anything here is a stray artifact.
+tests/*.exe
+tests/*.pdb
+tests/*.obj
