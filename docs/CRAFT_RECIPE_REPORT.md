@@ -77,8 +77,8 @@ line coloured by whether it is satisfied. The grid is drawn, not editable.
 | ABA CRAFT | `INPUT_CRAFT` cycles `inventory_tab`; the CRAFT pane is `draw_inventory_craft` |
 | SELECIONAR RECEITA | up/down = ±1 recipe, left/right = ±5 (a page), both circular; `game->crafting_selection` |
 | CONFIRMAR | `INPUT_MENU_CONFIRM` -> `game_craft_recipe(game, game->crafting_selection)` |
-| INGREDIENTES CONSUMIDOS | `game_craft_recipe` subtracts `ingredients[i].count` from `inventory` or `material_inventory` |
-| ITEM PRODUZIDO | `game->inventory[output_id] += output_count`, or the tool slot is equipped |
+| INGREDIENTES CONSUMIDOS | `game_craft_recipe` removes `ingredients[i].count` from the slot pool (`game_inv_remove`) |
+| ITEM PRODUZIDO | `game_inv_add` stores `output_count` across stacks, or the tool slot is equipped |
 | feedback | `STATUS_CRAFTED` or `STATUS_NEED_MATERIALS`, drawn as the HUD toast |
 
 Standing at a crafting table opens the same screen on the same pane
@@ -88,7 +88,7 @@ is one recipe browser in the program and not two that can drift apart.
 ## 4. Tests
 
 `tests/test_craft_recipe.c`, registered in `tests/run.ps1` and `tests/run.sh`.
-It drives only the recipe index and the two inventory arrays — which is itself
+It drives only the recipe index and the slot pool totals — which is itself
 the assertion that no grid state exists.
 
 | the brief asked for | the test |

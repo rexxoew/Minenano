@@ -10,7 +10,7 @@
 #include <unistd.h>
 
 static uint32_t channel(uint8_t value, unsigned length, unsigned offset) {
-    if (!length || length > 8 || offset >= 32) return 0;
+    if (!length || length > 8 || offset + length > 32) return 0;
     const uint32_t max_value = (1u << length) - 1u;
     return ((uint32_t)value * max_value / 255u) << offset;
 }

@@ -6,6 +6,7 @@
 
 #include "lod.h"
 #include "lod2.h"
+#include "mobs.h"
 #include "world.h"
 
 /* The legacy 128x48x128 aliases (WORLD_X/WORLD_Y/WORLD_Z/WORLD_VOLUME) were
@@ -36,12 +37,19 @@
    a break and the RG Nano never allocates per-pickup. */
 #define ITEM_ENTITY_LIMIT 64
 #define ITEM_ENTITY_PICKUP_RADIUS 1.5f
+#define ITEM_ENTITY_MAGNET_RADIUS 3.0f
 #define ITEM_ENTITY_PICKUP_DELAY 0.4f
 #define ITEM_ENTITY_LIFETIME 300.0f
 #define MAX_PLAYER_HEALTH 20
 #define MAX_PLAYER_FOOD 20
 #define DROWNING_AIR_SECONDS 15.0f
 #define FALL_DAMAGE_THRESHOLD 3.0f
+/* Beta 1.7.3 has no hunger bar: food is the healing item. An apple restores
+   APPLE_HEAL health points when eaten from the items pane. The `food` field
+   is kept (and serialized) for save compatibility, but nothing consumes it. */
+#define APPLE_HEAL 4
+#define BREAD_HEAL 8
+#define PORK_HEAL 6
 
 /* Stable non-placeable survival items. Keep IDs append-only for save files. */
 enum {
@@ -53,6 +61,16 @@ enum {
     ITEM_GOLD_INGOT,
     ITEM_STICK,
     ITEM_FLINT,
+    /* Food. Appended after the tool/materials block so every earlier id keeps
+       its meaning in existing save files. */
+    ITEM_APPLE,
+    /* Farming chain (save v4): seeds plant into wheat, wheat bakes into
+       bread, pigs/sheep drop pork. Appended after apple so every earlier id
+       keeps its meaning in existing save files. */
+    ITEM_SEEDS,
+    ITEM_WHEAT,
+    ITEM_BREAD,
+    ITEM_PORK,
     ITEM_COUNT
 };
 
@@ -119,6 +137,13 @@ enum {
     CRAFT_RECIPE_PLANKS,
     CRAFT_RECIPE_STICK,
     CRAFT_RECIPE_CRAFTING_TABLE,
+    /* Farming set, appended last and never inserted (see the note above):
+       bread bakes from wheat, and each hoe tier tills soil. */
+    CRAFT_RECIPE_BREAD,
+    CRAFT_RECIPE_WOOD_HOE,
+    CRAFT_RECIPE_STONE_HOE,
+    CRAFT_RECIPE_IRON_HOE,
+    CRAFT_RECIPE_DIAMOND_HOE,
     CRAFT_RECIPE_COUNT
 };
 typedef struct {
@@ -139,6 +164,58 @@ extern const CraftRecipe MINENANO_CRAFT_RECIPES[];
 extern const int MINENANO_CRAFT_RECIPE_COUNT;
 #define MATERIAL_STACK_LIMIT 64
 
+/* Real inventory: fixed pool of slot structs, the unit the audit's P0 works
+   toward. A slot is empty when count == 0 (kind/id ignored); a live slot
+   holds one kind+id stack capped at the caller's max_stack. Blocks and
+   materials share the pool but never a slot, so BLOCK_WOOD (id 4) and
+   ITEM_IRON_INGOT (id 4) stay distinct. INV_SLOT_LIMIT matches the Beta main
+   inventory size; the hotbar will reference these slots instead of ids. */
+#define INV_SLOT_LIMIT 36
+/* Per-kind stack caps: materials follow MATERIAL_STACK_LIMIT; blocks keep
+   the historical 99. */
+#define INV_BLOCK_STACK 99u
+/* Hotbar entries hold slot indices into Game.slots; HOTBAR_EMPTY means the
+   shortcut is unbound (no stock, or its stack was consumed). */
+#define HOTBAR_EMPTY 0xffu
+/* The INVENTORY pane's move mark: no slot is marked for MOVE/SPLIT.
+   The mark is an index, never a detached stack — nothing is held outside the
+   pool, so a save that lands mid-move cannot lose an item. */
+#define INV_SOURCE_NONE 0xffu
+typedef struct {
+    uint8_t kind;  /* RECIPE_BLOCK or RECIPE_MATERIAL. */
+    uint8_t id;    /* Block id or ITEM_* id, per kind. */
+    uint8_t count; /* 0 = empty slot. */
+} InvSlot;
+/* Pool helpers: pure slot logic, no Game state, so unit tests pin them
+   without a world. inv_add returns the leftover that did not fit (0 = fully
+   stored); inv_remove returns what was actually taken. */
+int inv_slot_is_empty(const InvSlot *slot);
+unsigned inv_empty_slots(const InvSlot *slots);
+unsigned inv_count(const InvSlot *slots, uint8_t kind, uint8_t id);
+unsigned inv_add(InvSlot *slots, uint8_t kind, uint8_t id, unsigned count,
+                 unsigned max_stack);
+unsigned inv_remove(InvSlot *slots, uint8_t kind, uint8_t id,
+                    unsigned count);
+void inv_clear_slot(InvSlot *slots, int index);
+/* Total that could still be added for kind+id without storing anything: the
+   merge room in live stacks plus max_stack per empty slot. Lets craft/furnace
+   availability checks stay read-only. */
+unsigned inv_room(const InvSlot *slots, uint8_t kind, uint8_t id,
+                  unsigned max_stack);
+/* Stack cap for a kind: blocks keep 99, materials 64, anything else 0 (an
+   id space the pool refuses). One place, so a UI label and inv_add can never
+   disagree about what a full stack is. */
+unsigned inv_stack_limit(uint8_t kind);
+/* Move up to `amount` out of slot `from` and into slot `to`. An empty target
+   takes the whole stack; a matching stack merges up to its cap; a different
+   kind refuses (0) — the caller swaps instead. Returns what actually moved
+   (0 = nothing). Pure slot logic: no Game state, no world, no toasts, so the
+   inventory pane's MOVE and SPLIT verbs are testable without a UI. */
+unsigned inv_transfer(InvSlot *slots, int from, int to, unsigned amount,
+                      unsigned max_stack);
+/* Exchange two slots (invalid index or the same slot: no-op). */
+void inv_swap_slots(InvSlot *slots, int a, int b);
+
 enum {
     PICKAXE_NONE = 0,
     PICKAXE_WOOD = 1,
@@ -158,6 +235,10 @@ enum {
     TOOL_SHOVEL,
     TOOL_SWORD,
     TOOL_SHEARS,
+    /* The hoe tills soil and plants nothing by itself; planting is a context
+       use of seeds on farmland. Appended last so every earlier kind keeps
+       its switch value everywhere tools are decoded. */
+    TOOL_HOE,
     TOOL_COUNT
 };
 
@@ -380,11 +461,16 @@ enum {
 };
 
 /* The three panes of the inventory screen, in the order they are shown.
-   BLOCKS is the placement grid, ITEMS the material counters that used to be
-   four lines of cramped 1x text under it, CRAFT the recipe browser. */
+   INVENTORY is the player's real state (the 36-slot pool plus the hotbar
+   references), CATALOG the read-only library of everything the game has
+   (blocks, then materials), CRAFT the result-oriented recipe browser.
+   The split is the point: the old BLOCKS pane doubled as both the thing you
+   own and the thing you could own, so a slot you had never picked up looked
+   like an inventory entry. INVENTORY answers "what do I actually have",
+   CATALOG answers "what exists" and can never change either. */
 enum {
-    INVENTORY_TAB_BLOCKS = 0,
-    INVENTORY_TAB_ITEMS,
+    INVENTORY_TAB_INVENTORY = 0,
+    INVENTORY_TAB_CATALOG,
     INVENTORY_TAB_CRAFT,
     INVENTORY_TAB_COUNT
 };
@@ -419,6 +505,9 @@ enum {
     MENU_FPS_LIMIT,
     MENU_RENDER_DIST,
     MENU_LIGHTING,
+    /* Sound effects on/off. Kept beside lighting (both are output
+       settings), before the game-mode switch. */
+    MENU_SOUND,
     MENU_GAME_MODE,
     /* Runtime-only: FPS, frame time and resident memory on the panel, so a
        physical RG Nano session can be measured without a shell. Not persisted
@@ -493,6 +582,20 @@ enum {
     STATUS_CANNOT_PLACE,
     STATUS_NEEDS_PICKAXE,
     STATUS_RESPAWNED,
+    STATUS_ATE,
+    STATUS_NOTHING_TO_EAT,
+    STATUS_DROPPED,
+    /* Inventory-pane verbs (docs/CONTROLS.md). Every one of these is the
+       answer to a press that would otherwise look like nothing happened —
+       the one thing a 240x240 panel cannot leave implicit. */
+    STATUS_SELECTED,
+    STATUS_MOVED,
+    STATUS_SPLIT,
+    STATUS_EQUIPPED,
+    STATUS_UNBOUND,
+    STATUS_SELECT_SLOT,
+    STATUS_CANNOT_MOVE,
+    STATUS_READ_ONLY,
     STATUS_COUNT
 };
 
@@ -508,6 +611,10 @@ typedef struct {
        builds, which is also the escape hatch if the device cannot afford
        the light volume. */
     uint8_t lighting;
+    /* Sound effects: 0 ships silent (the synthesized beeper stays shut) and
+       the settings menu can opt into it. Never serialized as anything but
+       this bit; the driver treats it as opaque. */
+    uint8_t sound;
 } Settings;
 
 /* Furnaces hang off global block coordinates instead of a flat index into
@@ -565,6 +672,9 @@ typedef struct Game {
        break or a placement. Purely cosmetic, never serialized. */
     float walk_phase;
     float held_swing;
+    /* Footstep edge detector: which half of the bob cycle the last footstep
+       sound used. Transient, never serialized. */
+    uint8_t step_pip;
     /* Delay/repeat timing for held D-pad navigation in small-screen menus. */
     float nav_repeat_timer;
     uint32_t seed;
@@ -592,8 +702,10 @@ typedef struct Game {
        resident. Both flags are settled by game_load_progress, which is the
        single owner of "the window is up, finish the pose". */
     uint8_t needs_spawn_search;
-    uint8_t inventory[BLOCK_COUNT];
-    uint8_t material_inventory[ITEM_COUNT];
+    /* Real inventory (P0): the fixed slot pool. Totals that used to live in
+       per-id counter arrays now sum across these stacks; an id can span
+       several slots and a slot is empty when count == 0. */
+    InvSlot slots[INV_SLOT_LIMIT];
     /* Progressive mining: progress is 0..1 against the hardness table. */
     float mining_progress;
     int16_t mining_x, mining_y, mining_z;
@@ -609,6 +721,10 @@ typedef struct Game {
     /* Counts down while a hardness block is being mined so the mining loop
        emits one flake per MINING_PARTICLE_INTERVAL. Never serialized. */
     float mining_particle_timer;
+    /* Mob pool: pigs and sheep by day, zombies by night. Pure session state —
+       dead mobs stay dead and live ones respawn — so save.c never touches
+       this pool (explicitly reset at alloc, new world and load). */
+    MobPool mobs;
     /* The currently equipped tool: which one (`tool_kind`) and its material
        tier plus remaining uses. Crafting a tool equips it; a tool that reaches
        zero durability is lost and the slot empties. */
@@ -622,12 +738,18 @@ typedef struct Game {
     float furnace_tick_fraction;
     uint8_t crafting_open;
     uint8_t crafting_selection;
+    /* Crafting browser cursor: category tab, variant group within it, and the
+       variant within the group. `crafting_selection` is kept in step (the
+       resolved global recipe index) so the existing draw and craft paths keep
+       working. Never serialized. */
+    uint8_t craft_category;
+    uint8_t craft_group;
+    uint8_t craft_variant;
     uint8_t selected_block;
-    /* Assignable hotbar: 9 mutable slots plus the focused slot, persisted in
-       the world.dat tail (missing tail = pre-hotbar manifest = defaults).
-       MINENANO_HOTBAR (game.c) is only the default list, not state. The
-       literal 9 matches MINENANO_HOTBAR_SLOTS; hotbar_reset_default repairs
-       any mismatch at runtime. */
+    /* Assignable hotbar: 9 shortcuts holding slot indices into `slots`
+       (HOTBAR_EMPTY = unbound), persisted in the world.dat tail alongside
+       the pool (a manifest without the tail gets defaults). MINENANO_HOTBAR
+       (game.c) is only the default preference list, not state. */
     uint8_t hotbar[9];
     uint8_t hotbar_index;
     /* Which pane of the inventory screen is showing. The screen is one panel
@@ -637,6 +759,15 @@ typedef struct Game {
        under the block grid. CRAFT is reachable from the block grid, so
        crafting no longer depends on standing at a table. */
     uint8_t inventory_tab;
+    /* INVENTORY-pane cursor: the focused slot of the 36, and the slot marked
+       for a move (INV_SOURCE_NONE = none). CATALOG-pane cursor: the entry of
+       the read-only library the detail line describes. All three are screen
+       state, never serialized (save.c writes explicit manifest fields and
+       never touches them): the mark is an index into the pool, so closing the
+       screen with a mark set drops nothing. */
+    uint8_t inv_cursor;
+    uint8_t inv_source;
+    uint8_t catalog_index;
     Settings settings;
     uint8_t grounded;
     /* Game mode, plus the startup menu state. `world_ready` is 0 while the
@@ -845,12 +976,96 @@ int game_main_menu_active(const Game *game);
 
 int game_can_craft_recipe(const Game *game, uint8_t recipe_id);
 int game_craft_recipe(Game *game, uint8_t recipe_id);
+
+/* Result-oriented crafting browser (Legacy Console-style): every recipe is
+   listed from the start under a category and a variant group; only the
+   availability changes. The renderer draws the tabs and the variant row from
+   these queries, and the input handling walks them, so the recipe table stays
+   the single source of truth (no recipe list is duplicated in the UI). */
+enum {
+    CRAFT_CAT_TOOLS = 0,
+    CRAFT_CAT_WEAPONS,
+    CRAFT_CAT_BUILDING,
+    CRAFT_CAT_UTILITY,
+    CRAFT_CAT_MATERIALS,
+    CRAFT_CAT_COUNT
+};
+int game_craft_category_count(void);
+const char *game_craft_category_name(int category);
+int game_craft_category_group_count(int category);
+const char *game_craft_group_name(int category, int group_index);
+int game_craft_group_variant_count(int category, int group_index);
+const char *game_craft_variant_label(int category, int group_index, int variant);
+/* Global recipe index for a (category, group, variant) position, or -1. */
+int game_craft_group_recipe(int category, int group_index, int variant);
 /* Assignable hotbar: reset to the default list (focus on dirt), cycle the
    focus skipping unstocked slots in survival, pin a block into a slot
-   (survival requires stock; returns 0 and changes nothing otherwise). */
+   (survival requires stock; creative mints one; returns 0 and changes
+   nothing otherwise). Entries reference inventory slots, never bare ids. */
 void game_hotbar_reset_default(Game *game);
 void game_hotbar_cycle(Game *game, int direction);
 int game_hotbar_assign(Game *game, int slot, uint8_t block);
+/* Bind a hotbar shortcut straight to a live pool slot: the inventory pane's
+   QUICK TRANSFER / EQUIP. A slot holding a block backs the shortcut (and
+   becomes the selection); an empty slot clears the binding. Returns 0 when
+   the slot cannot back a shortcut (out of range, or not a block stack). */
+int game_hotbar_bind(Game *game, int hotbar_slot, int inv_slot);
+/* The pool slot a shortcut references, or HOTBAR_EMPTY. */
+int game_hotbar_slot(const Game *game, int hotbar_slot);
+/* What the hotbar shortcut shows: the bound block id, or -1 when unbound or
+   consumed. game_hotbar_count is the bound stack's count (0 when empty). */
+int game_hotbar_block(const Game *game, int hotbar_slot);
+unsigned game_hotbar_count(const Game *game, int hotbar_slot);
+/* Slot-pool totals behind the legacy counter reads: sum across stacks. */
+unsigned game_inv_count(const Game *game, uint8_t kind, uint8_t id);
+unsigned game_inv_room(const Game *game, uint8_t kind, uint8_t id);
+/* Store/take through the pool with the per-kind stack cap (blocks 99,
+   materials 64). add returns the leftover that did not fit; remove returns
+   what was taken. */
+unsigned game_inv_add(Game *game, uint8_t kind, uint8_t id, unsigned count);
+unsigned game_inv_remove(Game *game, uint8_t kind, uint8_t id,
+                         unsigned count);
+/* First stocked slot holding a block, or -1. Placement/consumption resolve
+   through this, so a consumed hotbar binding never strands gameplay. */
+int game_find_block_slot(const Game *game, uint8_t block);
+
+/* --- Inventory-pane verbs ---------------------------------------------- */
+/* The INVENTORY pane's whole vocabulary, one function per button. Each drives
+   `game->inv_cursor` (where the player is pointing) and `game->inv_source`
+   (what they marked), changes the pool only through the inv_* helpers, raises
+   exactly one status toast and returns 1 when the pool actually changed. All
+   are no-ops with a refusal toast when the press cannot apply, so no button
+   ever looks dead on a 240x240 panel. */
+/* Point the cursor at the first stocked slot (where the screen should open). */
+void game_inv_cursor_default(Game *game);
+/* A: nothing marked -> mark this slot; the marked slot again -> unmark;
+   anything else -> move the marked stack here (empty takes it whole, a
+   matching stack merges up to the cap, a different one swaps). */
+int game_inv_mark(Game *game, int slot);
+/* L+X: move half of the marked stack into `slot` (SPLIT). Needs a mark. */
+int game_inv_split(Game *game, int slot);
+/* L+A: drop one item from `slot`; when `slot` is the marked slot, the whole
+   marked stack goes and the mark clears. Turns the stack into a world entity. */
+int game_inv_drop(Game *game, int slot);
+/* R: point the focused hotbar shortcut at `slot` (or clear it when `slot` is
+   empty). The shortcut references the slot, so it tracks every later change. */
+int game_inv_equip(Game *game, int slot);
+/* Y: consume the food in `slot` (apple, then bread, then pork by heal per
+   item is decided here: the named slot's food goes first). */
+int game_inv_use(Game *game, int slot);
+
+/* --- Read-only catalog -------------------------------------------------- */
+/* The library the CATALOG pane browses: every placeable block in placement
+   order, then every material in ITEM_* order. Consultation only — nothing in
+   the game mutates the pool through these. */
+int game_catalog_count(void);
+/* RECIPE_BLOCK / RECIPE_MATERIAL for a valid entry; -1 otherwise. The id is
+   the one to ask names and counts about. */
+int game_catalog_kind(int index);
+int game_catalog_id(int index);
+const char *game_catalog_name(int index);
+/* Catalog position of a block id, or 0 (the first entry). */
+int game_catalog_index_of_block(uint8_t block);
 const FurnaceEntity *game_furnace_at(const Game *game, int x, int y, int z);
 
 /* Progressive mining helpers shared with the HUD. */
@@ -862,6 +1077,21 @@ float game_mining_target_seconds(const Game *game);
 int game_spawn_item(Game *game, uint8_t kind, uint8_t id, uint8_t count,
                     float x, float y, float z);
 void game_damage(Game *game, int amount);
+/* Gameplay sound vocabulary, owned here so the game layer, the platform
+   driver and the tests share one definition: the driver treats these values
+   as opaque ints (see platform/rg_nano/audio.h). The setter is how main.c
+   hands the game its beeper without the tests having to link it: a NULL
+   callback is silent. */
+enum {
+    MINENANO_SOUND_BREAK = 0,
+    MINENANO_SOUND_PLACE,
+    MINENANO_SOUND_STEP,
+    MINENANO_SOUND_HURT,
+    MINENANO_SOUND_CRAFT,
+    MINENANO_SOUND_PICKUP,
+    MINENANO_SOUND_COUNT
+};
+void game_set_audio(void (*cb)(int));
 
 /* Validates the full player body against the world and relocates an embedded
    or unsupported pose to the nearest safe surface. Used after loading a save

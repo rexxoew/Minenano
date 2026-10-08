@@ -185,18 +185,43 @@ static int scan_box(uint32_t seed, int origin_x, int origin_z, int report,
         for (int bx = 0; bx < BOX; ++bx)
             surface[bz * BOX + bx] = worldgen_surface_height(
                 seed, MINENANO_WORLDGEN_VERSION, origin_x + bx, origin_z + bz);
-    for (int y = 0; y < WORLD_HEIGHT; ++y)
-        for (int bz = 0; bz < BOX; ++bz)
-            for (int bx = 0; bx < BOX; ++bx) {
-                uint8_t block = 0;
-                if (worldgen_block_at(seed, MINENANO_WORLDGEN_VERSION,
-                                      origin_x + bx, y, origin_z + bz,
-                                      &block) == WORLDGEN_OK &&
-                    is_solid(block))
-                    ids[box_index(bx, y, bz)] = block;   /* real id */
-                else
-                    ids[box_index(bx, y, bz)] = BLOCK_AIR;
+    /* Fill the box from whole 16^3 sections rather than one oracle call per
+       cell: the section generator shares the per-chunk biome/feature work and
+       is the same terrain the game streams (their agreement is pinned by
+       test_worldgen_integrity). This is the difference between minutes and
+       seconds over the 100 seeds. */
+    {
+        uint8_t section_blocks[WORLD_SECTION_BLOCKS];
+        uint8_t section_meta[WORLD_SECTION_BLOCKS];
+        const int cx0 = origin_x >> 4, cx1 = (origin_x + BOX - 1) >> 4;
+        const int cz0 = origin_z >> 4, cz1 = (origin_z + BOX - 1) >> 4;
+        for (int cx = cx0; cx <= cx1; ++cx) {
+            for (int cz = cz0; cz <= cz1; ++cz) {
+                for (int sy = 0; sy < WORLD_SECTIONS_PER_COLUMN; ++sy) {
+                    if (worldgen_generate_section(
+                            seed, MINENANO_WORLDGEN_VERSION, cx, sy, cz,
+                            section_blocks, section_meta) != WORLDGEN_OK)
+                        return -1;
+                    for (int ly = 0; ly < WORLD_CHUNK_SIZE; ++ly) {
+                        const int gy = sy * WORLD_CHUNK_SIZE + ly;
+                        for (int lz = 0; lz < WORLD_CHUNK_SIZE; ++lz) {
+                            const int gz = cz * WORLD_CHUNK_SIZE + lz;
+                            if (gz < origin_z || gz >= origin_z + BOX) continue;
+                            for (int lx = 0; lx < WORLD_CHUNK_SIZE; ++lx) {
+                                const int gx = cx * WORLD_CHUNK_SIZE + lx;
+                                if (gx < origin_x || gx >= origin_x + BOX)
+                                    continue;
+                                const uint8_t block =
+                                    section_blocks[ly * 256 + lz * 16 + lx];
+                                ids[box_index(gx - origin_x, gy, gz - origin_z)] =
+                                    is_solid(block) ? block : BLOCK_AIR;
+                            }
+                        }
+                    }
+                }
             }
+        }
+    }
     memset(ground, 0, sizeof(ground));
     memset(visited, 0, sizeof(visited));
 
@@ -374,6 +399,13 @@ int main(void) {
         int category_probe[6] = {0, 0, 0, 0, 0, 0};
         const int findings =
             scan_box(seed, origin_x, origin_z, 1, category_probe);
+        if (findings < 0) {
+            (void)fprintf(stderr,
+                          "section generation failed for seed %u at (%d,%d)\n",
+                          seed, origin_x, origin_z);
+            ++failures;
+            continue;
+        }
         for (int c = 0; c < 6; ++c) category[c] += category_probe[c];
         total_findings += findings;
         if (findings > 0) ++seeds_with_findings;

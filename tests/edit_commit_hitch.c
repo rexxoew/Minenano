@@ -553,7 +553,8 @@ static int run_trial(Ctx *ctx, int trial, int is_break, int lean,
     game->autosave_timer = 1.0e9f;
     if (!is_break) {
         game->selected_block = BLOCK_COBBLESTONE;
-        game->inventory[BLOCK_COBBLESTONE] = 99;
+        (void)game_inv_remove(game, RECIPE_BLOCK, BLOCK_COBBLESTONE, 1000000u);
+        (void)game_inv_add(game, RECIPE_BLOCK, BLOCK_COBBLESTONE, 99);
     }
 
     /* Preconditions: clean stream state, expected ray target. */

@@ -155,6 +155,49 @@ int main(int argc, char **argv) {
         return 5;
     }
 
+    /* --- Every craftable tool has an icon, never text-only (audit §4) ---- */
+    {
+        /* The result tile draws a sprite where the atlas has one and a
+           provisional glyph otherwise (shears, hoe); this walks the whole
+           vocabulary and every tool recipe so a future kind cannot silently
+           fall back to a bare name. The atlas half of the contract — that
+           the sprite cells exist — is the texture-atlas check's job. */
+        int kinds = 0, tool_recipes = 0;
+        for (int kind = TOOL_NONE + 1; kind < TOOL_COUNT; ++kind) {
+            if (!voxel_renderer_tool_icon_has_ink((uint8_t)kind)) {
+                fprintf(stderr, "tool kind %d draws no icon ink\n", kind);
+                game_free(&game);
+                free(fb.pixels);
+                voxel_renderer_shutdown();
+                return 20;
+            }
+            ++kinds;
+        }
+        for (int i = 0; i < MINENANO_CRAFT_RECIPE_COUNT; ++i) {
+            const CraftRecipe *recipe = &MINENANO_CRAFT_RECIPES[i];
+            if (recipe->output_kind != RECIPE_TOOL) continue;
+            ++tool_recipes;
+            if (!voxel_renderer_tool_icon_has_ink(
+                    TOOL_OUTPUT_KIND(recipe->output_id))) {
+                fprintf(stderr, "recipe %s draws no icon ink\n",
+                        recipe->name);
+                game_free(&game);
+                free(fb.pixels);
+                voxel_renderer_shutdown();
+                return 20;
+            }
+        }
+        if (kinds < (TOOL_COUNT - 1) || tool_recipes < 20) {
+            fputs("the tool-icon gate never really ran\n", stderr);
+            game_free(&game);
+            free(fb.pixels);
+            voxel_renderer_shutdown();
+            return 20;
+        }
+        fprintf(stderr, "tool-icon contract: %d kinds, %d tool recipes\n",
+                kinds, tool_recipes);
+    }
+
     /* The fog law's reciprocal rides beside the fog distance, and the distance
        has two writers (the test budget and the render-distance preset). Both
        are checked here rather than trusted: a writer that moves one without

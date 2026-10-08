@@ -209,13 +209,21 @@ na mesma pressão (§5.2.1).
 
 ### 5.6 Hotbar — `L + ←/→` (no mundo)
 
-- 9 slots **atribuíveis** (lista inicial: grama, terra, pedra, pedregulho,
-  madeira, tábuas, folhas, areia, minério de carvão; salva em `world.dat`).
-- O ciclo **pula slots sem estoque** (no Criativo para em todos). Se a seleção
+- 9 slots **atribuíveis** que guardam pilhas do inventário (lista inicial:
+  grama, terra, pedra, pedregulho, madeira, tábuas, folhas, areia, minério de
+  carvão; salva em `world.dat`). Só o que tem estoque vincula.
+- O ciclo **pula slots vazios ou consumidos** (nos dois modos). Se a seleção
   atual vier do inventário e não estiver na hotbar, o último slot exibe
   temporariamente essa seleção.
-- Para fixar um bloco num slot: inventário → pane BLOCKS → `↑/↓` até o bloco,
-  `←/→` até o slot, `A` fixa (no Survival exige estoque).
+- Para equipar um bloco na hotbar: inventário → pane **INVENTORY** → cursor
+  até o slot do bloco → `R` (quick transfer: o atalho passa a **referenciar**
+  aquele slot, então toda coleta, consumo ou craft seguinte aparece na barra
+  no mesmo frame). `R` sobre um slot vazio limpa o atalho focado
+  (`HOTBAR CLEARED`).
+- Para jogar um bloco no mundo: pane **INVENTORY** → `L+A` solta **1**
+  unidade do slot apontado (se a marca está nesse mesmo slot, solta a pilha
+  inteira); vira entidade coletável → `DROPPED`. `A` sozinho nunca joga: ele
+  marca/move (§6.2).
 - Teclado: `-` / `=`.
 
 ### 5.7 Usar / Interagir / Craft — toque `Select` (`INPUT_CRAFT`)
@@ -278,6 +286,8 @@ escolha**, então abrir o jogo nunca toca um `minenano-save.dat` legado.
 | **RENDER SIZE** | AUTO / 240 / 200 / 176 / 160 / 144 (240 = nativo). AUTO desce a escada 240→144 conforme o tempo de frame medido; 144 existe porque mesmo 160×160 fica acima do orçamento de 30 FPS quando há trabalho extra de frame |
 | **FPS LIMIT** | 30 / 60 / OFF (30 economiza bateria) |
 | **RENDER DIST** | SHORT / NORMAL / FAR — controla orçamento de raio, névoa e distância de textura juntos. FAR é o preset que usa o horizonte LOD1 (96 blocos de névoa) |
+| **LIGHTING** | ON/OFF — oclusão de céu + luz de tocha/lava propagada (OFF = sombreamento ambiente plano) |
+| **SOUND** | ON/OFF — efeitos (quebra, passo, dano, craft, coleta). Sai de fábrica OFF: silencioso por padrão |
 | **GAME MODE** | Alterna **SURVIVAL** / **CREATIVE** no mundo atual (fica salvo) |
 | **PERF OVERLAY** | ON/OFF — **só em tempo de execução**, nunca gravado. Mostra no painel `FPS <n> <ms>MS`, `RAM <n>K` (RSS do processo; `RAM --` quando a plataforma não sabe informar) e `STALL <n>`, que conta os frames em que o laço de passo fixo descartou trabalho por um frame ter estourado o orçamento de subpassos. É o instrumento de medição no aparelho: `tests/benchmark-device.md` §6 |
 | **QUIT** | Salva e sai (pede confirmação) |
@@ -287,23 +297,36 @@ Rodapé do menu no HUD: `A SELECT  B RESUME  Y INVERT Y` (ou
 
 ### 6.2 Inventário — `L + Y` (ou tecla `E`)
 
-| Botão | Ação |
-|---|---|
-| **D-pad Cima/Baixo** | ±8 entradas do catálogo (uma linha da grade) |
-| **D-pad Esquerda/Direita** | ±1 entrada do catálogo (legado; o playtest percorre a lista assim) |
-| **L + Esquerda/Direita** (ou `-`/`=`) | Anda os 9 slots da hotbar (foco, sem pular vazios — vazio precisa ser alcançável para ser preenchido) |
-| **A** | Fixa o bloco do cursor no slot focado (no Survival exige estoque; sem estoque → `NO BLOCKS LEFT`) |
-| **B** | Fecha |
-| **L + Y** / **E** | Também fecha (alterna) |
+Uma tela, três abas: **INVENTORY** (o estado real do jogador), **CATALOG**
+(a biblioteca, somente leitura) e **CRAFT** (as receitas). `Select` cicla
+entre elas (`INPUT_CRAFT`); `L+Y`/`E` e `B` fecham; `Start` fecha e pausa.
 
-- Grade de **8×6 = 48 entradas por página**; a página acompanha a seleção
-  (rótulo `página-total` no canto).
-- Só blocos com estoque > 0 são selecionáveis (**no modo Criativo todo o
-  catálogo é selecionável**); a grade também mostra a picareta equipada e
-  contadores de materiais (carvão, diamante, redstone, lapis, ferro, ouro,
-  gravetos, silex).
-- Rodapé no HUD: `D PAD MOVE  B CLOSE`.
-- `Start` também fecha o inventário (e alterna a pausa).
+| Botão | Aba INVENTORY | Aba CATALOG | Aba CRAFT |
+|---|---|---|---|
+| **D-pad** | move o cursor nos 36 slots (grade 9×4) | anda no catálogo: ±8 (linha) / ±1 (entrada) | `↑/↓` item, `←/→` categoria |
+| **L + ←/→** (ou `-`/`=`) | foca um dos 9 atalhos da hotbar (sem pular vazios) | foco da hotbar | variante da receita (WOOD/STONE/…) |
+| **A** | **MOVE**: 1ª pressão **marca** a pilha (`SELECTED`); 2ª pressão no mesmo slot **desmarca**; 2ª pressão noutro slot **move** — vazio recebe a pilha inteira, mesma pilha **funde** até o limite, pilha diferente **troca** de lugar (`MOVED`) | `READ ONLY` — nada aqui altera o inventário | **fabrica** (`CRAFTED` / `NEED MATERIALS`) |
+| **L + A** | **DROP**: solta **1** do slot apontado; se a marca está nesse slot, solta a pilha inteira → vira entidade coletável (`DROPPED`) | `READ ONLY` | — |
+| **L + X** | **SPLIT**: leva **metade** da pilha marcada para o slot apontado (`SPLIT`); sem marca → `SELECT A SLOT` | — | — |
+| **R** | **QUICK TRANSFER / EQUIP**: aponta o atalho focado para o slot apontado (`EQUIPPED`); slot vazio limpa o atalho (`HOTBAR CLEARED`); material recusa (`CANNOT MOVE` — a barra desenha blocos) | `READ ONLY` | — |
+| **Y** | **USE**: come a comida do slot apontado (`ATE` / `NOTHING TO EAT`) | — | — |
+
+- A grade mostra **slots vazios e ocupados** com a quantidade da própria
+  `InvSlot`; o slot focado traz o nome em corpo 2, `X<qtd>`, `<qtd>/<limite>`
+  (99 p/ bloco, 64 p/ material) e a picareta equipada.
+- A marca é um **sublinhado dourado** no slot de origem. Nada fica "segurado"
+  fora do pool: fechar a tela ou salvar no meio de um movimento não perde
+  item nenhum (`INV_SOURCE_NONE` ao fechar).
+- Os 9 atalhos da hotbar são **referências** aos slots de cima, não cópias:
+  consumir, craftar ou jogar fora o stack vinculado muda a barra no mesmo frame.
+- **CATALOG** lista os 101 blocos (na ordem de colocação) + os 13 materiais,
+  paginado 8×6, e **nunca** altera o inventário: `A`, `L+A`, `L+X` e `R` só
+  respondem `READ ONLY`. `HAVE <n>` e o tipo (`BLOCK`/`ITEM`) são consulta.
+- Rodapé por aba: `A MOVE L+A DROP L+X HALF R EQUIP Y USE` ·
+  `BROWSE ONLY A READ ONLY SEL TAB B BACK` ·
+  `LR CAT UD ITEM L+LR VAR A MAKE SEL TAB`.
+- Uma recusa sempre diz por quê (linha reservada do painel): `SELECT A SLOT`,
+  `CANNOT MOVE`, `NO BLOCKS LEFT`, `NOTHING TO EAT`, `READ ONLY`.
 
 ### 6.3 Navegador de receitas (bancada + `Select`)
 
@@ -313,12 +336,18 @@ Rodapé do menu no HUD: `A SELECT  B RESUME  Y INVERT Y` (ou
 | **A** | Fabrica 1 unidade (se materiais e capacidade permitirem) |
 | **B** ou **Select** | Fecha |
 
-- Preview 3×3, saída, contagem de ingredientes e selo `READY` / `NEED ITEMS`.
+- Preview 3×3, saída com quantidade, bloco `REQUIRED` com **`HAVE / NEED` por
+  ingrediente e ✓/✕ desenhados**, selo `READY` / `MISSING` e o botão
+  **`[CRAFT]`**, aceso só quando a receita dá para fabricar.
 - É um fluxo **recipe-first**, não uma grade manual de slots.
+- **Inventário cheio não destrói resultado**: o que não couber vira entidade
+  coletável no chão. A recusa (`NEED MATERIALS`) só acontece quando não há
+  material, ou quando nem o pool nem o mundo têm lugar — e nesse caso nada é
+  consumido.
 - Receitas atuais: forno, baú, tochas, escadas de madeira/pedregulho, cerca,
   alçapão, porta e picaretas (madeira/pedra/ferro/diamante) — lista completa
   em [CRAFTING_RECIPES.md](CRAFTING_RECIPES.md).
-- Rodapé no HUD: `UP DOWN RECIPE  A MAKE  B CLOSE`.
+- Rodapé no HUD: `LR CAT UD ITEM L+LR VAR A MAKE SEL TAB`.
 
 ### 6.4 Fornalha (fornalha + `Select`)
 

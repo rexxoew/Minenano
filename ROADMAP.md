@@ -7,11 +7,11 @@ reference for scope, not evidence that all Beta blocks are implemented. See
 [`docs/BETA_1_7_3_ROADMAP.md`](docs/BETA_1_7_3_ROADMAP.md) and
 [`docs/BETA_1_7_3_BLOCKS.md`](docs/BETA_1_7_3_BLOCKS.md).
 
-## Current milestone
-
-- **Playable foundation — implemented:** finite **864 x 864 x 128** seeded world
+## Current milestone- **Playable foundation — implemented:** finite **864 x 864 x 128** seeded world
   (54 x 54 chunk columns of 16x16), software voxel renderer, mining/placement,
-  movement and swimming, pause menu, paginated block inventory, original texture
+  movement and swimming, pause menu, an inventory that is one **36-slot pool**
+  with a 9-slot hotbar referencing its slots plus a read-only catalog of every
+  block and material, original texture
   atlas, sky/day-night cycle, and **MNR2 persistence** (`world.dat` manifest +
   `r.<rx>.<rz>.mnr` region files; format version 2) in place of the legacy v12
   full-map save. Legacy v5-v12 saves are **never read, written or deleted** — the
@@ -27,7 +27,16 @@ reference for scope, not evidence that all Beta blocks are implemented. See
   D-pad browses with delayed repeat, A crafts, and B closes. Current recipes cover furnace, chest,
   torch, stairs, fence, ladder, trapdoor, wooden door and four pickaxe tiers.
   Outside the table, quick craft only handles 2x2 essentials. This
-  preview/browser is not a manual grid for moving items.
+  preview/browser is not a manual grid for moving items.- **Inventory and crafting UX — implemented in source:** one pool of 36 slots
+  holds every stack, the hotbar stores slot **references**, and the verbs are
+  buttons rather than drags: move/merge/swap, move stack, split in half, quick
+  transfer to a shortcut, equip, drop and eat, with a per-pane hint line and a
+  toast for refusals. The CRAFT pane is result-oriented (`have/need` per
+  ingredient with a drawn tick or cross, `READY`/`MISSING`, a lit `[CRAFT]`)
+  and a full pool sends the result to the ground instead of destroying it.
+  Measured host captures at 240x240 and the layered audit are in
+  [`docs/INVENTORY_CRAFT_UI.md`](docs/INVENTORY_CRAFT_UI.md); the device pass is
+  still open.
 - **Feature parity — incomplete:** the 97-entry internal catalog maps the Beta
   block registry, but most blocks do not yet have faithful geometry, metadata,
   recipes, drops, or behavior. This is not a claim of a complete Beta game.
@@ -52,8 +61,8 @@ calls, captures in `build/tests/playtest/`:
   measured, so the pressure that remains is environmental: food never drains and
   health regenerates.
 - Chests and beds are craftable and placeable but inert (no storage UI, no
-  sleeping), and there is no audio at all — break and place are silent, which is
-  the largest missing feedback channel on a handheld.
+  sleeping). Audio is a best-effort square-wave beeper on /dev/dsp (break,
+  place, step, hurt, craft), silent when the device has no DSP.
 - The world comes up in ~354 streaming units (5.9 s on the host), now behind a
   loading screen with real progress, and a block edit costs one 94–125 ms frame
   (region commit). Both are performance items rather than gameplay ones.
@@ -68,16 +77,20 @@ calls, captures in `build/tests/playtest/`:
    beds, fences, cake, plants, signs and rails correct collision, targeting and
    rendering. Add per-face textures and cutout sprites within a measured CPU/RAM
    budget.
-3. **Finish core crafting and items:** add manual Beta 2x2/3x3 slot interaction,
-   item stacks and the remaining tools, materials, recipes and drops. Preserve
+3. **Finish core crafting and items:** the remaining tools, materials, recipes
+   and drops. The interface stays **result-oriented** — a recipe browser, not a
+   manual 2x2/3x3 assembly grid, recorded as a deliberate divergence in
+   [`docs/CRAFTING_RECIPES.md`](docs/CRAFTING_RECIPES.md) — and item stacks are
+   already the storage model. Preserve
    save migration and verify historical outputs against the exact Beta 1.7.3
    client.
 4. **Complete basic Survival:** health, damage, respawn, armor, era-correct food,
    simple combat, and a small, budgeted set of entities. Do not add Beta 1.8 hunger.
 5. **Make controls comfortable and validate:** the event parser, mapping and
    menu/inventory flow now have host integration coverage; validate physical
-   mappings and station flows on hardware, and refine HUD button hints,
-   target/place feedback and keyboard-free inventory.
+   mappings and station flows on hardware, and refine HUD button hints and
+   target/place feedback. The inventory itself is button-driven now; what is
+   left for it is the arm's-length reading on the device.
 6. **Improve world systems:** add biomes and consider lightweight chunk streaming
    only if measured Nano memory allows.
 7. **Profile and validate on hardware:** measure full-frame time, memory,

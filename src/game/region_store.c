@@ -403,7 +403,14 @@ static int winning_slot(const RegionStore *store, int entry) {
 
 static uint32_t slot_crc_of(uint32_t sequence, uint64_t offset, uint32_t length,
                             uint32_t flags, uint32_t record_crc) {
-    uint8_t bytes[28];
+    /* Exactly the 24 bytes of a slot: seq(4) + offset(8) + length(4) +
+       flags(4) + record_crc(4). The buffer must be this size and no larger:
+       an oversized buffer would hash its tail, and only 24 bytes are written,
+       so the extra bytes would be uninitialized — the write and the read
+       would then agree or not depending on what the optimizer left on the
+       stack, which made slot validation non-deterministic (the -O0 build read
+       every slot as invalid). */
+    uint8_t bytes[24];
     size_t at = 0;
     memcpy(bytes + at, &sequence, 4); at += 4;
     memcpy(bytes + at, &offset, 8); at += 8;
@@ -633,7 +640,8 @@ RegionStatus region_store_read_section(RegionStore *store, int local_x,
     memcpy(&section_length, prefix + dir_at + 4, 4);
     memcpy(&section_crc, prefix + dir_at + 8, 4);
     if (section_offset < REGION_RECORD_PREFIX ||
-        section_offset + section_length > record_length || section_length == 0)
+        (uint64_t)section_offset + section_length > record_length ||
+        section_length == 0)
         return REGION_CORRUPT;
     uint8_t *payload = (uint8_t *)malloc(section_length);
     if (!payload) return REGION_IO_ERROR;
@@ -703,7 +711,7 @@ RegionStatus region_store_read_furnaces(RegionStore *store, int local_x,
         return REGION_OK;
     }
     if (furnace_offset < REGION_RECORD_PREFIX ||
-        furnace_offset + furnace_length > record_length)
+        (uint64_t)furnace_offset + furnace_length > record_length)
         return REGION_CORRUPT;
     uint8_t *payload = (uint8_t *)malloc(furnace_length);
     if (!payload) return REGION_IO_ERROR;

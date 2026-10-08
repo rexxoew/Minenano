@@ -1,19 +1,38 @@
 # Testing
 
-## Running the suite: fast by default, deep on demand
+## Running the suite: fast by default, deep on demand, audits on request
 
-`tests/run.ps1` has two tiers. The default is the gate you run after every
-change; `-Deep` adds the instruments.
+`tests/run.ps1` has three tiers. The default is the gate you run after every
+change; `-Deep` adds the expensive correctness gates; `-Audit` adds the
+report-only instruments. `tests/run.sh` is the same suite on Linux, with the
+report instruments behind `AUDIT=1`.
 
 | | what it runs | measured |
 |---|---|---|
-| `run.ps1` | the correctness tests: game logic, world/cache/streaming, region store, worldgen derivation, collision, sky, lighting, cave lighting, shapes, crafting, recipe catalog, hotbar, plant targeting, renderer smoke, the shade gate, the streaming-black canary (400 frames/leg), the substep-streaming decision gate, the input and menu integration tests, and the Python atlas checks | **75.7 s** (warm, this machine) |
-| `run.ps1 -Deep` | everything above **plus** the world-building tests (`test_game`, `test_craft_recipe`, `test_lod2_save`, `test_worldgen`, `test_streaming_order`, `test_lod_temporal`), the LOD/LOD2 audits and benchmarks, `sky_probe`, the full streaming-black A/B route (1.300 frames/leg), the 54-seed worldgen integrity sweep, the floating-structure census, and the scripted playtest | ~25 min |
+| `run.ps1` | the correctness tests: game logic, world/cache/streaming, region store, worldgen derivation, collision, sky, lighting, cave lighting, shapes, crafting, recipe catalog, hotbar, the inventory/hotbar/crafting flow script (`test_inventory_flow`), plant targeting, renderer smoke, the mob-visibility render check, the shade gate, the streaming-black canary (400 frames/leg), the substep-streaming decision gate, the input and menu integration tests, and the Python atlas checks | **~75 s** (warm) |
+| `run.ps1 -Deep` | everything above **plus** the world-building correctness gates (`test_game`, `test_craft_recipe`, `test_lod2_save`, `test_worldgen`, `test_streaming_order`, `test_lod_temporal`, `test_lod2`, the LOD1 streaming/invalidation/worldgen contracts, the 54-seed worldgen integrity sweep, the floating-structure census, `sky_probe`, the full streaming-black A/B route (1.300 frames/leg), the reach census, and the scripted playtest) | **~7 min** |
+| `run.ps1 -Audit` | the report instruments, which measure and print but gate nothing: the LOD2 prototype benchmark and image/safety classification, the BETA173 lighting/fog/fog-distance reports, the system-cost report for mobs/drops/UI/audio, and a host smoke of the post-audit device-validation harness (`tests/device_hardening.c`; the device run itself is in `docs/POST_AUDIT_HARDENING.md`). LOD2 is default-OFF in shipping, and together these are the single largest cost in the tree (the LOD2 benchmark alone is ~8 min). | ~25 min |
 
-The deep half is not what a change is gated on. Those are report generators:
-they stream dozens of generated worlds, render hundreds of 240x240 frames, and
-write capture files for inspection. Running them on every edit is what made the
-suite take twenty-five minutes.
+**The Deep tier runs its independent tests in parallel.** The heavy tests are
+single-threaded and CPU-bound, so `Add-DeepTest` queues them and
+`Invoke-DeepTests` runs up to six at once, each in its own working directory
+with a private `MINENANO_SAVE_DIR` (region files are keyed by seed and would
+otherwise shadow each other). This is why the Deep tier is minutes rather than
+tens of minutes: the makespan is the longest single gate (`test_lod2`, the LOD2
+determinism/streaming contract), not the sum of all of them.
+
+**The floating-structure census fills its scan box from whole 16^3 sections**
+rather than one `worldgen_block_at` oracle call per cell. The two produce
+identical bytes (the agreement is pinned by `test_worldgen_integrity`), and the
+section path shares the per-chunk biome/feature work: **309 s → 19 s** over the
+100 seeds, with the same category counts. The playtest pins its seed with
+`MINENANO_SEED` so the scripted session is reproducible instead of
+time-seeded.
+
+The report instruments are not what a change is gated on. Those stream dozens
+of generated worlds, render hundreds of 240x240 frames, and write capture files
+for inspection; running them on every edit is what made the suite take
+twenty-five minutes.
 
 **Two things had to change to get there, both measured.**
 
@@ -142,6 +161,39 @@ and an explicit seed so collisions can be asserted exactly, and covers:
    and holding the button to the kill returns the press to digging), while the
    same body behind one block of dirt is never touched and the dirt is what
    leaves the world.
+30. **Mob visibility and overlap** — `tests/test_mob_render.c` renders the real
+   240x240 frame with and without the mob and counts the billboard's flat
+   colours, so the world and the HUD subtract out: open ground and a roofed
+   pocket show the body; a step edge that stops the feet ray but not the head
+   ray still shows it; a full wall and a burial show nothing; and two mobs on
+   one screen column resolve by depth (the nearer owns the shared pixel, the
+   frame is identical with their pool indices swapped). The obscured cases
+   also assert the two rays the renderer uses, so the pixel verdict and the
+   rule behind it are pinned together.
+31. **Every craftable tool has an icon** — `voxel_renderer_tool_icon_has_ink`
+   walks the whole tool vocabulary and every `RECIPE_TOOL` recipe (6 kinds, 21
+   recipes) and requires sprite-or-glyph ink, so no recipe result can fall back
+   to a bare name. The atlas half of the contract (the sprite cells exist) is
+   the texture-atlas check's job.
+32. **Partial pickup and pool overflow** — the drop pool stores what fits and
+   shrinks the entity to the leftover (3 of a 10-drop, with the total conserved
+   across pool and world and the rest landing when room frees), and a full
+   36-slot pool refuses nothing it already holds and hands back everything it
+   cannot take. The throw-away path drops one unit of the selected stack and
+   leaves the pane open.
+33. **Mob movement against partial shapes** — `tests/test_mob_shapes.c` drives
+   the real `mobs_update` loop over a synthetic world whose clearance test is
+   the real shape table, and requires: a body blocked diagonally slides along
+   the free axis (a four-tall wall pins x while z still advances), a full-block
+   step is climbed by one, a bottom slab by half and a top slab by one, stairs
+   by two half steps, an inside corner is entered and never penetrated, a
+   one-block corridor is traversable by both body widths, a step-up that would
+   not fit under a low ceiling is refused, a body is stopped outside a passage
+   it cannot fit in, a fence supports only its post (the open cell corner falls
+   through) and a torch supports nothing. `tests/test_game.c` repeats the
+   decisive cases through the live wiring (`game_mob_box_free`): a dropped body
+   rests on a slab at `y+0.5`, on stone at `y+1`, on a torch's ground at `y`,
+   and a walking body slides along a wall built in the real window.
 
 ## Dedicated suites
 

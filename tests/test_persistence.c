@@ -353,6 +353,34 @@ int main(void) {
     CHECK(game_set_block(&b, 16 * 16 + 5, 70, 16 * 16 + 9,
                          BLOCK_DIAMOND_BLOCK) == WORLD_ACCESS_OK);
     const uint32_t edge16_b = hash_column(&b, 16, 16);
+    /* Full, fragmented pool: split stacks (dirt 99+1, sticks 64+6), partial
+       singles, and every other slot a full stack — plus live hotbar
+       bindings. Session C must read back the identical layout. */
+    memset(b.slots, 0, sizeof(b.slots));
+    (void)game_inv_add(&b, RECIPE_BLOCK, BLOCK_DIRT, 100);
+    (void)game_inv_add(&b, RECIPE_BLOCK, BLOCK_STONE, 99);
+    (void)game_inv_add(&b, RECIPE_BLOCK, BLOCK_PLANKS, 5);
+    (void)game_inv_add(&b, RECIPE_MATERIAL, ITEM_STICK, 70);
+    (void)game_inv_add(&b, RECIPE_MATERIAL, ITEM_COAL, 64);
+    (void)game_inv_add(&b, RECIPE_BLOCK, BLOCK_TORCH, 1);
+    int filler = 0;
+    for (int id = 1; id < BLOCK_COUNT && filler < 28; ++id) {
+        if (id == BLOCK_DIRT || id == BLOCK_STONE || id == BLOCK_PLANKS ||
+            id == BLOCK_TORCH)
+            continue;
+        (void)game_inv_add(&b, RECIPE_BLOCK, (uint8_t)id, 99);
+        ++filler;
+    }
+    CHECK(filler == 28);
+    CHECK(inv_empty_slots(b.slots) == 0);
+    game_hotbar_reset_default(&b);
+    CHECK(game_hotbar_assign(&b, 8, BLOCK_TORCH) == 1);
+    b.selected_block = BLOCK_TORCH;
+    InvSlot snap_slots[INV_SLOT_LIMIT];
+    uint8_t snap_hotbar[9];
+    memcpy(snap_slots, b.slots, sizeof(snap_slots));
+    memcpy(snap_hotbar, b.hotbar, sizeof(snap_hotbar));
+    const uint8_t snap_focus = b.hotbar_index;
     CHECK(game_save(&b) == 1);
     CHECK(game_save_progress(&b) == SAVE_COMPLETE);
     game_close_storage();
@@ -392,6 +420,14 @@ int main(void) {
         CHECK(hash_column(&c, 15, 15) == edge15_a);
         CHECK(hash_column(&c, 16, 16) == edge16_b);
     }
+    /* The full fragmented pool round-trips slot-for-slot, hotbar included. */
+    CHECK(memcmp(c.slots, snap_slots, sizeof(snap_slots)) == 0);
+    CHECK(memcmp(c.hotbar, snap_hotbar, sizeof(snap_hotbar)) == 0);
+    CHECK(c.hotbar_index == snap_focus);
+    CHECK(c.selected_block == BLOCK_TORCH);
+    CHECK(game_inv_count(&c, RECIPE_BLOCK, BLOCK_DIRT) == 100);
+    CHECK(game_inv_count(&c, RECIPE_MATERIAL, ITEM_STICK) == 70);
+    CHECK(game_hotbar_block(&c, 8) == BLOCK_TORCH);
     game_close_storage();
     game_free(&c);
 

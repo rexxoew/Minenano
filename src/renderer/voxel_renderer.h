@@ -433,6 +433,10 @@ int voxel_renderer_debug_lod1_cell_opaque(const Game *game, uint8_t block,
    t, cell, section, which branch ran and whether t advanced. Debug aid for
    walk-progress bugs; costs nothing when left at zero. */
 void voxel_renderer_trace_cast(int iterations);
+/* Icon contract (audit §4): 1 when this tool kind draws visible ink — the
+   atlas sprite where one exists, the provisional glyph otherwise — so the
+   recipe browser never shows a text-only result. Test builds only. */
+int voxel_renderer_tool_icon_has_ink(uint8_t tool_kind);
 
 /* Per-pixel provenance of the last frame: which path produced each world
    pixel. This is what makes "the detailed band is identical with the distant

@@ -1,3 +1,4 @@
+#include "farming.h"
 #include "game.h"
 #include "shapes.h"
 #include "worldgen.h"
@@ -11,6 +12,18 @@
 #if defined(__linux__)
 #include <unistd.h>   /* sysconf(_SC_PAGESIZE) for the performance overlay */
 #endif
+
+/* Crafting browser helpers (defined at the end of the file): the craft input
+   handlers and the open paths above need them. */
+static void craft_browser_reset(Game *game);
+static void craft_browser_input(Game *game, uint32_t nav_pressed,
+                                uint32_t pressed);
+/* Best-effort sound effects (defined beside game_damage): event sites above
+   need it before its definition. */
+static void game_audio(int sound);
+/* The inventory pane's mark validator, defined with the pane verbs below; the
+   cursor walker above it needs it first. */
+static void inventory_sync_mark(Game *game);
 
 /* Hotbar order also drives the inventory overlay and the hotbar strip. */
 const uint8_t MINENANO_HOTBAR[] = {
@@ -175,8 +188,21 @@ const CraftRecipe MINENANO_CRAFT_RECIPES[] = {
      {RB(BLOCK_WOOD, 1)}, {1,0,0, 0,0,0, 0,0,0}},
     {"STICK x4", RECIPE_MATERIAL, ITEM_STICK, 4, 1,
      {RB(BLOCK_PLANKS, 2)}, {0,1,0, 0,1,0, 0,0,0}},
-    {"CRAFTING TABLE", RECIPE_BLOCK, BLOCK_CRAFTING_TABLE, 1, 1,
-     {RB(BLOCK_PLANKS, 4)}, {1,1,0, 1,1,0, 0,0,0}}
+     {"CRAFTING TABLE", RECIPE_BLOCK, BLOCK_CRAFTING_TABLE, 1, 1,
+      {RB(BLOCK_PLANKS, 4)}, {1,1,0, 1,1,0, 0,0,0}},
+    /* --- Farming set (appended last, never inserted). Bread bakes from wheat
+       with no furnace; each hoe tier tills soil. The hoe pattern is the era's:
+       two material across the top row plus two sticks down the middle. */
+     {"BREAD", RECIPE_MATERIAL, ITEM_BREAD, 1, 1,
+      {RM(ITEM_WHEAT, 3)}, {0,0,0, 1,1,1, 0,0,0}},
+     {"WOOD HOE", RECIPE_TOOL, TOOL_OUTPUT(TOOL_HOE, PICKAXE_WOOD), 1, 2,
+      {RB(BLOCK_PLANKS, 2), RM(ITEM_STICK, 2)}, {1,1,0, 0,2,0, 0,2,0}},
+     {"STONE HOE", RECIPE_TOOL, TOOL_OUTPUT(TOOL_HOE, PICKAXE_STONE), 1, 2,
+      {RB(BLOCK_COBBLESTONE, 2), RM(ITEM_STICK, 2)}, {1,1,0, 0,2,0, 0,2,0}},
+     {"IRON HOE", RECIPE_TOOL, TOOL_OUTPUT(TOOL_HOE, PICKAXE_IRON), 1, 2,
+      {RM(ITEM_IRON_INGOT, 2), RM(ITEM_STICK, 2)}, {1,1,0, 0,2,0, 0,2,0}},
+     {"DIAMOND HOE", RECIPE_TOOL, TOOL_OUTPUT(TOOL_HOE, PICKAXE_DIAMOND), 1, 2,
+      {RM(ITEM_DIAMOND, 2), RM(ITEM_STICK, 2)}, {1,1,0, 0,2,0, 0,2,0}}
 };
 const int MINENANO_CRAFT_RECIPE_COUNT =
     (int)(sizeof(MINENANO_CRAFT_RECIPES) / sizeof(MINENANO_CRAFT_RECIPES[0]));
@@ -344,10 +370,24 @@ _Static_assert(MINENANO_CRAFT_RECIPES[CRAFT_RECIPE_STICK].output_id ==
 _Static_assert(MINENANO_CRAFT_RECIPES[CRAFT_RECIPE_CRAFTING_TABLE].output_id ==
                    BLOCK_CRAFTING_TABLE,
                 "CRAFT_RECIPE_CRAFTING_TABLE is not the table row");
+_Static_assert(MINENANO_CRAFT_RECIPES[CRAFT_RECIPE_BREAD].output_id ==
+                   ITEM_BREAD,
+                "CRAFT_RECIPE_BREAD is not the bread row");
+_Static_assert(MINENANO_CRAFT_RECIPES[CRAFT_RECIPE_WOOD_HOE].output_id ==
+                   TOOL_OUTPUT(TOOL_HOE, PICKAXE_WOOD),
+                "CRAFT_RECIPE_WOOD_HOE is not the wood-hoe row");
+_Static_assert(MINENANO_CRAFT_RECIPES[CRAFT_RECIPE_STONE_HOE].output_id ==
+                   TOOL_OUTPUT(TOOL_HOE, PICKAXE_STONE),
+                "CRAFT_RECIPE_STONE_HOE is not the stone-hoe row");
+_Static_assert(MINENANO_CRAFT_RECIPES[CRAFT_RECIPE_IRON_HOE].output_id ==
+                   TOOL_OUTPUT(TOOL_HOE, PICKAXE_IRON),
+                "CRAFT_RECIPE_IRON_HOE is not the iron-hoe row");
+_Static_assert(MINENANO_CRAFT_RECIPES[CRAFT_RECIPE_DIAMOND_HOE].output_id ==
+                   TOOL_OUTPUT(TOOL_HOE, PICKAXE_DIAMOND),
+                "CRAFT_RECIPE_DIAMOND_HOE is not the diamond-hoe row");
 #undef RB
 #undef RM
 
-#define WATER_LEVEL 14
 #define DAY_CYCLE_SECONDS 1200.0f
 #define AUTOSAVE_SECONDS 90.0f
 #define STATUS_SECONDS 2.0f
@@ -651,6 +691,7 @@ const char *game_tool_name(uint8_t tool_kind) {
         case TOOL_SHOVEL: return "SHOVEL";
         case TOOL_SWORD: return "SWORD";
         case TOOL_SHEARS: return "SHEARS";
+        case TOOL_HOE: return "HOE";
         default: return "";
     }
 }
@@ -756,7 +797,8 @@ const char *game_block_name(uint8_t id) {
    below is what makes "a new ITEM_* without a name" a build failure instead of
    a silently empty label. */
 static const char *const item_names[] = {
-    "COAL", "DIAMOND", "REDSTONE", "LAPIS", "IRON", "GOLD", "STICK", "FLINT"
+    "COAL", "DIAMOND", "REDSTONE", "LAPIS", "IRON", "GOLD", "STICK", "FLINT",
+    "APPLE", "SEEDS", "WHEAT", "BREAD", "PORK"
 };
 _Static_assert(sizeof(item_names) / sizeof(item_names[0]) == ITEM_COUNT,
                "item_names must name every ITEM_* in declaration order");
@@ -811,7 +853,9 @@ static const char *const status_texts[STATUS_COUNT] = {
     "CRAFTED", "NEED MATERIALS", "INVENTORY FULL", "NO WORLD",
     "OLD SAVE KEPT", "LOADING", "SAVING", "SURVIVAL MODE", "CREATIVE MODE",
     "NOTHING TO BUILD ON", "NO BLOCKS LEFT", "TOO CLOSE", "CANNOT PLACE",
-    "NEEDS A PICKAXE", "RESPAWNED"
+    "NEEDS A PICKAXE", "RESPAWNED", "ATE", "NOTHING TO EAT", "DROPPED",
+    "SELECTED", "MOVED", "SPLIT", "EQUIPPED", "HOTBAR CLEARED",
+    "SELECT A SLOT", "CANNOT MOVE", "READ ONLY"
 };
 
 const char *game_status_text(uint8_t message) {
@@ -832,6 +876,8 @@ int game_status_is_bad(uint8_t message) {
         case STATUS_TOO_CLOSE:
         case STATUS_CANNOT_PLACE:
         case STATUS_NEEDS_PICKAXE:
+        case STATUS_SELECT_SLOT:
+        case STATUS_CANNOT_MOVE:
             return 1;
         default:
             return 0;
@@ -851,7 +897,7 @@ void game_notify(Game *game, uint8_t message) {
 /* Settings page of the startup menu, in display order. */
 const uint8_t MAIN_SETTINGS_ITEMS[] = {
     MENU_INVERT_Y, MENU_INVERT_X, MENU_SENSITIVITY, MENU_RENDER_SIZE,
-    MENU_FPS_LIMIT, MENU_RENDER_DIST, MENU_LIGHTING
+    MENU_FPS_LIMIT, MENU_RENDER_DIST, MENU_LIGHTING, MENU_SOUND
 };
 const int MAIN_SETTINGS_ITEM_COUNT =
     (int)(sizeof(MAIN_SETTINGS_ITEMS) / sizeof(MAIN_SETTINGS_ITEMS[0]));
@@ -919,21 +965,238 @@ int game_spawn_item(Game *game, uint8_t kind, uint8_t id, uint8_t count,
     return 1;
 }
 
-static int item_try_store(Game *game, const ItemEntity *item) {
+/* 1 while the world can still receive a dropped stack: one free cell in the
+   entity pool. Scanned rather than derived from `item_count`, which is a
+   compact upper bound and counts holes as live. This is the pre-flight the
+   craft path and the inventory pane's throw-away run before spending
+   anything — a refusal here must happen before the first item moves. */
+static int item_entity_slot_free(const Game *game) {
+    if (!game) return 0;
+    for (int i = 0; i < ITEM_ENTITY_LIMIT; ++i)
+        if (!game->items[i].alive) return 1;
+    return 0;
+}
+
+/* Stores what fits and reports the leftover: a pickup is partial, never
+   all-or-nothing — the caller shrinks the entity to the leftover so nothing
+   is duplicated and nothing vanishes when the pool is nearly full. */
+static unsigned item_try_store(Game *game, const ItemEntity *item) {
+    if (!game || !item) return item ? item->count : 0;
     if (item->kind == RECIPE_MATERIAL) {
-        if (item->id >= ITEM_COUNT) return 0;
-        const unsigned room = MATERIAL_STACK_LIMIT - game->material_inventory[item->id];
-        if (room == 0) return 0;
-        const unsigned take = item->count < room ? item->count : room;
-        game->material_inventory[item->id] += (uint8_t)take;
-        return take == item->count;
+        if (item->id >= ITEM_COUNT) return item->count;
+        return inv_add(game->slots, item->kind, item->id, item->count,
+                       MATERIAL_STACK_LIMIT);
     }
-    if (item->id >= BLOCK_COUNT || !game_block_is_placeable(item->id)) return 0;
-    const unsigned room = 99u - game->inventory[item->id];
-    if (room == 0) return 0;
-    const unsigned take = item->count < room ? item->count : room;
-    game->inventory[item->id] += (uint8_t)take;
-    return take == item->count;
+    if (item->id >= BLOCK_COUNT || !game_block_is_placeable(item->id))
+        return item->count;
+    return inv_add(game->slots, item->kind, item->id, item->count,
+                   INV_BLOCK_STACK);
+}
+
+/* ------------------------------------------------------------------------- */
+/* Real-inventory slot pool (P0). Pure helpers over InvSlot[INV_SLOT_LIMIT];  */
+/* the Game migration (slots field, hotbar-by-index, save v5) follows.       */
+/* ------------------------------------------------------------------------- */
+
+/* kind must be a storable vocabulary and id inside it: blocks live in the
+   block catalog, materials in the ITEM_* enum. Anything else stores nothing
+   and counts as nothing, so a bad caller cannot corrupt the pool. */
+static int inv_kind_id_valid(uint8_t kind, uint8_t id) {
+    if (kind == RECIPE_BLOCK) return id < BLOCK_COUNT;
+    if (kind == RECIPE_MATERIAL) return id < ITEM_COUNT;
+    return 0;
+}
+
+int inv_slot_is_empty(const InvSlot *slot) {
+    return !slot || slot->count == 0;
+}
+
+unsigned inv_empty_slots(const InvSlot *slots) {
+    if (!slots) return 0;
+    unsigned empty = 0;
+    for (int i = 0; i < INV_SLOT_LIMIT; ++i)
+        if (slots[i].count == 0) ++empty;
+    return empty;
+}
+
+unsigned inv_count(const InvSlot *slots, uint8_t kind, uint8_t id) {
+    if (!slots || !inv_kind_id_valid(kind, id)) return 0;
+    unsigned total = 0;
+    for (int i = 0; i < INV_SLOT_LIMIT; ++i)
+        if (slots[i].count > 0 && slots[i].kind == kind && slots[i].id == id)
+            total += slots[i].count;
+    return total;
+}
+
+unsigned inv_add(InvSlot *slots, uint8_t kind, uint8_t id, unsigned count,
+                 unsigned max_stack) {
+    if (!slots || count == 0) return count;
+    if (!inv_kind_id_valid(kind, id) || max_stack == 0) return count;
+    /* A uint8_t count cannot hold more than 255 per slot; cap the caller's
+       limit so the cast below never truncates. */
+    if (max_stack > 255u) max_stack = 255u;
+    unsigned left = count;
+    /* Merge first: top up existing partial stacks of the same kind+id, in
+       slot order, so one pickup never fragments when room exists. */
+    for (int i = 0; i < INV_SLOT_LIMIT && left > 0; ++i) {
+        if (slots[i].count == 0 || slots[i].kind != kind || slots[i].id != id)
+            continue;
+        const unsigned room = max_stack - slots[i].count;
+        if (room == 0) continue;
+        const unsigned take = left < room ? left : room;
+        slots[i].count = (uint8_t)(slots[i].count + take);
+        left -= take;
+    }
+    /* Then occupy empty slots, up to max_stack each. */
+    for (int i = 0; i < INV_SLOT_LIMIT && left > 0; ++i) {
+        if (slots[i].count != 0) continue;
+        const unsigned take = left < max_stack ? left : max_stack;
+        slots[i].kind = kind;
+        slots[i].id = id;
+        slots[i].count = (uint8_t)take;
+        left -= take;
+    }
+    return left;
+}
+
+unsigned inv_remove(InvSlot *slots, uint8_t kind, uint8_t id,
+                    unsigned count) {
+    if (!slots || count == 0) return 0;
+    if (!inv_kind_id_valid(kind, id)) return 0;
+    unsigned taken = 0;
+    for (int i = 0; i < INV_SLOT_LIMIT && taken < count; ++i) {
+        if (slots[i].count == 0 || slots[i].kind != kind || slots[i].id != id)
+            continue;
+        const unsigned want = count - taken;
+        const unsigned take =
+            want < slots[i].count ? want : slots[i].count;
+        slots[i].count = (uint8_t)(slots[i].count - take);
+        taken += take;
+    }
+    return taken;
+}
+
+void inv_clear_slot(InvSlot *slots, int index) {
+    if (!slots || index < 0 || index >= INV_SLOT_LIMIT) return;
+    slots[index].count = 0;
+}
+
+unsigned inv_room(const InvSlot *slots, uint8_t kind, uint8_t id,
+                  unsigned max_stack) {
+    if (!slots || max_stack == 0) return 0;
+    if (!inv_kind_id_valid(kind, id)) return 0;
+    if (max_stack > 255u) max_stack = 255u;
+    unsigned room = 0;
+    for (int i = 0; i < INV_SLOT_LIMIT; ++i) {
+        if (slots[i].count == 0) room += max_stack;
+        else if (slots[i].kind == kind && slots[i].id == id)
+            room += max_stack - slots[i].count;
+    }
+    return room;
+}
+
+/* Per-kind stack cap, the one number a UI label and inv_add must agree on:
+   blocks keep 99, materials 64, any other vocabulary stores nothing. */
+unsigned inv_stack_limit(uint8_t kind) {
+    if (kind == RECIPE_BLOCK) return INV_BLOCK_STACK;
+    if (kind == RECIPE_MATERIAL) return (unsigned)MATERIAL_STACK_LIMIT;
+    return 0;
+}
+
+unsigned inv_transfer(InvSlot *slots, int from, int to, unsigned amount,
+                      unsigned max_stack) {
+    if (!slots || from < 0 || to < 0 || from >= INV_SLOT_LIMIT ||
+        to >= INV_SLOT_LIMIT || from == to || amount == 0 || max_stack == 0)
+        return 0;
+    InvSlot *src = &slots[from];
+    InvSlot *dst = &slots[to];
+    if (src->count == 0) return 0;
+    if (max_stack > 255u) max_stack = 255u;
+    unsigned moved = src->count < amount ? src->count : amount;
+    if (dst->count == 0) {
+        /* An empty target takes what was asked for, capped at one full
+           stack: a transfer moves, it never merges two half-stacks into an
+           over-cap slot. */
+        if (moved > max_stack) moved = max_stack;
+        dst->kind = src->kind;
+        dst->id = src->id;
+        dst->count = (uint8_t)moved;
+    } else if (dst->kind == src->kind && dst->id == src->id) {
+        const unsigned room = max_stack - dst->count;
+        if (moved > room) moved = room;
+        dst->count = (uint8_t)(dst->count + moved);
+    } else {
+        /* A different stack in the way is not a merge: the caller swaps. */
+        return 0;
+    }
+    src->count = (uint8_t)(src->count - moved);
+    return moved;
+}
+
+void inv_swap_slots(InvSlot *slots, int a, int b) {
+    if (!slots || a < 0 || b < 0 || a >= INV_SLOT_LIMIT ||
+        b >= INV_SLOT_LIMIT || a == b)
+        return;
+    const InvSlot tmp = slots[a];
+    slots[a] = slots[b];
+    slots[b] = tmp;
+}
+
+/* Game-level pool access with the per-kind stack cap, so call sites never
+   name a limit. Pure otherwise: callers own persistence marks and sounds. */
+static unsigned inv_cap_for(uint8_t kind) {
+    return inv_stack_limit(kind);
+}
+
+unsigned game_inv_count(const Game *game, uint8_t kind, uint8_t id) {
+    if (!game) return 0;
+    return inv_count(game->slots, kind, id);
+}
+
+unsigned game_inv_room(const Game *game, uint8_t kind, uint8_t id) {
+    if (!game) return 0;
+    return inv_room(game->slots, kind, id, inv_cap_for(kind));
+}
+
+unsigned game_inv_add(Game *game, uint8_t kind, uint8_t id, unsigned count) {
+    if (!game) return count;
+    return inv_add(game->slots, kind, id, count, inv_cap_for(kind));
+}
+
+unsigned game_inv_remove(Game *game, uint8_t kind, uint8_t id,
+                         unsigned count) {
+    if (!game) return 0;
+    return inv_remove(game->slots, kind, id, count);
+}
+
+int game_find_block_slot(const Game *game, uint8_t block) {
+    if (!game || block >= BLOCK_COUNT) return -1;
+    for (int i = 0; i < INV_SLOT_LIMIT; ++i)
+        if (game->slots[i].count > 0 &&
+            game->slots[i].kind == RECIPE_BLOCK &&
+            game->slots[i].id == block)
+            return i;
+    return -1;
+}
+
+/* A hotbar shortcut is live only while its slot holds a block stack; a
+   consumed stack leaves an empty well rather than a dangling id. */
+int game_hotbar_block(const Game *game, int hotbar_slot) {
+    if (!game || hotbar_slot < 0 || hotbar_slot >= 9) return -1;
+    const uint8_t bound = game->hotbar[hotbar_slot];
+    if (bound >= INV_SLOT_LIMIT) return -1;
+    const InvSlot *slot = &game->slots[bound];
+    if (slot->count == 0 || slot->kind != RECIPE_BLOCK) return -1;
+    return slot->id;
+}
+
+unsigned game_hotbar_count(const Game *game, int hotbar_slot) {
+    if (!game || hotbar_slot < 0 || hotbar_slot >= 9) return 0;
+    const uint8_t bound = game->hotbar[hotbar_slot];
+    if (bound >= INV_SLOT_LIMIT) return 0;
+    const InvSlot *slot = &game->slots[bound];
+    if (slot->count == 0 || slot->kind != RECIPE_BLOCK) return 0;
+    return slot->count;
 }
 
 /* Declared here because the surface helper below needs it and the collision
@@ -1020,12 +1283,39 @@ static void item_entities_update(Game *game, float dt) {
             const float dx = item->x - px;
             const float dy = item->y - py;
             const float dz = item->z - pz;
+            /* Magnet: inside twice the pickup radius a drop drifts toward
+               the player instead of waiting to be stepped on, the way the
+               era's drops do. Bounded acceleration and a per-component speed
+               cap keep a far drop from slingshotting through the floor. */
+            const float magnet = ITEM_ENTITY_MAGNET_RADIUS;
+            const float mdist2 = dx * dx + dy * dy + dz * dz;
+            if (mdist2 <= magnet * magnet && mdist2 > 0.0001f) {
+                const float mdist = sqrtf(mdist2);
+                const float pull = 14.0f * dt / mdist;
+                /* Toward the player: dx points from the player to the drop,
+                   so the acceleration takes the minus sign. */
+                item->vx -= dx * pull;
+                item->vy -= dy * pull;
+                item->vz -= dz * pull;
+                if (item->vx > 6.0f) item->vx = 6.0f;
+                if (item->vx < -6.0f) item->vx = -6.0f;
+                if (item->vy > 6.0f) item->vy = 6.0f;
+                if (item->vy < -6.0f) item->vy = -6.0f;
+                if (item->vz > 6.0f) item->vz = 6.0f;
+                if (item->vz < -6.0f) item->vz = -6.0f;
+            }
             const float radius = ITEM_ENTITY_PICKUP_RADIUS;
-            if (dx * dx + dy * dy + dz * dz <= radius * radius &&
-                item_try_store(game, item)) {
-                item->alive = 0;
+            if (dx * dx + dy * dy + dz * dz <= radius * radius) {
+                const uint8_t before = item->count;
+                const unsigned left = item_try_store(game, item);
+                if (left >= before) continue; /* nothing fit: keep waiting */
                 mark_persistent_change(game);
-                continue;
+                game_audio(MINENANO_SOUND_PICKUP);
+                if (left == 0) {
+                    item->alive = 0;
+                    continue;
+                }
+                item->count = (uint8_t)left;
             }
         }
         ++alive;
@@ -1049,6 +1339,7 @@ void game_damage(Game *game, int amount) {
     if (game->game_mode == GAME_MODE_CREATIVE) return;
     if (game->health > amount) game->health = (uint8_t)(game->health - amount);
     else game->health = 0;
+    game_audio(MINENANO_SOUND_HURT);
     mark_persistent_change(game);
     if (game->health == 0) {
         /* Respawn reuses the shared recovery path so a spawn point that the
@@ -1062,6 +1353,166 @@ void game_damage(Game *game, int amount) {
            world had just been created. */
         game_notify(game, STATUS_RESPAWNED);
     }
+    game_audio(MINENANO_SOUND_HURT);
+}
+
+/* Best-effort sound effects: main.c hands the game the platform beeper at
+   boot (see platform/rg_nano/audio.h); every harness leaves it NULL and stays
+   silent. One call site per event so a sound can never double-fire. */
+static void (*game_audio_cb)(int) = NULL;
+
+void game_set_audio(void (*cb)(int)) {
+    game_audio_cb = cb;
+}
+
+static void game_audio(int sound) {
+    if (game_audio_cb && sound >= 0 && sound < MINENANO_SOUND_COUNT)
+        game_audio_cb(sound);
+}
+
+/* Mob terrain queries against the live window. UNLOADED and OUTSIDE both read
+   as "not ground, blocks movement", mirroring the rule the player lives by:
+   mobs never walk into a chunk that is not there. */
+static int mob_world_solid(void *ctx, int x, int y, int z) {
+    const Game *game = (const Game *)ctx;
+    uint8_t id = BLOCK_AIR;
+    if (!game || !game->world) return 2;
+    const WorldAccess access = world_get_block(game->world, x, y, z, &id);
+    if (access != WORLD_ACCESS_OK) return 2;
+    return game_block_is_solid(id) ? 1 : 0;
+}
+
+/* Exact clearance for one mobile body box: a full cube blocks its whole cell,
+   a partial shape only its own boxes, so a mob walks into the open half of a
+   slab's cell, is stopped by a fence post rather than by its cell, and can be
+   settled onto a slab by the caller's landing search. Same rule as the
+   player's own clear_player_at, with the body's vertical span shrunk by the
+   same 0.02 so a body resting exactly on a surface reads clear rather than
+   marginally inside it. Unloaded and outside cells block: mobs never enter a
+   chunk that is not there. */
+static int game_mob_box_free(void *ctx, float min_x, float min_y, float min_z,
+                             float max_x, float max_y, float max_z) {
+    const Game *game = (const Game *)ctx;
+    if (!game || !game->world) return 0;
+    const float lo_y = min_y + 0.02f;
+    const float hi_y = max_y - 0.02f;
+    const int bottom = minenano_floorf(lo_y);
+    const int top = minenano_floorf(hi_y);
+    if (bottom < 0 || top >= WORLD_HEIGHT) return 0;
+    const int bx0 = minenano_floorf(min_x), bx1 = minenano_floorf(max_x);
+    const int bz0 = minenano_floorf(min_z), bz1 = minenano_floorf(max_z);
+    for (int bx = bx0; bx <= bx1; ++bx) {
+        for (int bz = bz0; bz <= bz1; ++bz) {
+            for (int y = bottom; y <= top; ++y) {
+                uint8_t id = BLOCK_AIR;
+                if (world_get_block(game->world, bx, y, bz, &id) !=
+                    WORLD_ACCESS_OK)
+                    return 0;
+                if (!game_block_is_solid(id)) continue;
+                if (shape_is_full(id)) return 0;
+                uint8_t meta = 0;
+                if (world_get_meta(game->world, bx, y, bz, &meta) !=
+                    WORLD_ACCESS_OK)
+                    meta = 0;
+                ShapeBox boxes[SHAPE_MAX_BOXES];
+                const int count =
+                    shape_boxes(id, meta, boxes, SHAPE_MAX_BOXES);
+                for (int i = 0; i < count; ++i) {
+                    const ShapeBox *b = &boxes[i];
+                    if (max_x > (float)bx + b->x0 &&
+                        min_x < (float)bx + b->x1 &&
+                        hi_y > (float)y + b->y0 &&
+                        lo_y < (float)y + b->y1 &&
+                        max_z > (float)bz + b->z0 &&
+                        min_z < (float)bz + b->z1)
+                        return 0;
+                }
+            }
+        }
+    }
+    return 1;
+}
+
+/* Defined with the break/drop path below; mob loot rolls on it. */
+static uint32_t block_drop_roll(const Game *game, int x, int y, int z);
+
+/* Mob line-of-sight against the live window: the segment is sampled every
+   quarter block and only opaque full cubes block it, so mobs see through
+   water, leaves, glass gaps and plants but never through walls or terrain.
+   Unloaded cells read as blocked (no confirmed sight). Endpoints are
+   excluded: the mob's eye and the player's eye are passable by
+   construction. */
+static int game_mob_los(void *ctx, float x0, float y0, float z0, float x1,
+                        float y1, float z1) {
+    const Game *game = (const Game *)ctx;
+    if (!game || !game->world) return 0;
+    const float dx = x1 - x0, dy = y1 - y0, dz = z1 - z0;
+    const float dist = sqrtf(dx * dx + dy * dy + dz * dz);
+    if (!(dist > 0.001f)) return 1;
+    const int steps = (int)(dist / 0.25f) + 1;
+    for (int i = 1; i < steps; ++i) {
+        const float t = (float)i / (float)steps;
+        uint8_t id = BLOCK_AIR;
+        if (world_get_block(game->world,
+                            minenano_floorf(x0 + dx * t),
+                            minenano_floorf(y0 + dy * t),
+                            minenano_floorf(z0 + dz * t),
+                            &id) != WORLD_ACCESS_OK)
+            return 0;
+        if (id != BLOCK_AIR && game_block_is_solid(id) && shape_is_full(id))
+            return 0;
+    }
+    return 1;
+}
+
+/* Mob loot lives here, not in mobs.c: the module reports which kind died
+   and where, and the game maps that onto the item vocabulary. */
+static void game_mob_drop(void *ctx, uint8_t mob_kind, float x, float y,
+                          float z) {
+    Game *game = (Game *)ctx;
+    if (!game) return;
+    if (mob_kind == MOB_KIND_PIG) {
+        const uint32_t roll =
+            block_drop_roll(game, (int)x, (int)y, (int)z);
+        game_spawn_item(game, RECIPE_MATERIAL, ITEM_PORK,
+                        (uint8_t)(1u + ((roll >> 8) & 1u)), x, y, z);
+    } else if (mob_kind == MOB_KIND_SHEEP) {
+        game_spawn_item(game, RECIPE_BLOCK, BLOCK_WOOL, 1, x, y, z);
+    }
+    /* Zombies drop nothing: feathers have no catalog entry, and inventing
+       one would touch the item vocabulary, the atlas and the save format. */
+}
+
+static MobObserver game_mob_observer(Game *game) {
+    MobObserver obs;
+    obs.los = game_mob_los;
+    obs.los_ctx = game;
+    obs.drop = game_mob_drop;
+    obs.drop_ctx = game;
+    return obs;
+}
+/* Night follows the renderer's sun exactly: sky.c builds the sun direction
+   from angle = (day_phase - 0.25) * 2*pi and calls "below the horizon" night
+   (smoothstep(-0.18, 0.12) on the height). A mob gate needs a boolean, so it
+   uses the same angle and treats sun_height < -0.05 as night — the sky is
+   already within a few percent of full dark there. */
+static int game_is_night(const Game *game) {
+    const float angle = (game->day_phase - 0.25f) * 6.2831853f;
+    return sinf(angle) < -0.05f;
+}
+
+/* One mob step per play frame: hostile contact damage routes through
+   game_damage (so creative stays invincible and death respawns), and nothing
+   else about the player changes here. */
+static void game_update_mobs(Game *game, float dt) {
+    const MobObserver obs = game_mob_observer(game);
+    /* The cell test serves the spawn surface and the fallback; the exact box
+       test is what makes partial shapes collide as their own volume. */
+    const MobTerrain terrain = {mob_world_solid, game, game_mob_box_free,
+                                game};
+    const int hurt = mobs_update(&game->mobs, dt, game->x, game->y, game->z,
+                                 game_is_night(game), &terrain, &obs);
+    if (hurt > 0) game_damage(game, hurt);
 }
 
 static void survival_tick(Game *game, float dt) {
@@ -1086,18 +1537,10 @@ static void survival_tick(Game *game, float dt) {
         game->fall_start_y = game->y;
     }
 
-    /* Beta 1.7 has no hunger bar; food only matters when eaten. A slow
-       well-fed regen keeps exploration playable before food items land. */
-    if (game->health < MAX_PLAYER_HEALTH && game->food >= 18) {
-        game->regen_timer += dt;
-        if (game->regen_timer >= 4.0f) {
-            game->regen_timer = 0.0f;
-            game->health = (uint8_t)(game->health + 1);
-            mark_persistent_change(game);
-        }
-    } else {
-        game->regen_timer = 0.0f;
-    }
+    /* Beta 1.7.3 has no hunger and no passive regeneration in survival: the
+       healing item is food. Eating an apple (items pane) restores APPLE_HEAL
+       health directly, which is why foraging leaves matters. `game->food` is
+       kept in the save for compatibility but is not consumed. */
 }
 
 /* Block reads over the chunk window. OUTSIDE and UNLOADED both read as
@@ -1696,8 +2139,7 @@ int game_alloc(Game *game) {
     game->z = (float)WORLD_DEPTH * 0.5f;
     game->yaw = 0.0f;
     game->pitch = -0.18f;
-    for (size_t i = 0; i < BLOCK_COUNT; ++i) game->inventory[i] = 0;
-    memset(game->material_inventory, 0, sizeof(game->material_inventory));
+    memset(game->slots, 0, sizeof(game->slots));
     game->tool_kind = TOOL_NONE;
     game->pickaxe_tier = PICKAXE_NONE;
     game->pickaxe_durability = 0;
@@ -1707,16 +2149,20 @@ int game_alloc(Game *game) {
     game->furnace_tick_fraction = 0.0f;
     game->furnace_selection = 0;
     game->crafting_open = 0;
-    game->crafting_selection = 0;
+    craft_browser_reset(game);
     game->vertical_velocity = 0.0f;
     game->break_cooldown = 0.0f;
     game->place_cooldown = 0.0f;
     game->walk_phase = 0.0f;
     game->held_swing = 0.0f;
+    game->step_pip = 0;
     game->nav_repeat_timer = -1.0f;
     game->grounded = 1;
     game->paused = 0;
     game->inventory_open = 0;
+    game->inv_cursor = 0;
+    game->inv_source = INV_SOURCE_NONE;
+    game->catalog_index = 0;
     game->exit_requested = 0;
     game->modifier_held = 0;
     game->head_in_water = 0;
@@ -1750,6 +2196,9 @@ int game_alloc(Game *game) {
     memset(game->items, 0, sizeof(game->items));
     game->item_count = 0;
     memset(game->break_particles, 0, sizeof(game->break_particles));
+    /* A fresh session starts mob-free; the first world or load re-seeds. */
+    mobs_init(&game->mobs, 0);
+    game->step_pip = 0;
     game->changed_blocks = 0;
     game->saved_changed_blocks = 0;
     game->state_revision = 0;
@@ -1853,8 +2302,7 @@ int game_new_world(Game *game, uint32_t seed) {
     game->needs_pose_recovery = 0;
     game->seed = seed;
     game->day_phase = 0.25f;
-    for (size_t i = 0; i < BLOCK_COUNT; ++i) game->inventory[i] = 0;
-    memset(game->material_inventory, 0, sizeof(game->material_inventory));
+    memset(game->slots, 0, sizeof(game->slots));
     game->tool_kind = TOOL_NONE;
     game->pickaxe_tier = PICKAXE_NONE;
     game->pickaxe_durability = 0;
@@ -1863,9 +2311,9 @@ int game_new_world(Game *game, uint32_t seed) {
     game->furnace_open = 0;
     game->furnace_tick_fraction = 0.0f;
     game->crafting_open = 0;
-    game->crafting_selection = 0;
-    game->inventory[BLOCK_DIRT] = 20;
-    game->inventory[BLOCK_PLANKS] = 8;
+    craft_browser_reset(game);
+    (void)game_inv_add(game, RECIPE_BLOCK, BLOCK_DIRT, 20);
+    (void)game_inv_add(game, RECIPE_BLOCK, BLOCK_PLANKS, 8);
     game_hotbar_reset_default(game);
     game->selected_block = BLOCK_DIRT;
     /* Provisional pose: physics does not run until the window is resident and
@@ -1882,10 +2330,16 @@ int game_new_world(Game *game, uint32_t seed) {
     game->saved_state_revision = 0;
     game->paused = 0;
     game->inventory_open = 0;
+    game->inv_cursor = 0;
+    /* INV_SOURCE_NONE, not zero: zero is a live slot index, and a fresh world
+       must not open with slot 0 already marked for a move. */
+    game->inv_source = INV_SOURCE_NONE;
+    game->catalog_index = 0;
     game->break_cooldown = 0.0f;
     game->place_cooldown = 0.0f;
     game->walk_phase = 0.0f;
     game->held_swing = 0.0f;
+    game->step_pip = 0;
     game->nav_repeat_timer = -1.0f;
     game->autosave_timer = AUTOSAVE_SECONDS;
     game->anim_time = 0.0f;
@@ -1910,6 +2364,10 @@ int game_new_world(Game *game, uint32_t seed) {
     memset(game->items, 0, sizeof(game->items));
     game->item_count = 0;
     memset(game->break_particles, 0, sizeof(game->break_particles));
+    /* A new world starts mob-free, seeded by the world so every witness run
+       replays the same encounters. */
+    mobs_init(&game->mobs, seed);
+    game->step_pip = 0;
     return 1;
 }
 
@@ -2183,20 +2641,25 @@ static void furnace_remove(Game *game, int x, int y, int z) {
 
 static int furnace_contents_fit(const Game *game, const FurnaceEntity *f) {
     if (!f) return 1;
-    if (f->input_count && (unsigned)game->inventory[f->input_id] + f->input_count > 99u)
+    if (f->input_count &&
+        game_inv_room(game, RECIPE_BLOCK, f->input_id) < f->input_count)
         return 0;
     if (f->fuel_count) {
         if (f->fuel_id == ITEM_COAL || f->fuel_id == ITEM_STICK) {
-            if ((unsigned)game->material_inventory[f->fuel_id] + f->fuel_count > MATERIAL_STACK_LIMIT)
+            if (game_inv_room(game, RECIPE_MATERIAL, f->fuel_id) <
+                f->fuel_count)
                 return 0;
-        } else if ((unsigned)game->inventory[f->fuel_id] + f->fuel_count > 99u) return 0;
+        } else if (game_inv_room(game, RECIPE_BLOCK, f->fuel_id) <
+                   f->fuel_count)
+            return 0;
     }
     if (f->output_count) {
         if (f->output_id == BLOCK_GLASS || f->output_id == BLOCK_STONE) {
-            if ((unsigned)game->inventory[f->output_id] + f->output_count > 99u)
+            if (game_inv_room(game, RECIPE_BLOCK, f->output_id) <
+                f->output_count)
                 return 0;
-        } else if ((unsigned)game->material_inventory[f->output_id] +
-                   f->output_count > MATERIAL_STACK_LIMIT)
+        } else if (game_inv_room(game, RECIPE_MATERIAL, f->output_id) <
+                   f->output_count)
             return 0;
     }
     return 1;
@@ -2204,17 +2667,36 @@ static int furnace_contents_fit(const Game *game, const FurnaceEntity *f) {
 
 static void furnace_collect(Game *game, const FurnaceEntity *f) {
     if (!f) return;
-    if (f->input_count) game->inventory[f->input_id] += f->input_count;
+    /* Whatever the pool cannot hold drops at the furnace feet instead of
+       vanishing: a full inventory must never delete smelted goods. */
+    const float x = (float)f->x + 0.5f, y = (float)f->y + 1.0f,
+                z = (float)f->z + 0.5f;
+    if (f->input_count) {
+        const unsigned left =
+            game_inv_add(game, RECIPE_BLOCK, f->input_id, f->input_count);
+        /* A corrupt manifest can name an id outside the catalog; the pool
+           refuses it, and the leftover must not become an invalid entity. */
+        if (left && inv_kind_id_valid(RECIPE_BLOCK, f->input_id))
+            game_spawn_item(game, RECIPE_BLOCK, f->input_id, (uint8_t)left,
+                            x, y, z);
+    }
     if (f->fuel_count) {
-        if (f->fuel_id == ITEM_COAL || f->fuel_id == ITEM_STICK)
-            game->material_inventory[f->fuel_id] += f->fuel_count;
-        else game->inventory[f->fuel_id] += f->fuel_count;
+        const uint8_t kind = (f->fuel_id == ITEM_COAL || f->fuel_id == ITEM_STICK)
+                                 ? RECIPE_MATERIAL
+                                 : RECIPE_BLOCK;
+        const unsigned left = game_inv_add(game, kind, f->fuel_id, f->fuel_count);
+        if (left && inv_kind_id_valid(kind, f->fuel_id))
+            game_spawn_item(game, kind, f->fuel_id, (uint8_t)left, x, y, z);
     }
     if (f->output_count) {
-        if (f->output_id == BLOCK_GLASS || f->output_id == BLOCK_STONE)
-            game->inventory[f->output_id] += f->output_count;
-        else
-            game->material_inventory[f->output_id] += f->output_count;
+        const uint8_t kind =
+            (f->output_id == BLOCK_GLASS || f->output_id == BLOCK_STONE)
+                ? RECIPE_BLOCK
+                : RECIPE_MATERIAL;
+        const unsigned left =
+            game_inv_add(game, kind, f->output_id, f->output_count);
+        if (left && inv_kind_id_valid(kind, f->output_id))
+            game_spawn_item(game, kind, f->output_id, (uint8_t)left, x, y, z);
     }
 }
 
@@ -2305,78 +2787,66 @@ static int furnace_transfer(Game *game, FurnaceEntity *f, int slot) {
     if (slot == 0) {
         if (f->input_count) {
             const uint8_t id = f->input_id;
-            const uint8_t amount = f->input_count < 99 - game->inventory[id]
-                                       ? f->input_count
-                                       : (uint8_t)(99 - game->inventory[id]);
-            if (!amount) return 0;
-            f->input_count -= amount;
-            game->inventory[id] += amount;
+            const unsigned left =
+                game_inv_add(game, RECIPE_BLOCK, id, f->input_count);
+            const unsigned moved = (unsigned)f->input_count - left;
+            if (!moved) return 0;
+            f->input_count = (uint8_t)left;
             if (!f->input_count) f->input_id = 0;
             return 1;
         }
-        const uint8_t id = game->inventory[BLOCK_IRON_ORE]
-                               ? BLOCK_IRON_ORE
-                               : game->inventory[BLOCK_GOLD_ORE]
-                                     ? BLOCK_GOLD_ORE
-                                     : game->inventory[BLOCK_SAND]
-                                           ? BLOCK_SAND
-                                           : BLOCK_COBBLESTONE;
-        if (!game->inventory[id]) return 0;
-        f->input_count = game->inventory[id] < 64 ? game->inventory[id] : 64;
-        game->inventory[id] -= f->input_count;
+        const uint8_t id =
+            game_inv_count(game, RECIPE_BLOCK, BLOCK_IRON_ORE)
+                ? BLOCK_IRON_ORE
+                : game_inv_count(game, RECIPE_BLOCK, BLOCK_GOLD_ORE)
+                      ? BLOCK_GOLD_ORE
+                      : game_inv_count(game, RECIPE_BLOCK, BLOCK_SAND)
+                            ? BLOCK_SAND
+                            : BLOCK_COBBLESTONE;
+        const unsigned have = game_inv_count(game, RECIPE_BLOCK, id);
+        if (!have) return 0;
+        const unsigned take = have < 64u ? have : 64u;
+        f->input_count = (uint8_t)game_inv_remove(game, RECIPE_BLOCK, id, take);
+        if (!f->input_count) return 0;
         f->input_id = id;
         return 1;
     }
     if (slot == 1) {
         if (f->fuel_count) {
             const uint8_t id = f->fuel_id;
-            if (id == ITEM_COAL || id == ITEM_STICK) {
-                const uint8_t amount = f->fuel_count < MATERIAL_STACK_LIMIT - game->material_inventory[id]
-                                           ? f->fuel_count
-                                           : (uint8_t)(MATERIAL_STACK_LIMIT - game->material_inventory[id]);
-                if (!amount) return 0;
-                f->fuel_count -= amount;
-                game->material_inventory[id] += amount;
-            } else {
-                const uint8_t amount = f->fuel_count < 99 - game->inventory[id]
-                                           ? f->fuel_count
-                                           : (uint8_t)(99 - game->inventory[id]);
-                if (!amount) return 0;
-                f->fuel_count -= amount;
-                game->inventory[id] += amount;
-            }
+            const uint8_t kind =
+                (id == ITEM_COAL || id == ITEM_STICK) ? RECIPE_MATERIAL
+                                                     : RECIPE_BLOCK;
+            const unsigned left = game_inv_add(game, kind, id, f->fuel_count);
+            const unsigned moved = (unsigned)f->fuel_count - left;
+            if (!moved) return 0;
+            f->fuel_count = (uint8_t)left;
             if (!f->fuel_count) f->fuel_id = 0;
             return 1;
         }
-        uint8_t id = game->material_inventory[ITEM_COAL] ? ITEM_COAL
-                   : game->material_inventory[ITEM_STICK] ? ITEM_STICK
-                   : game->inventory[BLOCK_PLANKS] ? BLOCK_PLANKS : BLOCK_WOOD;
-        if (id == ITEM_COAL || id == ITEM_STICK) {
-            f->fuel_count = game->material_inventory[id] < 64
-                                ? game->material_inventory[id] : 64;
-            if (!f->fuel_count) return 0;
-            game->material_inventory[id] -= f->fuel_count;
-        } else {
-            f->fuel_count = game->inventory[id] < 64 ? game->inventory[id] : 64;
-            if (!f->fuel_count) return 0;
-            game->inventory[id] -= f->fuel_count;
-        }
+        uint8_t id = game_inv_count(game, RECIPE_MATERIAL, ITEM_COAL) ? ITEM_COAL
+                    : game_inv_count(game, RECIPE_MATERIAL, ITEM_STICK) ? ITEM_STICK
+                    : game_inv_count(game, RECIPE_BLOCK, BLOCK_PLANKS) ? BLOCK_PLANKS
+                    : BLOCK_WOOD;
+        uint8_t kind = (id == ITEM_COAL || id == ITEM_STICK) ? RECIPE_MATERIAL
+                                                            : RECIPE_BLOCK;
+        const unsigned have = game_inv_count(game, kind, id);
+        if (!have) return 0;
+        const unsigned take = have < 64u ? have : 64u;
+        f->fuel_count = (uint8_t)game_inv_remove(game, kind, id, take);
+        if (!f->fuel_count) return 0;
         f->fuel_id = id;
         return 1;
     }
     if (slot == 2 && f->output_count) {
         const int is_block =
             f->output_id == BLOCK_GLASS || f->output_id == BLOCK_STONE;
-        const unsigned have = is_block ? game->inventory[f->output_id]
-                                       : game->material_inventory[f->output_id];
-        const unsigned limit = is_block ? 99u : MATERIAL_STACK_LIMIT;
-        const unsigned room = limit - have;
-        const unsigned take =
-            f->output_count < room ? f->output_count : room;
-        if (!take) return 0;
-        if (is_block) game->inventory[f->output_id] += (uint8_t)take;
-        else game->material_inventory[f->output_id] += (uint8_t)take;
-        f->output_count = (uint8_t)(f->output_count - take);
+        const uint8_t kind = is_block ? RECIPE_BLOCK : RECIPE_MATERIAL;
+        const unsigned left =
+            game_inv_add(game, kind, f->output_id, f->output_count);
+        const unsigned moved = (unsigned)f->output_count - left;
+        if (!moved) return 0;
+        f->output_count = (uint8_t)left;
         if (!f->output_count) f->output_id = 0;
         return 1;
     }
@@ -2547,6 +3017,7 @@ static void break_target(Game *game) {
             emit_break_particles(game, harvested, hx, hy, hz,
                                  BREAK_PARTICLES_PER_BREAK);
             game->held_swing = 1.0f;   /* view-model pulse */
+            game_audio(MINENANO_SOUND_BREAK);
             wear_tool(game);
             game->changed_blocks++;
             mark_persistent_change(game);
@@ -2563,6 +3034,42 @@ static void break_target(Game *game) {
             drops_material = 1;
             drops_block = 0;
         }
+        /* Apples: the other leaf drop. A leaf block that yielded neither a
+           sapling nor itself (drops_block is already 0) occasionally carries
+           one — the only renewable food until farming lands, and the reason
+           to punch a tree canopy rather than avoid it. */
+        if (!drops_material && !drops_block &&
+            (harvested == BLOCK_LEAVES || harvested == BLOCK_BIRCH_LEAVES ||
+             harvested == BLOCK_SPRUCE_LEAVES) &&
+            (block_drop_roll(game, hx, hy, hz) >> 8) % 24u == 0u) {
+            material = ITEM_APPLE;
+            material_amount = 1;
+            drops_material = 1;
+        }
+        /* Wheat harvest: a mature crop (stage 7) drops a wheat head plus
+           0-3 seeds; anything younger drops at most one seed. A harvested
+           crop never drops the crop block itself, so `drops_block` is cleared
+           and the seeds ride in the spare slot below. */
+        uint8_t bonus_id = 0, bonus_amount = 0;
+        if (!drops_material && harvested == BLOCK_CROPS) {
+            uint8_t meta = 0;
+            if (world_get_meta(game->world, hx, hy, hz, &meta) !=
+                WORLD_ACCESS_OK)
+                meta = 0;
+            uint8_t wheat = 0, seeds = 0;
+            farm_drops(meta, block_drop_roll(game, hx, hy, hz), &wheat,
+                       &seeds);
+            if (wheat > 0) {
+                material = ITEM_WHEAT;
+                material_amount = wheat;
+                drops_material = 1;
+            }
+            if (seeds > 0) {
+                bonus_id = ITEM_SEEDS;
+                bonus_amount = seeds;
+            }
+            drops_block = 0;
+        }
         if (furnace && !furnace_contents_fit(game, furnace)) {
             game_notify(game, STATUS_INVENTORY_FULL);
             return;
@@ -2575,6 +3082,7 @@ static void break_target(Game *game) {
         emit_break_particles(game, harvested, hx, hy, hz,
                              BREAK_PARTICLES_PER_BREAK);
         game->held_swing = 1.0f;   /* view-model pulse */
+        game_audio(MINENANO_SOUND_BREAK);
         const float drop_x = (float)hx + 0.5f;
         const float drop_y = (float)hy + 0.5f;
         const float drop_z = (float)hz + 0.5f;
@@ -2583,6 +3091,9 @@ static void break_target(Game *game) {
             material_amount = ore_material_amount(game, harvested, hx, hy, hz);
             (void)game_spawn_item(game, RECIPE_MATERIAL, material,
                                   material_amount, drop_x, drop_y, drop_z);
+            if (bonus_amount > 0)
+                (void)game_spawn_item(game, RECIPE_MATERIAL, bonus_id,
+                                      bonus_amount, drop_x, drop_y, drop_z);
         } else if (!creative && drops_block &&
                    game_block_is_placeable(drop)) {
             (void)game_spawn_item(game, RECIPE_BLOCK, drop, 1, drop_x, drop_y,
@@ -2659,6 +3170,54 @@ static InteractResult place_target(Game *game) {
     if (!game_ray_target(game, &hx, &hy, &hz, &lx, &ly, &lz))
         return INTERACT_NO_TARGET;
     const int creative_place = game->game_mode == GAME_MODE_CREATIVE;
+    /* Hoe and seeds are used on the world, not placed into it. With a hoe
+       equipped, a top-face click on grass or dirt tills it into farmland
+       (open sky above required); otherwise, a top-face click on farmland
+       plants one seed from stock. Both use the placement repeat, swing and
+       sound, and never consume the selected block. */
+    const int face_top = (lx == hx && lz == hz && ly == hy + 1);
+    const uint8_t hit_id = game_block(game, hx, hy, hz);
+    if (face_top && game->tool_kind == TOOL_HOE &&
+        farm_can_till(hit_id) &&
+        game_block(game, lx, ly, lz) == BLOCK_AIR) {
+        if (ly < 1 || ly >= WORLD_HEIGHT - 1) return INTERACT_REFUSED;
+        if (game_set_block(game, hx, hy, hz, farm_till_block(hit_id)) !=
+            WORLD_ACCESS_OK)
+            return INTERACT_REFUSED;
+        (void)game_set_meta(game, hx, hy, hz, 0);
+        /* Tilling sometimes turns up a seed, the way breaking tall grass
+           does: survival's first seeds come from the hoe, not from luck. */
+        if (!creative_place &&
+            (block_drop_roll(game, hx, hy, hz) >> 16) % 8u == 0u) {
+            if (game_inv_add(game, RECIPE_MATERIAL, ITEM_SEEDS, 1))
+                (void)game_spawn_item(game, RECIPE_MATERIAL, ITEM_SEEDS, 1,
+                                      (float)hx + 0.5f, (float)hy + 1.5f,
+                                      (float)hz + 0.5f);
+        }
+        wear_tool(game);
+        game->held_swing = 1.0f;
+        game->changed_blocks++;
+        game_audio(MINENANO_SOUND_PLACE);
+        mark_persistent_change(game);
+        return INTERACT_OK;
+    }
+    if (face_top && hit_id == BLOCK_FARMLAND &&
+        game_block(game, lx, ly, lz) == BLOCK_AIR) {
+        if (ly < 1 || ly >= WORLD_HEIGHT - 1) return INTERACT_REFUSED;
+        if (!creative_place &&
+            game_inv_count(game, RECIPE_MATERIAL, ITEM_SEEDS) == 0)
+            return INTERACT_NO_STOCK;
+        if (game_set_block(game, lx, ly, lz, BLOCK_CROPS) != WORLD_ACCESS_OK)
+            return INTERACT_REFUSED;
+        (void)game_set_meta(game, lx, ly, lz, 0);
+        if (!creative_place)
+            (void)game_inv_remove(game, RECIPE_MATERIAL, ITEM_SEEDS, 1);
+        game->held_swing = 1.0f;
+        game->changed_blocks++;
+        game_audio(MINENANO_SOUND_PLACE);
+        mark_persistent_change(game);
+        return INTERACT_OK;
+    }
     /* Snow stacking: snow onto snow thickens the hit cell instead of filling
        the cell above. Capped at 7; a full cell falls through to a fresh layer
        on top. */
@@ -2669,7 +3228,8 @@ static InteractResult place_target(Game *game) {
             WORLD_ACCESS_OK)
             hit_meta = 0;
         if ((hit_meta & SHAPE_META_SNOW_MASK) < 7) {
-            if (!creative_place && game->inventory[BLOCK_SNOW_LAYER] == 0)
+            if (!creative_place &&
+                game_inv_count(game, RECIPE_BLOCK, BLOCK_SNOW_LAYER) == 0)
                 return INTERACT_NO_STOCK;
             const uint8_t next =
                 (uint8_t)((hit_meta & (uint8_t)~SHAPE_META_SNOW_MASK) |
@@ -2677,8 +3237,9 @@ static InteractResult place_target(Game *game) {
                            SHAPE_META_SNOW_MASK));
             if (game_set_meta(game, hx, hy, hz, next) != WORLD_ACCESS_OK)
                 return INTERACT_REFUSED;
-            if (!creative_place && game->inventory[game->selected_block] > 0)
-                game->inventory[game->selected_block]--;
+            if (!creative_place)
+                (void)game_inv_remove(game, RECIPE_BLOCK,
+                                       game->selected_block, 1);
             game->held_swing = 1.0f;
             game->changed_blocks++;
             mark_persistent_change(game);
@@ -2695,7 +3256,8 @@ static InteractResult place_target(Game *game) {
     if (overlaps_player) return INTERACT_BLOCKED;
     if (!game_block_is_placeable(game->selected_block))
         return INTERACT_REFUSED;
-    if (!creative_place && game->inventory[game->selected_block] == 0)
+    if (!creative_place &&
+        game_inv_count(game, RECIPE_BLOCK, game->selected_block) == 0)
         return INTERACT_NO_STOCK;
     if (game_block_is_solid(game_block(game, lx, ly, lz)))
         return INTERACT_REFUSED;
@@ -2719,9 +3281,9 @@ static InteractResult place_target(Game *game) {
             (void)game_set_meta(game, lx, ly + 1, lz,
                                 (uint8_t)(meta | SHAPE_META_DOOR_UPPER));
     }
-    /* Creative has unlimited blocks; survival consumes one from the stack. */
-    if (!creative_place && game->inventory[game->selected_block] > 0)
-        game->inventory[game->selected_block]--;
+    /* Creative has unlimited blocks; survival consumes one from the pool. */
+    if (!creative_place)
+        (void)game_inv_remove(game, RECIPE_BLOCK, game->selected_block, 1);
     game->held_swing = 1.0f;   /* view-model pulse */
     game->changed_blocks++;
     mark_persistent_change(game);
@@ -2735,6 +3297,16 @@ static InteractResult place_target(Game *game) {
 static void settings_changed(Game *game) { (void)game_save_settings(game); }
 
 static uint32_t fresh_seed(void) {
+    /* A pinned seed makes "new world" reproducible for the scripted session
+       and any harness that needs a stable world (MINENANO_SEED, decimal or
+       0x-prefixed hex). Without it the seed is time-based, as a player
+       expects a new world to differ each time. */
+    const char *pin = getenv("MINENANO_SEED");
+    if (pin && pin[0]) {
+        char *end = NULL;
+        const unsigned long long value = strtoull(pin, &end, 0);
+        if (end && end != pin && *end == '\0') return (uint32_t)value;
+    }
     const time_t seconds = time(NULL);
     return hash_u32((uint32_t)seconds) ^ hash_u32((uint32_t)(seconds >> 7));
 }
@@ -2790,6 +3362,12 @@ static void menu_activate(Game *game) {
         case MENU_LIGHTING:
             game->settings.lighting = !game->settings.lighting;
             game_apply_lighting(game);
+            settings_changed(game);
+            break;
+        case MENU_SOUND:
+            /* The platform driver applies this (main.c polls the setting);
+               the game layer only stores and persists it. */
+            game->settings.sound = !game->settings.sound;
             settings_changed(game);
             break;
         case MENU_GAME_MODE:
@@ -2877,6 +3455,9 @@ static void main_menu_settings_activate(Game *game, int index) {
         case MENU_LIGHTING:
             game->settings.lighting = !game->settings.lighting;
             game_apply_lighting(game);
+            break;
+        case MENU_SOUND:
+            game->settings.sound = !game->settings.sound;
             break;
         default:
             break;
@@ -2968,31 +3549,82 @@ static uint32_t navigation_repeat(Game *game, uint32_t held, uint32_t pressed,
     return INPUT_STRAFE_RIGHT;
 }
 
-void game_hotbar_reset_default(Game *game) {
-    if (!game) return;
+/* Defined with the inventory screen below; the cycler repairs a consumed
+   focus through it. */
+static void inventory_ensure_selection(Game *game);
+
+void game_hotbar_reset_default(Game *game) {    if (!game) return;
     int slots = MINENANO_HOTBAR_SLOTS;
     if (slots > 9) slots = 9;
-    for (int i = 0; i < slots; ++i) game->hotbar[i] = MINENANO_HOTBAR[i];
-    for (int i = slots; i < 9; ++i) game->hotbar[i] = BLOCK_DIRT;
-    /* Focus starts where a fresh spawn's selection is. */
+    /* Bind each preferred block to its first stocked pool slot; unstocked
+       preferences stay unbound instead of pretending. */
+    for (int i = 0; i < slots; ++i) {
+        const int found = game_find_block_slot(game, MINENANO_HOTBAR[i]);
+        game->hotbar[i] = found < 0 ? HOTBAR_EMPTY : (uint8_t)found;
+    }
+    for (int i = slots; i < 9; ++i) game->hotbar[i] = HOTBAR_EMPTY;
+    /* Focus starts where a fresh spawn's selection is: the dirt binding,
+       else the first live shortcut. */
     game->hotbar_index = 0;
+    int first_live = -1;
     for (int i = 0; i < 9; ++i) {
-        if (game->hotbar[i] == BLOCK_DIRT) {
+        if (game_hotbar_block(game, i) < 0) continue;
+        if (first_live < 0) first_live = i;
+        if (game_hotbar_block(game, i) == BLOCK_DIRT) {
             game->hotbar_index = (uint8_t)i;
-            break;
+            return;
         }
     }
+    if (first_live >= 0) game->hotbar_index = (uint8_t)first_live;
 }
 
 int game_hotbar_assign(Game *game, int slot, uint8_t block) {
     if (!game || slot < 0 || slot >= 9 || block >= BLOCK_COUNT) return 0;
-    if (game->game_mode != GAME_MODE_CREATIVE &&
-        game->inventory[block] == 0)
-        return 0;
-    game->hotbar[slot] = block;
+    int found = game_find_block_slot(game, block);
+    if (found < 0) {
+        if (game->game_mode != GAME_MODE_CREATIVE) return 0;
+        /* Creative mints the shortcut's backing stack: placement never
+           consumes there, so one item backs the shortcut indefinitely. A
+           full pool refuses instead of evicting survival stock. */
+        if (game_inv_add(game, RECIPE_BLOCK, block, 1)) return 0;
+        found = game_find_block_slot(game, block);
+        if (found < 0) return 0;
+    }
+    game->hotbar[slot] = (uint8_t)found;
     game->hotbar_index = (uint8_t)slot;
     game->selected_block = block;
     return 1;
+}
+
+/* Bind a shortcut straight to a pool slot: the inventory pane's QUICK
+   TRANSFER / EQUIP. Unlike game_hotbar_assign this takes the slot itself, so
+   pointing the bar at "the cobblestone stack I am looking at" needs no search
+   and can never pick a different stack than the player selected. An empty
+   slot clears the binding (the other direction of the same transfer). The
+   shortcut then tracks that slot for the rest of the session: every pickup,
+   consume and craft that changes it shows up in the bar immediately, which
+   is the whole point of referencing rather than copying. */
+int game_hotbar_bind(Game *game, int hotbar_slot, int inv_slot) {
+    if (!game || hotbar_slot < 0 || hotbar_slot >= 9) return 0;
+    if (inv_slot < 0 || inv_slot >= INV_SLOT_LIMIT) return 0;
+    const InvSlot *slot = &game->slots[inv_slot];
+    if (slot->count == 0) {
+        game->hotbar[hotbar_slot] = HOTBAR_EMPTY;
+        game->hotbar_index = (uint8_t)hotbar_slot;
+        return 1;
+    }
+    /* The bar renders blocks (it feeds `selected_block`, the placement id):
+       a material stack has no shortcut to hold. */
+    if (slot->kind != RECIPE_BLOCK) return 0;
+    game->hotbar[hotbar_slot] = (uint8_t)inv_slot;
+    game->hotbar_index = (uint8_t)hotbar_slot;
+    game->selected_block = slot->id;
+    return 1;
+}
+
+int game_hotbar_slot(const Game *game, int hotbar_slot) {
+    if (!game || hotbar_slot < 0 || hotbar_slot >= 9) return HOTBAR_EMPTY;
+    return game->hotbar[hotbar_slot];
 }
 
 void game_hotbar_cycle(Game *game, int direction) {
@@ -3000,7 +3632,7 @@ void game_hotbar_cycle(Game *game, int direction) {
     int index = game->hotbar_index < 9 ? game->hotbar_index : 0;
     int in_hotbar = 0;
     for (int i = 0; i < 9; ++i) {
-        if (game->hotbar[i] == game->selected_block) {
+        if (game_hotbar_block(game, i) == game->selected_block) {
             index = i;
             in_hotbar = 1;
             break;
@@ -3009,50 +3641,316 @@ void game_hotbar_cycle(Game *game, int direction) {
     /* The focused slot temporarily shows an inventory selection that is not
        one of the nine shortcuts. Continue cycling from that visible slot. */
     if (!in_hotbar) index = direction > 0 ? 9 - 1 : 0;
-    const int creative = game->game_mode == GAME_MODE_CREATIVE;
     for (int attempt = 0; attempt < 9; ++attempt) {
         index = (index + direction + 9) % 9;
-        if (creative || game->inventory[game->hotbar[index]] > 0) break;
+        /* A consumed stack leaves an empty well: skip it in both modes
+           instead of selecting a block with nothing behind it. */
+        if (game_hotbar_block(game, index) >= 0) break;
     }
     game->hotbar_index = (uint8_t)index;
-    game->selected_block = game->hotbar[index];
+    const int shown = game_hotbar_block(game, index);
+    if (shown >= 0) game->selected_block = (uint8_t)shown;
+    else inventory_ensure_selection(game);
 }
 
-static void inventory_move_selection(Game *game, int delta) {
-    int index = 0;
-    for (int i = 0; i < MINENANO_BLOCK_COUNT; ++i) {
-        if (MINENANO_BLOCK_LIST[i] == game->selected_block) {
-            index = i;
-            break;
-        }
-    }
-    const int direction = delta < 0 ? -1 : 1;
-    /* Creative can reach every catalog entry; survival only stocked blocks. */
-    const int creative = game->game_mode == GAME_MODE_CREATIVE;
-    index = (index + delta + MINENANO_BLOCK_COUNT) % MINENANO_BLOCK_COUNT;
-    for (int attempt = 0; attempt < MINENANO_BLOCK_COUNT; ++attempt) {
-        const uint8_t candidate = MINENANO_BLOCK_LIST[index];
-        /* Wrapping past the old position must not select the same stocked
-           block before reaching another item later in the list. */
-        if (candidate != game->selected_block &&
-            (creative || game->inventory[candidate] > 0)) {
-            game->selected_block = candidate;
-            return;
-        }
-        index = (index + direction + MINENANO_BLOCK_COUNT) % MINENANO_BLOCK_COUNT;
-    }
+/* Cursor motion on the CATALOG pane: linear over the whole library, wrapping
+   at both ends, because consultation must reach everything — including what
+   the player does not own. The placement selection follows only when the
+   entry can actually back it (creative: anything; survival: a stocked
+   stack), so browsing never arms an empty hand. */
+static void catalog_move(Game *game, int delta) {
+    const int count = game_catalog_count();
+    if (count <= 0) return;
+    int index = (int)game->catalog_index + delta;
+    index = ((index % count) + count) % count;
+    game->catalog_index = (uint8_t)index;
+    if (game_catalog_kind(index) != RECIPE_BLOCK) return;
+    const uint8_t id = (uint8_t)game_catalog_id(index);
+    if (game->game_mode == GAME_MODE_CREATIVE ||
+        game_inv_count(game, RECIPE_BLOCK, id) > 0)
+        game->selected_block = id;
+}
+
+/* Cursor motion on the INVENTORY pane: a 9-wide grid of the 36 slots,
+   wrapping at both ends so every slot is reachable from every other. */
+static void inventory_cursor_move(Game *game, int delta) {
+    int index = (int)game->inv_cursor + delta;
+    index = ((index % INV_SLOT_LIMIT) + INV_SLOT_LIMIT) % INV_SLOT_LIMIT;
+    game->inv_cursor = (uint8_t)index;
+    inventory_sync_mark(game);
 }
 
 static void inventory_ensure_selection(Game *game) {
     if (game->game_mode == GAME_MODE_CREATIVE) return;   /* any block is fine */
-    if (game->inventory[game->selected_block] > 0) return;
+    if (game_inv_count(game, RECIPE_BLOCK, game->selected_block) > 0) return;
     for (int i = 0; i < MINENANO_BLOCK_COUNT; ++i) {
         const uint8_t candidate = MINENANO_BLOCK_LIST[i];
-        if (game->inventory[candidate] > 0) {
+        if (game_inv_count(game, RECIPE_BLOCK, candidate) > 0) {
             game->selected_block = candidate;
             return;
         }
     }
+}
+
+/* ------------------------------------------------------------------------- */
+/* Inventory pane: the six verbs                                             */
+/* ------------------------------------------------------------------------- */
+/*
+   One screen, one cursor, one mark. `inv_cursor` is where the player is
+   pointing, `inv_source` is what they picked up (an index into the pool, never
+   a stack held outside it — so a save, a crash or closing the screen mid-move
+   cannot drop an item). Every verb is "intent -> selection -> result": press
+   A once to mark, move, press A again to place. No drag, no cursor to park,
+   and every refusal says why.
+
+   A       mark / unmark / move-merge-swap
+   L+A     drop one (the whole stack when the mark is on that slot)
+   L+X     split half of the mark into the pointed slot
+   R       quick-transfer: bind the focused hotbar shortcut to the pointed
+           slot, or clear it when the slot is empty
+   Y       use: eat the food in the pointed slot
+*/
+
+/* Keep the mark meaningful: a slot index the pool no longer backs is a stale
+   mark, and a stale mark would move something the player did not pick. */
+static void inventory_sync_mark(Game *game) {
+    if (game->inv_cursor >= INV_SLOT_LIMIT) game->inv_cursor = 0;
+    if (game->inv_source == INV_SOURCE_NONE) return;
+    if (game->inv_source >= INV_SLOT_LIMIT ||
+        game->slots[game->inv_source].count == 0)
+        game->inv_source = INV_SOURCE_NONE;
+}
+
+/* Where the screen opens: the first slot with something in it, so the detail
+   line describes an item instead of an empty well on the first press. */
+void game_inv_cursor_default(Game *game) {
+    if (!game) return;
+    if (game->inv_cursor < INV_SLOT_LIMIT &&
+        game->slots[game->inv_cursor].count > 0)
+        return;
+    for (int i = 0; i < INV_SLOT_LIMIT; ++i) {
+        if (game->slots[i].count > 0) {
+            game->inv_cursor = (uint8_t)i;
+            return;
+        }
+    }
+    game->inv_cursor = 0;
+}
+
+int game_inv_mark(Game *game, int slot) {
+    if (!game || slot < 0 || slot >= INV_SLOT_LIMIT) return 0;
+    inventory_sync_mark(game);
+    game->inv_cursor = (uint8_t)slot;
+    InvSlot *dst = &game->slots[slot];
+
+    if (game->inv_source == INV_SOURCE_NONE) {
+        if (dst->count == 0) {
+            game_notify(game, STATUS_SELECT_SLOT);
+            return 0;
+        }
+        game->inv_source = (uint8_t)slot;
+        game_notify(game, STATUS_SELECTED);
+        return 0;            /* nothing in the pool changed */
+    }
+    if (game->inv_source == (uint8_t)slot) {
+        game->inv_source = INV_SOURCE_NONE;   /* second press: cancel */
+        return 0;
+    }
+
+    const int source = game->inv_source;
+    InvSlot *src = &game->slots[source];
+    const uint8_t cap = (uint8_t)(dst->count == 0
+                                      ? inv_stack_limit(src->kind)
+                                      : inv_stack_limit(dst->kind));
+    const int same = dst->count > 0 && dst->kind == src->kind &&
+                     dst->id == src->id;
+    if (dst->count > 0 && !same) {
+        /* Something else is in the way: MOVE means the two exchange places. */
+        inv_swap_slots(game->slots, source, slot);
+        game->inv_source = INV_SOURCE_NONE;
+        game_notify(game, STATUS_MOVED);
+        mark_persistent_change(game);
+        return 1;
+    }
+    const unsigned want = src->count;
+    const unsigned moved = inv_transfer(game->slots, source, slot, want, cap);
+    if (moved == 0) {
+        game_notify(game, STATUS_CANNOT_MOVE);
+        return 0;
+    }
+    if (game->slots[source].count == 0) game->inv_source = INV_SOURCE_NONE;
+    game_notify(game, STATUS_MOVED);
+    mark_persistent_change(game);
+    return 1;
+}
+
+int game_inv_split(Game *game, int slot) {
+    if (!game || slot < 0 || slot >= INV_SLOT_LIMIT) return 0;
+    inventory_sync_mark(game);
+    game->inv_cursor = (uint8_t)slot;
+    if (game->inv_source == INV_SOURCE_NONE ||
+        game->inv_source == (uint8_t)slot) {
+        game_notify(game, STATUS_SELECT_SLOT);
+        return 0;
+    }
+    const int source = game->inv_source;
+    InvSlot *src = &game->slots[source];
+    InvSlot *dst = &game->slots[slot];
+    if (dst->count > 0 &&
+        (dst->kind != src->kind || dst->id != src->id)) {
+        game_notify(game, STATUS_CANNOT_MOVE);
+        return 0;
+    }
+    const unsigned cap = inv_stack_limit(dst->count ? dst->kind : src->kind);
+    const unsigned half = (unsigned)((src->count + 1u) / 2u);
+    const unsigned moved = inv_transfer(game->slots, source, slot, half, cap);
+    if (moved == 0) {
+        game_notify(game, STATUS_CANNOT_MOVE);
+        return 0;
+    }
+    game_notify(game, STATUS_SPLIT);
+    mark_persistent_change(game);
+    return 1;
+}
+
+int game_inv_drop(Game *game, int slot) {
+    if (!game || slot < 0 || slot >= INV_SLOT_LIMIT) return 0;
+    inventory_sync_mark(game);
+    game->inv_cursor = (uint8_t)slot;
+    InvSlot *s = &game->slots[slot];
+    if (s->count == 0) {
+        game_notify(game, STATUS_NO_BLOCKS_LEFT);
+        return 0;
+    }
+    /* Pointed at the marked slot: the whole stack goes. Anywhere else: one
+       item, so the common case (shedding a surplus) is one press and the
+       destructive one (emptying a stack) is deliberate. */
+    const int whole = game->inv_source == (uint8_t)slot;
+    const uint8_t kind = s->kind, id = s->id;
+    const uint8_t take = (uint8_t)(whole ? s->count : 1);
+    const float fx = sinf(game->yaw), fz = cosf(game->yaw);
+    s->count = (uint8_t)(s->count - take);
+    if (s->count == 0) game->inv_source = INV_SOURCE_NONE;
+    if (!game_spawn_item(game, kind, id, take,
+                         game->x + fx * 1.5f,
+                         game->y - PLAYER_EYE_HEIGHT + 1.2f,
+                         game->z + fz * 1.5f)) {
+        /* The world has no entity slot for it: put it back. A drop that
+           fails must never destroy the stack. */
+        s->count = (uint8_t)(s->count + take);
+        game_notify(game, STATUS_CANNOT_MOVE);
+        return 0;
+    }
+    mark_persistent_change(game);
+    game_notify(game, STATUS_DROPPED);
+    return 1;
+}
+
+int game_inv_equip(Game *game, int slot) {
+    if (!game || slot < 0 || slot >= INV_SLOT_LIMIT) return 0;
+    inventory_sync_mark(game);
+    game->inv_cursor = (uint8_t)slot;
+    const int target = game->hotbar_index < 9 ? game->hotbar_index : 0;
+    if (game->slots[slot].count == 0) {
+        if (game->hotbar[target] == HOTBAR_EMPTY) {
+            game_notify(game, STATUS_UNBOUND);
+            return 0;
+        }
+        (void)game_hotbar_bind(game, target, slot);
+        game_notify(game, STATUS_UNBOUND);
+        return 0;
+    }
+    if (game->slots[slot].kind != RECIPE_BLOCK) {
+        /* Materials have no shortcut: the bar drives placement, and an icon
+           that cannot be placed would promise something the game cannot do. */
+        game_notify(game, STATUS_CANNOT_MOVE);
+        return 0;
+    }
+    if (!game_hotbar_bind(game, target, slot)) {
+        game_notify(game, STATUS_CANNOT_MOVE);
+        return 0;
+    }
+    game_notify(game, STATUS_EQUIPPED);
+    return 1;
+}
+
+int game_inv_use(Game *game, int slot) {
+    if (!game || slot < 0 || slot >= INV_SLOT_LIMIT) return 0;
+    inventory_sync_mark(game);
+    game->inv_cursor = (uint8_t)slot;
+    InvSlot *s = &game->slots[slot];
+    uint8_t heal = 0;
+    if (s->count > 0 && s->kind == RECIPE_MATERIAL) {
+        if (s->id == ITEM_APPLE) heal = APPLE_HEAL;
+        else if (s->id == ITEM_BREAD) heal = BREAD_HEAL;
+        else if (s->id == ITEM_PORK) heal = PORK_HEAL;
+    }
+    if (heal == 0 || game->health >= MAX_PLAYER_HEALTH) {
+        game_notify(game, STATUS_NOTHING_TO_EAT);
+        return 0;
+    }
+    /* Consumed from this slot only: eating the apple you are pointing at must
+       not quietly take one from a stack across the panel. */
+    s->count = (uint8_t)(s->count - 1);
+    if (s->count == 0) inventory_sync_mark(game);
+    {
+        unsigned healed = (unsigned)game->health + heal;
+        if (healed > MAX_PLAYER_HEALTH) healed = MAX_PLAYER_HEALTH;
+        game->health = (uint8_t)healed;
+    }
+    mark_persistent_change(game);
+    game_notify(game, STATUS_ATE);
+    return 1;
+}
+
+/* ------------------------------------------------------------------------- */
+/* Read-only catalog: blocks in placement order, then materials              */
+/* ------------------------------------------------------------------------- */
+/* The library behind the CATALOG pane. It answers "what exists" and can never
+   change the pool — the pane that used to double as catalog and inventory is
+   split precisely so a browsing press cannot be mistaken for a pickup. */
+
+int game_catalog_count(void) { return MINENANO_BLOCK_COUNT + ITEM_COUNT; }
+
+int game_catalog_kind(int index) {
+    if (index < 0 || index >= game_catalog_count()) return -1;
+    return index < MINENANO_BLOCK_COUNT ? RECIPE_BLOCK : RECIPE_MATERIAL;
+}
+
+int game_catalog_id(int index) {
+    if (index < 0 || index >= game_catalog_count()) return -1;
+    return index < MINENANO_BLOCK_COUNT ? (int)MINENANO_BLOCK_LIST[index]
+                                        : index - MINENANO_BLOCK_COUNT;
+}
+
+const char *game_catalog_name(int index) {
+    const int kind = game_catalog_kind(index);
+    if (kind < 0) return "";
+    const int id = game_catalog_id(index);
+    if (kind == RECIPE_BLOCK) return game_block_name((uint8_t)id);
+    return game_item_name((uint8_t)id);
+}
+
+int game_catalog_index_of_block(uint8_t block) {
+    for (int i = 0; i < MINENANO_BLOCK_COUNT; ++i)
+        if (MINENANO_BLOCK_LIST[i] == block) return i;
+    return 0;
+}
+
+/* The one open path: every entry point lands here so the three cursors cannot
+   come up inconsistent (a mark from last time, a catalog cursor pointing at a
+   different block than the selection, a pool cursor on an empty well). The
+   pane is the caller's choice — INVENTORY from the inventory key, CRAFT from
+   the recipe key — but the state around it is not. */
+static void inventory_open_at(Game *game, uint8_t tab) {
+    inventory_ensure_selection(game);
+    game->inv_source = INV_SOURCE_NONE;
+    game_inv_cursor_default(game);
+    game->catalog_index =
+        (uint8_t)game_catalog_index_of_block(game->selected_block);
+    game->inventory_open = 1;
+    game->inventory_tab = tab;
+    game->nav_repeat_timer = -1.0f;
 }
 
 /* ------------------------------------------------------------------------- */
@@ -3280,8 +4178,16 @@ static void game_update_movement(Game *game, uint32_t held, float dt) {
 
     /* View-model bob: the phase only advances while actually walking on the
        ground, so the hand is still while standing, falling or swimming. */
-    if (game->grounded && (forward != 0.0f || side != 0.0f))
+    if (game->grounded && (forward != 0.0f || side != 0.0f)) {
         game->walk_phase += (game->in_water ? 6.0f : 9.5f) * dt;
+        /* One footstep per half bob cycle: the pip flips each time the phase
+           crosses a pi boundary. */
+        const uint8_t half = (uint8_t)(game->walk_phase / 3.14159265f);
+        if (half != game->step_pip) {
+            game->step_pip = half;
+            game_audio(MINENANO_SOUND_STEP);
+        }
+    }
     if (game->walk_phase > 6.2831853f) game->walk_phase -= 6.2831853f;
 }
 
@@ -3333,6 +4239,20 @@ static void game_update_actions(Game *game, uint32_t held, uint32_t pressed,
        instant block still uses the short auto-repeat so soft plants feel
        snappy without deleting a whole tree in one held press. */
     const uint32_t action_bits = held | pressed;
+    /* A swing hits a mob before it works a block, exactly as the click does:
+       the closest live mob in front within reach takes the hit, and a miss
+       falls through to mining below. Swords add their tier; creative one-shots
+       everything, matching one-hit block breaking. */
+    if (pressed & INPUT_BREAK) {
+        int damage = 1;
+        if (game->game_mode == GAME_MODE_CREATIVE) damage = 1000;
+        else if (game->tool_kind == TOOL_SWORD)
+            damage = 1 + (int)game->pickaxe_tier;
+        const MobObserver attack_obs = game_mob_observer(game);
+        if (mobs_player_attack(&game->mobs, game->x, game->y - 1.0f, game->z,
+                               game->yaw, 4.0f, damage, &attack_obs) > 0)
+            wear_tool(game);
+    }
     /* A block this tool cannot remove at all gets one sentence on the press:
        a 15-second hold that changes nothing must not be a mystery. Said once
        per press, not on every frame of the hold. */
@@ -3401,6 +4321,7 @@ static void game_update_actions(Game *game, uint32_t held, uint32_t pressed,
            0.22 s and must not repeat the same sentence on the panel. */
         if (placed != INTERACT_OK && (pressed & INPUT_PLACE))
             game_notify(game, placement_status(placed));
+        if (placed == INTERACT_OK) game_audio(MINENANO_SOUND_PLACE);
         game->place_cooldown = PLACE_REPEAT;
     }
     if (pressed & INPUT_HOTBAR_NEXT) game_hotbar_cycle(game, 1);
@@ -3426,6 +4347,9 @@ static int game_update_inventory_input(Game *game, uint32_t held,
         pressed | navigation_repeat(game, held, pressed, dt);
     if (nav_pressed & (INPUT_INVENTORY | INPUT_MENU_CANCEL)) {
         game->inventory_open = 0;
+        /* The mark is an index, never a held stack, so nothing is lost here —
+           but a stale one must not survive into the next opening. */
+        game->inv_source = INV_SOURCE_NONE;
         game->nav_repeat_timer = -1.0f;
         return 1;
     }
@@ -3436,67 +4360,85 @@ static int game_update_inventory_input(Game *game, uint32_t held,
     if (pressed & INPUT_CRAFT) {
         game->inventory_tab =
             (uint8_t)((game->inventory_tab + 1) % INVENTORY_TAB_COUNT);
+        game->inv_source = INV_SOURCE_NONE;
         game->nav_repeat_timer = -1.0f;
         return 1;
     }
     if (game->inventory_tab == INVENTORY_TAB_CRAFT) {
-        /* The recipe list owns up/down, and left/right jumps a page: the
-           catalog is past thirty entries and walking it one at a time on a
-           240x240 panel is not navigation, it is a chore. */
-        if (nav_pressed & INPUT_FORWARD)
-            game->crafting_selection =
-                (uint8_t)((game->crafting_selection +
-                           MINENANO_CRAFT_RECIPE_COUNT - 1) %
-                          MINENANO_CRAFT_RECIPE_COUNT);
-        else if (nav_pressed & INPUT_BACK)
-            game->crafting_selection =
-                (uint8_t)((game->crafting_selection + 1) %
-                          MINENANO_CRAFT_RECIPE_COUNT);
-        else if (nav_pressed & INPUT_STRAFE_LEFT)
-            game->crafting_selection =
-                (uint8_t)((game->crafting_selection +
-                           MINENANO_CRAFT_RECIPE_COUNT - CRAFT_PAGE_STEP) %
-                          MINENANO_CRAFT_RECIPE_COUNT);
-        else if (nav_pressed & INPUT_STRAFE_RIGHT)
-            game->crafting_selection =
-                (uint8_t)((game->crafting_selection + CRAFT_PAGE_STEP) %
-                          MINENANO_CRAFT_RECIPE_COUNT);
-        if (pressed & INPUT_MENU_CONFIRM)
-            game_notify(game,
-                        game_craft_recipe(game, game->crafting_selection)
-                            ? STATUS_CRAFTED
-                            : STATUS_NEED_MATERIALS);
+        /* Categorized, result-oriented browser: LEFT/RIGHT change category,
+           UP/DOWN the item, L+LEFT/RIGHT the variant, A crafts. Every recipe
+           is listed from the start; only availability changes. */
+        craft_browser_input(game, nav_pressed, pressed);
         return 1;
     }
-    if (nav_pressed & INPUT_FORWARD) inventory_move_selection(game, -8);
-    else if (nav_pressed & INPUT_BACK) inventory_move_selection(game, 8);
-    /* Plain left/right keeps the legacy catalog step (±1, the playtest
-       walks the whole list this way). L-held arrows arrive as HOTBAR
-       bits (mirroring play, where L+arrows cycle the bar) and walk the
-       nine hotbar slots WITHOUT skipping empties: the focus is the
-       assignment target, so an empty slot must be reachable to be
-       filled. The selection follows onto stocked slots (always in
-       creative); A pins the catalog cursor's block into the focused
-       slot, Minecraft-style assignment without a mouse. HOTBAR bits
-       are checked first because a held-L press raises both. */
-    else if (nav_pressed & INPUT_HOTBAR_PREV) {
-        game->hotbar_index = (uint8_t)((game->hotbar_index + 9 - 1) % 9);
-        if (game->game_mode == GAME_MODE_CREATIVE ||
-            game->inventory[game->hotbar[game->hotbar_index]] > 0)
-            game->selected_block = game->hotbar[game->hotbar_index];
+    if (game->inventory_tab == INVENTORY_TAB_CATALOG) {
+        /* The read-only library. Movement is linear over the whole catalog —
+           blocks in placement order, then materials — because a catalog that
+           hides what you do not own is a catalog you cannot consult. The
+           placement selection follows only onto a stack you can actually
+           place, so browsing never arms an empty hand. */
+        if (nav_pressed & INPUT_FORWARD)
+            catalog_move(game, -8);
+        else if (nav_pressed & INPUT_BACK)
+            catalog_move(game, 8);
+        else if (nav_pressed & INPUT_STRAFE_LEFT)
+            catalog_move(game, -1);
+        else if (nav_pressed & INPUT_STRAFE_RIGHT)
+            catalog_move(game, 1);
+        else if (nav_pressed & INPUT_HOTBAR_PREV)
+            game->hotbar_index = (uint8_t)((game->hotbar_index + 8) % 9);
+        else if (nav_pressed & INPUT_HOTBAR_NEXT)
+            game->hotbar_index = (uint8_t)((game->hotbar_index + 1) % 9);
+        if (pressed & (INPUT_MENU_CONFIRM | INPUT_PLACE | INPUT_BREAK)) {
+            /* Consultation only: no press here may move, drop or pin
+               anything, so the pane says so instead of looking broken. */
+            game_notify(game, STATUS_READ_ONLY);
+        }
+        return 1;
+    }
+    /* --- INVENTORY pane: the player's real state ------------------------- */
+    inventory_sync_mark(game);
+    /* D-pad walks the 9x4 pool. L-held arrows arrive as HOTBAR bits (they
+       are suppressed as strafe while L is down) and walk the nine shortcuts
+       instead, which is how the bar is focused without leaving the pane. */
+    if (nav_pressed & INPUT_HOTBAR_PREV) {
+        game->hotbar_index = (uint8_t)((game->hotbar_index + 8) % 9);
+        const int shown_prev = game_hotbar_block(game, game->hotbar_index);
+        if (shown_prev >= 0) game->selected_block = (uint8_t)shown_prev;
     } else if (nav_pressed & INPUT_HOTBAR_NEXT) {
         game->hotbar_index = (uint8_t)((game->hotbar_index + 1) % 9);
-        if (game->game_mode == GAME_MODE_CREATIVE ||
-            game->inventory[game->hotbar[game->hotbar_index]] > 0)
-            game->selected_block = game->hotbar[game->hotbar_index];
-    } else if (nav_pressed & INPUT_STRAFE_LEFT)
-        inventory_move_selection(game, -1);
-    else if (nav_pressed & INPUT_STRAFE_RIGHT)
-        inventory_move_selection(game, 1);
+        const int shown_next = game_hotbar_block(game, game->hotbar_index);
+        if (shown_next >= 0) game->selected_block = (uint8_t)shown_next;
+    } else if (nav_pressed & INPUT_FORWARD) {
+        inventory_cursor_move(game, -9);
+    } else if (nav_pressed & INPUT_BACK) {
+        inventory_cursor_move(game, 9);
+    } else if (nav_pressed & INPUT_STRAFE_LEFT) {
+        inventory_cursor_move(game, -1);
+    } else if (nav_pressed & INPUT_STRAFE_RIGHT) {
+        inventory_cursor_move(game, 1);
+    }
+    /* L+X splits half of the mark into the pointed slot. It is checked before
+       A because a chorded press raises both and the player asked for half. */
+    if (pressed & INPUT_PLACE) {
+        (void)game_inv_split(game, game->inv_cursor);
+        return 1;
+    }
+    if (pressed & INPUT_BREAK) {
+        (void)game_inv_equip(game, game->inv_cursor);
+        return 1;
+    }
+    if (pressed & INPUT_TOGGLE_INVERT) {
+        (void)game_inv_use(game, game->inv_cursor);
+        return 1;
+    }
     if (pressed & INPUT_MENU_CONFIRM) {
-        if (!game_hotbar_assign(game, game->hotbar_index,
-                                game->selected_block))
-            game_notify(game, STATUS_NO_BLOCKS_LEFT);
+        /* L+A is the throw-away, exactly as it was on the old panes. */
+        if (game->modifier_held)
+            (void)game_inv_drop(game, game->inv_cursor);
+        else
+            (void)game_inv_mark(game, game->inv_cursor);
+        return 1;
     }
     return 1;
 }
@@ -3541,26 +4483,64 @@ static int game_update_crafting_input(Game *game, uint32_t held,
         game->nav_repeat_timer = -1.0f;
         return 1;
     }
-    if (nav_pressed & INPUT_FORWARD)
-        game->crafting_selection = (uint8_t)((game->crafting_selection +
-            MINENANO_CRAFT_RECIPE_COUNT - 1) % MINENANO_CRAFT_RECIPE_COUNT);
-    else if (nav_pressed & INPUT_BACK)
-        game->crafting_selection = (uint8_t)((game->crafting_selection + 1) %
-                                              MINENANO_CRAFT_RECIPE_COUNT);
-    /* The catalog passed thirty selectable recipes, which is far too many
-       to walk one at a time on a 240x240 panel: left/right jumps a page. */
-    else if (nav_pressed & INPUT_STRAFE_LEFT)
-        game->crafting_selection = (uint8_t)((game->crafting_selection +
-            MINENANO_CRAFT_RECIPE_COUNT - CRAFT_PAGE_STEP) %
-            MINENANO_CRAFT_RECIPE_COUNT);
-    else if (nav_pressed & INPUT_STRAFE_RIGHT)
-        game->crafting_selection = (uint8_t)((game->crafting_selection +
-            CRAFT_PAGE_STEP) % MINENANO_CRAFT_RECIPE_COUNT);
-    if (pressed & INPUT_MENU_CONFIRM)
-        game_notify(game, game_craft_recipe(game, game->crafting_selection)
-                             ? STATUS_CRAFTED
-                             : STATUS_NEED_MATERIALS);
+    craft_browser_input(game, nav_pressed, pressed);
     return 1;
+}
+
+/* Crop growth: a few deterministic attempts per deferred batch around the
+   player, the random-tick model at 240x240 scale. Each attempt scans one
+   column top-down for the first non-air cell; when that cell is a crop, it
+   either grows (farmland below) or pops off into seeds (soil gone). Six
+   columns per batch is bounded like the torch-smoke scan and far cheaper
+   than a frame of rays, so farmland never costs the frame budget. */
+static void farm_tick(Game *game) {
+    if (!game || !game->world) return;
+    const int px = minenano_floorf(game->x);
+    const int pz = minenano_floorf(game->z);
+    const uint32_t frame = (uint32_t)(game->anim_time * 20.0f);
+    for (int k = 0; k < 6; ++k) {
+        uint32_t h = game->seed ^ (uint32_t)(k * 2654435761u) ^
+                     (frame * 97u) ^ game->changed_blocks;
+        h ^= h >> 15;
+        h *= 0x85ebca6bu;
+        h ^= h >> 13;
+        const int x = px - 24 + (int)(h % 49u);
+        const int z = pz - 24 + (int)((h >> 8) % 49u);
+        for (int y = WORLD_HEIGHT - 1; y >= 0; --y) {
+            const uint8_t id = game_block(game, x, y, z);
+            if (id == BLOCK_AIR) continue;
+            if (id != BLOCK_CROPS) break;
+            if (y == 0 || game_block(game, x, y - 1, z) != BLOCK_FARMLAND) {
+                /* Trampled or orphaned: the crop pops and drops its seeds. */
+                uint8_t wheat = 0, seeds = 0;
+                uint8_t meta = 0;
+                if (world_get_meta(game->world, x, y, z, &meta) !=
+                    WORLD_ACCESS_OK)
+                    meta = 0;
+                farm_drops(meta, h >> 16, &wheat, &seeds);
+                (void)game_set_block(game, x, y, z, BLOCK_AIR);
+                (void)game_set_meta(game, x, y, z, 0);
+                if (game->game_mode == GAME_MODE_SURVIVAL && seeds > 0)
+                    (void)game_spawn_item(game, RECIPE_MATERIAL, ITEM_SEEDS,
+                                          seeds, (float)x + 0.5f,
+                                          (float)y + 0.5f, (float)z + 0.5f);
+                game->changed_blocks++;
+                mark_persistent_change(game);
+            } else {
+                uint8_t meta = 0;
+                if (world_get_meta(game->world, x, y, z, &meta) !=
+                    WORLD_ACCESS_OK)
+                    break;
+                const uint8_t grown = farm_grow(meta, h >> 16);
+                if (grown != farm_stage(meta)) {
+                    (void)game_set_meta(game, x, y, z, grown);
+                    game->changed_blocks++;
+                    mark_persistent_change(game);
+                }
+            }
+            break;
+        }
+    }
 }
 
 void game_update(Game *game, uint32_t held, uint32_t pressed, float dt) {
@@ -3590,6 +4570,7 @@ void game_update(Game *game, uint32_t held, uint32_t pressed, float dt) {
 
     if (pressed & INPUT_MENU) {
         game->inventory_open = 0;
+        game->inv_source = INV_SOURCE_NONE;
         game->furnace_open = 0;
         game->crafting_open = 0;
         game->paused = !game->paused;
@@ -3623,6 +4604,7 @@ void game_update(Game *game, uint32_t held, uint32_t pressed, float dt) {
        gate green). */
     if (game->tick_div == 0) {
         furnace_tick(game, dt * 3.0f);
+        farm_tick(game);
         autosave_update(game, dt * 3.0f);
         /* Debris only ages during play: pause and inventory frames already
            returned above, matching the item-entity behavior. */
@@ -3662,9 +4644,7 @@ void game_update(Game *game, uint32_t held, uint32_t pressed, float dt) {
     if (game_update_furnace_input(game, held, pressed, dt)) return;
     if (game_update_crafting_input(game, held, pressed, dt)) return;
     if (pressed & INPUT_INVENTORY) {
-        inventory_ensure_selection(game);
-        game->inventory_open = 1;
-        game->nav_repeat_timer = -1.0f;
+        inventory_open_at(game, INVENTORY_TAB_INVENTORY);
         return;
     }
     if (pressed & INPUT_CRAFT) {
@@ -3672,7 +4652,7 @@ void game_update(Game *game, uint32_t held, uint32_t pressed, float dt) {
         if (game_ray_target(game, &hx, &hy, &hz, &lx, &ly, &lz) &&
             game_block(game, hx, hy, hz) == BLOCK_CRAFTING_TABLE) {
             game->crafting_open = 1;
-            game->crafting_selection = 0;
+            craft_browser_reset(game);
             game->nav_repeat_timer = -1.0f;
             return;
         }
@@ -3692,10 +4672,8 @@ void game_update(Game *game, uint32_t held, uint32_t pressed, float dt) {
            meant one press could both summon and spend materials. The recipe
            browser stays table-gated for crafting; L+Y still opens the
            inventory on its current pane. */
-        inventory_ensure_selection(game);
-        game->inventory_open = 1;
-        game->inventory_tab = INVENTORY_TAB_CRAFT;
-        game->nav_repeat_timer = -1.0f;
+        inventory_open_at(game, INVENTORY_TAB_CRAFT);
+        craft_browser_reset(game);
         return;
     }
 
@@ -3710,6 +4688,10 @@ void game_update(Game *game, uint32_t held, uint32_t pressed, float dt) {
 
     /* Jump and Gravity */
     game_update_jump_gravity(game, pressed, dt);
+
+    /* Mobs walk the settled terrain (player physics already ran this frame),
+       so contact and support use this frame's pose on both sides. */
+    game_update_mobs(game, dt);
 
     /* Targeted block detection for highlight and interaction */
     game_update_target(game);
@@ -3733,24 +4715,31 @@ int game_can_craft_recipe(const Game *game, uint8_t recipe_id) {
         if (game->tool_kind == kind && game->pickaxe_tier >= tier) return 0;
     } else if (recipe->output_kind == RECIPE_BLOCK) {
         if (recipe->output_id >= BLOCK_COUNT ||
-            !game_block_is_placeable(recipe->output_id) ||
-            (unsigned)game->inventory[recipe->output_id] + recipe->output_count > 99u)
+            !game_block_is_placeable(recipe->output_id))
             return 0;
     } else if (recipe->output_kind == RECIPE_MATERIAL) {
-        if (recipe->output_id >= ITEM_COUNT ||
-            (unsigned)game->material_inventory[recipe->output_id] +
-                    recipe->output_count >
-                (unsigned)MATERIAL_STACK_LIMIT)
-            return 0;
+        if (recipe->output_id >= ITEM_COUNT) return 0;
     } else return 0;
+
+    /* Where the result goes. The pool is tried first; what does not fit falls
+       into the world rather than into nowhere (docs/INVENTORY_CRAFT_UI.md
+       §13), so a full inventory no longer blocks crafting — it just means the
+       result lands at the player's feet. A refusal still consumes nothing:
+       this runs before any ingredient is spent, and the only way to fail is
+       a pool with no room AND an entity pool with no cell. */
+    if (recipe->output_kind != RECIPE_TOOL &&
+        recipe->output_count >
+            game_inv_room(game, recipe->output_kind, recipe->output_id) &&
+        !item_entity_slot_free(game))
+        return 0;
 
     for (uint8_t i = 0; i < recipe->ingredient_count; ++i) {
         const RecipeIngredient *ingredient = &recipe->ingredients[i];
         unsigned amount = 0;
         if (ingredient->kind == RECIPE_BLOCK && ingredient->id < BLOCK_COUNT)
-            amount = game->inventory[ingredient->id];
+            amount = game_inv_count(game, RECIPE_BLOCK, ingredient->id);
         else if (ingredient->kind == RECIPE_MATERIAL && ingredient->id < ITEM_COUNT)
-            amount = game->material_inventory[ingredient->id];
+            amount = game_inv_count(game, RECIPE_MATERIAL, ingredient->id);
         if (amount < ingredient->count) return 0;
     }
     return 1;
@@ -3761,10 +4750,9 @@ int game_craft_recipe(Game *game, uint8_t recipe_id) {
     const CraftRecipe *recipe = &MINENANO_CRAFT_RECIPES[recipe_id];
     for (uint8_t i = 0; i < recipe->ingredient_count; ++i) {
         const RecipeIngredient *ingredient = &recipe->ingredients[i];
-        uint8_t *stock = ingredient->kind == RECIPE_BLOCK
-                             ? &game->inventory[ingredient->id]
-                             : &game->material_inventory[ingredient->id];
-        *stock -= ingredient->count;
+        /* Availability was proven above, so the full amount comes out. */
+        (void)game_inv_remove(game, ingredient->kind, ingredient->id,
+                              ingredient->count);
     }
     if (recipe->output_kind == RECIPE_TOOL) {
         const uint8_t kind = TOOL_OUTPUT_KIND(recipe->output_id);
@@ -3772,11 +4760,236 @@ int game_craft_recipe(Game *game, uint8_t recipe_id) {
         game->tool_kind = kind;
         game->pickaxe_tier = tier;
         game->pickaxe_durability = (uint16_t)tool_durability_for(kind, tier);
-    } else if (recipe->output_kind == RECIPE_MATERIAL) {
-        game->material_inventory[recipe->output_id] += recipe->output_count;
     } else {
-        game->inventory[recipe->output_id] += recipe->output_count;
+        const unsigned stored =
+            game_inv_add(game, recipe->output_kind, recipe->output_id,
+                         recipe->output_count);
+        if (stored > 0) {
+            /* Full inventory: the result drops at the player's feet instead of
+               being destroyed. game_can_craft_recipe proved a free entity cell
+               before spending anything, and nothing runs between here and the
+               spawn, so the remainder cannot be lost. */
+            const float fx = sinf(game->yaw), fz = cosf(game->yaw);
+            (void)game_spawn_item(game, recipe->output_kind, recipe->output_id,
+                                  (uint8_t)stored,
+                                  game->x + fx * 1.5f,
+                                  game->y - PLAYER_EYE_HEIGHT + 1.2f,
+                                  game->z + fz * 1.5f);
+        }
     }
+    game_audio(MINENANO_SOUND_CRAFT);
     mark_persistent_change(game);
     return 1;
+}
+
+/* ------------------------------------------------------------------------- */
+/* Crafting browser: categories, variant groups and availability             */
+/* ------------------------------------------------------------------------- */
+
+/* Which tab a recipe belongs to. Derived from the output so the table stays
+   the single source of truth and adding a recipe never means editing the UI. */
+static int craft_recipe_category(const CraftRecipe *recipe) {
+    if (recipe->output_kind == RECIPE_TOOL) {
+        return TOOL_OUTPUT_KIND(recipe->output_id) == TOOL_SWORD
+                   ? CRAFT_CAT_WEAPONS
+                   : CRAFT_CAT_TOOLS;
+    }
+    if (recipe->output_kind == RECIPE_MATERIAL) return CRAFT_CAT_MATERIALS;
+    switch (recipe->output_id) {
+        case BLOCK_FURNACE:
+        case BLOCK_CHEST:
+        case BLOCK_CRAFTING_TABLE:
+        case BLOCK_TORCH:
+        case BLOCK_LEVER:
+        case BLOCK_STONE_BUTTON:
+        case BLOCK_WOOD_PRESSURE_PLATE:
+        case BLOCK_STONE_PRESSURE_PLATE:
+        case BLOCK_REDSTONE_TORCH_ON:
+        case BLOCK_RAIL:
+        case BLOCK_POWERED_RAIL:
+        case BLOCK_JUKEBOX:
+        case BLOCK_NOTE_BLOCK:
+        case BLOCK_STANDING_SIGN:
+        case BLOCK_LADDER:
+        case BLOCK_IRON_DOOR:
+        case BLOCK_TRAPDOOR:
+            return CRAFT_CAT_UTILITY;
+        default:
+            return CRAFT_CAT_BUILDING;
+    }
+}
+
+/* The family the variants belong to: a tool kind (all pickaxe tiers share
+   one), an output block (the four slab materials share one) or an output
+   material. The offsets keep the three id spaces apart. */
+static int craft_recipe_group(const CraftRecipe *recipe) {
+    if (recipe->output_kind == RECIPE_TOOL)
+        return TOOL_OUTPUT_KIND(recipe->output_id);
+    if (recipe->output_kind == RECIPE_MATERIAL) return 100 + recipe->output_id;
+    return 200 + recipe->output_id;
+}
+
+static const char *craft_group_name_from_id(int group) {
+    if (group < 100) return game_tool_name((uint8_t)group);
+    if (group < 200) return game_item_name((uint8_t)(group - 100));
+    return game_block_name((uint8_t)(group - 200));
+}
+
+/* Distinct group ids of a category, in table order (stable across calls). */
+static int craft_category_groups(int category, int *out, int capacity) {
+    int count = 0;
+    for (int i = 0; i < MINENANO_CRAFT_RECIPE_COUNT; ++i) {
+        const CraftRecipe *recipe = &MINENANO_CRAFT_RECIPES[i];
+        if (craft_recipe_category(recipe) != category) continue;
+        const int group = craft_recipe_group(recipe);
+        int seen = 0;
+        for (int k = 0; k < count; ++k) {
+            if (out[k] == group) {
+                seen = 1;
+                break;
+            }
+        }
+        if (seen) continue;
+        if (count >= capacity) break;
+        out[count++] = group;
+    }
+    return count;
+}
+
+int game_craft_category_count(void) { return CRAFT_CAT_COUNT; }
+
+const char *game_craft_category_name(int category) {
+    static const char *const names[CRAFT_CAT_COUNT] = {
+        "TOOLS", "WEAPONS", "BUILDING", "UTILITY", "MATERIALS"
+    };
+    return category >= 0 && category < CRAFT_CAT_COUNT ? names[category] : "";
+}
+
+int game_craft_category_group_count(int category) {
+    int groups[MINENANO_CRAFT_RECIPE_COUNT];
+    return craft_category_groups(category, groups, MINENANO_CRAFT_RECIPE_COUNT);
+}
+
+const char *game_craft_group_name(int category, int group_index) {
+    int groups[MINENANO_CRAFT_RECIPE_COUNT];
+    const int count =
+        craft_category_groups(category, groups, MINENANO_CRAFT_RECIPE_COUNT);
+    if (group_index < 0 || group_index >= count) return "";
+    return craft_group_name_from_id(groups[group_index]);
+}
+
+int game_craft_group_variant_count(int category, int group_index) {
+    int groups[MINENANO_CRAFT_RECIPE_COUNT];
+    const int count =
+        craft_category_groups(category, groups, MINENANO_CRAFT_RECIPE_COUNT);
+    if (group_index < 0 || group_index >= count) return 0;
+    const int group = groups[group_index];
+    int variants = 0;
+    for (int i = 0; i < MINENANO_CRAFT_RECIPE_COUNT; ++i) {
+        const CraftRecipe *recipe = &MINENANO_CRAFT_RECIPES[i];
+        if (craft_recipe_category(recipe) == category &&
+            craft_recipe_group(recipe) == group)
+            ++variants;
+    }
+    return variants;
+}
+
+int game_craft_group_recipe(int category, int group_index, int variant) {
+    int groups[MINENANO_CRAFT_RECIPE_COUNT];
+    const int count =
+        craft_category_groups(category, groups, MINENANO_CRAFT_RECIPE_COUNT);
+    if (group_index < 0 || group_index >= count) return -1;
+    const int group = groups[group_index];
+    int v = 0;
+    for (int i = 0; i < MINENANO_CRAFT_RECIPE_COUNT; ++i) {
+        const CraftRecipe *recipe = &MINENANO_CRAFT_RECIPES[i];
+        if (craft_recipe_category(recipe) != category) continue;
+        if (craft_recipe_group(recipe) != group) continue;
+        if (v == variant) return i;
+        ++v;
+    }
+    return -1;
+}
+
+const char *game_craft_variant_label(int category, int group_index, int variant) {
+    const int index = game_craft_group_recipe(category, group_index, variant);
+    if (index < 0) return "";
+    const CraftRecipe *recipe = &MINENANO_CRAFT_RECIPES[index];
+    if (recipe->output_kind == RECIPE_TOOL) {
+        const char *tier = game_tier_name(TOOL_OUTPUT_TIER(recipe->output_id));
+        return tier[0] ? tier : recipe->name;   /* shears have no tier */
+    }
+    /* A block or material variant is distinguished by its first ingredient,
+       which is what changes between the slab/stair/block materials. */
+    const RecipeIngredient *first = &recipe->ingredients[0];
+    return first->kind == RECIPE_BLOCK ? game_block_name(first->id)
+                                       : game_item_name(first->id);
+}
+
+/* Keeps the resolved recipe index in step with the cursor, so the shared
+   draw/craft paths keep reading `crafting_selection`. */
+static void craft_browser_sync(Game *game) {
+    const int index = game_craft_group_recipe(game->craft_category,
+                                              game->craft_group,
+                                              game->craft_variant);
+    game->crafting_selection = (uint8_t)(index < 0 ? 0 : index);
+}
+
+static void craft_browser_reset(Game *game) {
+    game->craft_category = CRAFT_CAT_TOOLS;
+    game->craft_group = 0;
+    game->craft_variant = 0;
+    craft_browser_sync(game);
+}
+
+/* Walks the browser and crafts on A. Shared by the inventory CRAFT pane and
+   the contextual crafting-table screen. LEFT/RIGHT change category, UP/DOWN
+   the item, L+LEFT/RIGHT the variant, A crafts (or refuses). */
+static void craft_browser_input(Game *game, uint32_t nav_pressed,
+                                uint32_t pressed) {
+    const int categories = game_craft_category_count();
+    if (nav_pressed & INPUT_STRAFE_LEFT) {
+        do {
+            game->craft_category =
+                (uint8_t)((game->craft_category + categories - 1) % categories);
+        } while (game_craft_category_group_count(game->craft_category) == 0);
+        game->craft_group = 0;
+        game->craft_variant = 0;
+    } else if (nav_pressed & INPUT_STRAFE_RIGHT) {
+        do {
+            game->craft_category =
+                (uint8_t)((game->craft_category + 1) % categories);
+        } while (game_craft_category_group_count(game->craft_category) == 0);
+        game->craft_group = 0;
+        game->craft_variant = 0;
+    }
+    const int groups = game_craft_category_group_count(game->craft_category);
+    if (groups > 0) {
+        if (game->craft_group >= groups)
+            game->craft_group = (uint8_t)(groups - 1);
+        if (nav_pressed & INPUT_FORWARD) {
+            game->craft_group = (uint8_t)((game->craft_group + groups - 1) % groups);
+            game->craft_variant = 0;
+        } else if (nav_pressed & INPUT_BACK) {
+            game->craft_group = (uint8_t)((game->craft_group + 1) % groups);
+            game->craft_variant = 0;
+        }
+        const int variants = game_craft_group_variant_count(
+            game->craft_category, game->craft_group);
+        if (variants > 0) {
+            if (game->craft_variant >= variants)
+                game->craft_variant = (uint8_t)(variants - 1);
+            if (nav_pressed & INPUT_HOTBAR_PREV)
+                game->craft_variant =
+                    (uint8_t)((game->craft_variant + variants - 1) % variants);
+            else if (nav_pressed & INPUT_HOTBAR_NEXT)
+                game->craft_variant =
+                    (uint8_t)((game->craft_variant + 1) % variants);
+        }
+        craft_browser_sync(game);
+    }
+    if (pressed & INPUT_MENU_CONFIRM)
+        game_notify(game, game_craft_recipe(game, game->crafting_selection)
+                             ? STATUS_CRAFTED
+                             : STATUS_NEED_MATERIALS);
 }

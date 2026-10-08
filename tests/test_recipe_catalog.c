@@ -214,6 +214,20 @@ static const Snapshot SNAPSHOT[] = {
     {EV(CRAFT_RECIPE_CRAFTING_TABLE), "CRAFTING TABLE", RECIPE_BLOCK,
      BLOCK_CRAFTING_TABLE, 1, 1,
      {B(BLOCK_PLANKS, 4)}, {1,1,0, 1,1,0, 0,0,0}},
+    {EV(CRAFT_RECIPE_BREAD), "BREAD", RECIPE_MATERIAL, ITEM_BREAD, 1, 1,
+     {M(ITEM_WHEAT, 3)}, {0,0,0, 1,1,1, 0,0,0}},
+    {EV(CRAFT_RECIPE_WOOD_HOE), "WOOD HOE", RECIPE_TOOL,
+     TOOL_OUTPUT(TOOL_HOE, PICKAXE_WOOD), 1, 2,
+     {B(BLOCK_PLANKS, 2), M(ITEM_STICK, 2)}, {1,1,0, 0,2,0, 0,2,0}},
+    {EV(CRAFT_RECIPE_STONE_HOE), "STONE HOE", RECIPE_TOOL,
+     TOOL_OUTPUT(TOOL_HOE, PICKAXE_STONE), 1, 2,
+     {B(BLOCK_COBBLESTONE, 2), M(ITEM_STICK, 2)}, {1,1,0, 0,2,0, 0,2,0}},
+    {EV(CRAFT_RECIPE_IRON_HOE), "IRON HOE", RECIPE_TOOL,
+     TOOL_OUTPUT(TOOL_HOE, PICKAXE_IRON), 1, 2,
+     {M(ITEM_IRON_INGOT, 2), M(ITEM_STICK, 2)}, {1,1,0, 0,2,0, 0,2,0}},
+    {EV(CRAFT_RECIPE_DIAMOND_HOE), "DIAMOND HOE", RECIPE_TOOL,
+     TOOL_OUTPUT(TOOL_HOE, PICKAXE_DIAMOND), 1, 2,
+     {M(ITEM_DIAMOND, 2), M(ITEM_STICK, 2)}, {1,1,0, 0,2,0, 0,2,0}},
 };
 #define SNAPSHOT_COUNT ((int)(sizeof(SNAPSHOT) / sizeof(SNAPSHOT[0])))
 
@@ -321,6 +335,7 @@ static uint8_t name_kind(const char *name) {
     if (strstr(name, "AXE") != NULL) return TOOL_AXE;
     if (strstr(name, "SHOVEL") != NULL) return TOOL_SHOVEL;
     if (strstr(name, "SWORD") != NULL) return TOOL_SWORD;
+    if (strstr(name, "HOE") != NULL) return TOOL_HOE;
     return TOOL_NONE;
 }
 
@@ -331,6 +346,7 @@ static int tool_recipe_shape(uint8_t kind, unsigned *head, unsigned *sticks) {
     case TOOL_AXE: *head = 3; *sticks = 2; return 1;
     case TOOL_SHOVEL: *head = 1; *sticks = 2; return 1;
     case TOOL_SWORD: *head = 2; *sticks = 1; return 1;
+    case TOOL_HOE: *head = 2; *sticks = 2; return 1;
     default: return 0;
     }
 }

@@ -33,7 +33,9 @@ The repository has an audited, playable software voxel slice running at native
   tint; raycast mining and placement with a wireframe target highlight; **hold to
   mine and hold to place** with auto-repeat.
 - **Blocks and inventory:** 97 stable internal block IDs map to Beta block IDs
-  0–96; a paginated inventory browses placeable entries. Catalog coverage is
+  0–96; a **36-slot item pool** backs the 9-slot hotbar (each shortcut
+  references a pool slot, never a copy) and a read-only **CATALOG** pane lists
+  every block and material with its `HAVE` count. Catalog coverage is
   nominal: textures, metadata/states, geometry, drops and behavior are not yet
   faithful across the registry. Basic progression includes sticks, four
   pickaxe tiers, durability and tier-gated ore drops. Grass, glass, gravel and
@@ -42,7 +44,7 @@ The repository has an audited, playable software voxel slice running at native
   crafting-table recipe browser previews furnace, chest, torch, building-block
   and pickaxe recipes on a 3x3 grid; the D-pad
   browses, A crafts, and B closes. It is recipe-first, not a manual grid for
-  moving items. Full Beta crafting, item stacks, other drop rules and remaining block
+  moving items. Full Beta crafting, other drop rules and remaining block
   behaviors are unfinished.
 - **Game modes:** **Survival** (damage, drops, tool wear, finite stock) and
   **Creative** (invincible, one-hit breaking of any block, unlimited placement
@@ -189,8 +191,9 @@ The RG Nano controls follow the Nintendo button diamond (confirmed in
   blocks and in your line of sight, the same press is a swing instead.
 - **Select (tap, fires on release):** Opens the targeted crafting table's
   recipe browser or furnace; elsewhere opens the inventory on the recipe
-  pane for browsing — it never auto-crafts. All 49 recipes (including the
-  2x2 essentials: planks, sticks, crafting table) live in the browser.
+  pane for browsing — it never auto-crafts. All 54 recipes (including the
+  2x2 essentials: planks, sticks, crafting table, plus bread and four hoe
+  tiers) live in the browser.
 - **Start:** Pause menu (D-pad moves the cursor, A activates or changes the
   value, B resumes, Y inverts the Y axis). Options cover invert X/Y,
   sensitivity, internal render size, FPS limit, render distance, game mode and
@@ -207,9 +210,14 @@ The RG Nano controls follow the Nintendo button diamond (confirmed in
   - `L + X`: Place the selected block, repeating while held
   - `L + Y`: Open inventory (B closes)
   - `L + D-pad Left/Right`: Cycle hotbar (strafe is suppressed while L is held)
-- **Inventory (BLOCKS pane):** `Up/Down` browses the catalog, `Left/Right`
-  (±1) steps entries, `L`+arrows (or `-`/`=`) walks the 9 assignable hotbar
-  slots, `A` pins the cursor's block into the focused slot, `B` closes.
+- **Inventory (`L + Y`, or `E`):** one screen, three panes cycled with
+  `Select` — **INVENTORY** (the 36 real slots plus the nine hotbar
+  references), **CATALOG** (every block and material, read-only) and
+  **CRAFT** (the recipe browser). On INVENTORY: `Up/Down/Left/Right` moves
+  the cursor, `A` marks and moves a stack (twice = place, matching stack
+  merges, different stack swaps), `L+X` splits half, `L+A` drops one, `R`
+  points the focused hotbar shortcut at the slot, `Y` eats, `B` closes.
+  `L`+arrows (or `-`/`=`) walks the 9 assignable hotbar slots.
 
 `Select + L/R` is preserved for firmware volume/brightness shortcuts (the
 chord suppresses all game input until released).
@@ -225,6 +233,8 @@ options.
 - [docs/NANO_PERFORMANCE_PROFILE.md](docs/NANO_PERFORMANCE_PROFILE.md) — Host vs calibrated model vs device: the three levels of evidence and the rules for each.
 - [docs/NANO_MEMORY.md](docs/NANO_MEMORY.md) — Static, pool and RSS: the memory budget and how to measure the real one on the device.
 - [docs/FULL_PROJECT_AUDIT.md](docs/FULL_PROJECT_AUDIT.md) — Comprehensive 23-axis audit report.
+- [docs/SWEDENMC_AUDIT.md](docs/SWEDENMC_AUDIT.md) — The consolidation phase: SwedenMC vs MineNano system by system, the §9 regression map, and the closing verdict.
+- [docs/SYSTEM_COST_REPORT.md](docs/SYSTEM_COST_REPORT.md) — Host cost of mobs, drops, the inventory pane and audio, measured by `tests/mob_cost.c`.
 - [docs/IMPROVEMENT_PLAN.md](docs/IMPROVEMENT_PLAN.md) — Prioritized improvement matrix (P0 to P4).
 - [docs/CONTROLS.md](docs/CONTROLS.md) — Complete RG Nano control reference.
 - [docs/CRAFTING_RECIPES.md](docs/CRAFTING_RECIPES.md) — Recipe browser scope and

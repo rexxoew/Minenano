@@ -3,7 +3,7 @@ param(
     [double]$Pitch = -0.18,
     [double]$DayPhase = 0.35,
     [string]$OutputName = 'renderer-preview',
-    [ValidateSet('none', 'mining', 'crafting', 'craft', 'craftmissing', 'furnace', 'inventory', 'items', 'worldgen', 'seam', 'region', 'flat', 'low', 'high', 'far', 'sky', 'climbing', 'descending', 'water', 'border', 'grass', 'beach', 'overlook', 'forest', 'cave', 'cave-torch', 'village', 'falls', 'shallows', 'mainmenu', 'settings', 'status', 'modifier', 'perf', 'health', 'health-hurt', 'health-low', 'furnace-refused', 'inventory-refused', 'craft-refused', 'pause', 'furnace-sand')]
+    [ValidateSet('none', 'mining', 'crafting', 'craft', 'craftmissing', 'furnace', 'inventory', 'items', 'catalog', 'worldgen', 'seam', 'region', 'flat', 'low', 'high', 'far', 'sky', 'climbing', 'descending', 'water', 'border', 'grass', 'beach', 'overlook', 'forest', 'cave', 'cave-torch', 'village', 'falls', 'shallows', 'mainmenu', 'settings', 'status', 'modifier', 'perf', 'health', 'health-hurt', 'health-low', 'furnace-refused', 'inventory-refused', 'craft-refused', 'craft-multi', 'craft-multi3', 'pause', 'furnace-sand')]
     [string]$Overlay = 'none',
     [ValidateRange(0, 2)]
     [int]$RenderDist = 0,
@@ -83,6 +83,8 @@ $png = Join-Path $root "build\$OutputName.png"
     (Join-Path $root 'tests\preview_scenes.c') `
     (Join-Path $root 'src\game\shapes.c') `
     (Join-Path $root 'src\game\game.c') `
+    (Join-Path $root 'src\game\mobs.c') `
+    (Join-Path $root 'src\game\farming.c') `
     (Join-Path $root 'src\game\save.c') `
     (Join-Path $root 'src\game\world.c') `
     (Join-Path $root 'src\game\region_store.c') `

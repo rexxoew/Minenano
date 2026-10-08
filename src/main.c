@@ -1,3 +1,4 @@
+#include "audio.h"
 #include "fbdev.h"
 #include "game.h"
 #include "input_events.h"
@@ -302,6 +303,7 @@ int main(int argc, char **argv) {
         fbdev_present(&fb);
         sleep_seconds(4.0);
         fbdev_close(&fb);
+        minenano_audio_shutdown();
         voxel_renderer_shutdown();
         return 1;
     }
@@ -314,6 +316,12 @@ int main(int argc, char **argv) {
         return 1;
     }
     (void)game_load_settings(&game);
+    /* Silent by default: init never opens the device. Events stay wired so
+       gameplay code never branches on audio; the per-frame apply below
+       opens the mixer only while the SOUND setting is on. The host never
+       links this file at all. */
+    minenano_audio_init();
+    game_set_audio(minenano_audio_event);
     /* LOD2 is a prototype the renderer leaves off by default, and nothing else
        turns it on. Ask the renderer rather than assuming: with it off, creating
        the cache made the frame loop stream a cache no ray reads, at 65,536
@@ -455,6 +463,10 @@ int main(int argc, char **argv) {
         } else if (substeps >= MAX_SUBSTEPS) {
             accumulator = 0.0f;
         }
+        /* Sound follows the SOUND setting: the game layer only stores the
+           preference, the driver opens/closes here. set_enabled is a no-op
+           when the state already matches, so this costs one branch. */
+        minenano_audio_set_enabled(game.settings.sound);
         if (!game.exit_requested) {
             if (game.world_ready) {
                 if (game_load_progress(&game) == WORLD_STEP_ERROR)
@@ -534,6 +546,7 @@ int main(int argc, char **argv) {
     for (int i = 0; i < input_count; ++i) close(input_fds[i]);
     game_free(&game);
     fbdev_close(&fb);
+    minenano_audio_shutdown();
     voxel_renderer_shutdown();
     return 0;
 }

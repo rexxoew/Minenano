@@ -35,8 +35,11 @@ $sources = @(
     # runs tests/test_calib.c against it, which is what keeps the instrument
     # usable for a debug build.
     (Join-Path $root 'src\game\shapes.c'),
+    (Join-Path $root 'src\game\mobs.c'),
+    (Join-Path $root 'src\game\farming.c'),
     (Join-Path $root 'src\platform\rg_nano\input_map.c'),
     (Join-Path $root 'src\platform\rg_nano\input_events.c'),
+    (Join-Path $root 'src\platform\rg_nano\audio.c'),
     (Join-Path $root 'src\platform\rg_nano\fbdev.c'),
     (Join-Path $root 'src\renderer\sky.c'),
     (Join-Path $root 'src\renderer\voxel_renderer.c')

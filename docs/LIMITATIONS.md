@@ -68,18 +68,21 @@
    but whether a 250 ms shoulder press and a deliberate chord feel right on the
    RG Nano still needs hands-on testing; the states are exercised by
    `tests/test_input_tap_hold.c` and `tests/test_lod_input.c`.
-* The inventory browser lists placeable block types, eight material counts and
-  the equipped tool. One equipped slot holds a tool **kind** (pickaxe, axe,
-  shovel, sword, shears) and a **material tier** (wood 60 uses, stone 132, iron
-  251, diamond 1562; shears 238). Pickaxe, axe, shovel and sword exist in all
-  four tiers and shears in iron; a hoe does not exist because there is no
-  farming to use it on. Crafting a different tool **replaces** what is equipped,
+* The inventory browser lists placeable block types, thirteen material counts
+  and the equipped tool. One equipped slot holds a tool **kind** (pickaxe, axe,
+  shovel, sword, shears, hoe) and a **material tier** (wood 60 uses, stone 132,
+  iron 251, diamond 1562; shears 238, hoe shares its tier's durability). Every
+  tool exists in all four tiers plus shears in iron. The hoe tills grass/dirt
+  into farmland on a top-face click; seeds planted on farmland grow through
+  eight stages on a bounded random tick, and a mature crop drops wheat plus
+  seeds (bread bakes from 3 wheat, no furnace). Crafting a different tool **replaces** what is equipped,
   and re-crafting the same tool at an equal or worse tier is refused — there is
   one slot, not a tool rack. A contextual furnace accepts iron/gold ore, sand
   and cobblestone plus coal, planks/logs or sticks as fuel, then produces ingots,
   glass or stone; up to 16 sparse furnace records persist in v10+ saves.
-  Crafting is a recipe-first browser of 45 selectable recipes with page jumps,
-  not the Beta 2x2/3x3 grid. The 97 internal IDs map to Beta IDs 0–96, but many
+  Crafting is a recipe-first browser of 54 selectable recipes across five
+  categories (tools, weapons, building, utility, materials) with per-family
+  variants, not the Beta 2x2/3x3 grid. The 97 internal IDs map to Beta IDs 0–96, but many
   textures, metadata/states, geometry, collision rules, mining drops and
   interactions are still generic or absent. A full inventory keeps a block in
   place when its drop cannot be collected.
@@ -113,19 +116,41 @@
   bottom slab's top surface is painted at y+1 instead of y+0.5 and its side
   shows the whole tile compressed into half a block. Geometry, hits and
   collision are already per-box; the *rendered* silhouette is not.
-* There is **no audio and no multiplayer**, and the only entities are the
-  fixed-pool item drops. The absence of sound is felt most on break and place:
-  on a 240x240 screen the only feedback for those two actions is the pixels, and
+* There is **no multiplayer**, and the entities are the fixed-pool item drops
+  plus a fixed pool of 24 mobs (pigs and sheep by day, zombies by night, with
+  contact damage routed through the same respawn path as falls). Mob movement
+  resolves collisions per axis, so a body blocked diagonally slides along the
+  free axis instead of stopping dead, and its clearance reads the same partial
+  shape boxes the player collides against: a slab is a half-block step, stairs
+  are two half steps, a fence blocks only its post and a torch blocks nothing
+  (`tests/test_mob_shapes.c`, `tests/test_game.c`). Audio is
+  **off by default**: the driver is a best-effort mono 8-bit 8 kHz path on
+  `/dev/dsp` behind a SOUND toggle (settings v6), and a silent driver was
+  chosen over the always-on square-wave beeper, which is not the target sound
+  either. Events (break, place, step, hurt, craft, pickup) are centralised and
+  cost ~1 ns while off (docs/SYSTEM_COST_REPORT.md). On a 240x240 screen the
+  only feedback for
+  break and place used to be the pixels, and
   the refusal toasts exist precisely because "nothing happened" is invisible.
   Those toasts are now drawn by the panels as well as by the world HUD — a
   refusal raised from inside the inventory, the craft pane or the furnace takes
   the panel's own hint line, because before that it expired under a panel that
   covered the only place it could appear.
-* **Health is drawn; food is not.** The strip above the hotbar carries ten
-  hearts (`draw_heart`/`draw_health`, `src/renderer/voxel_renderer.c`) reflecting
-  `game->health`, with half hearts for odd values. There is **no hunger bar, no
-  stamina and no thirst**, and the `food` field that gates regeneration is
-  deliberately not shown — it has no UI and no item that changes it.
+* **Health is drawn; food heals instead of filling a bar.** The strip above
+  the hotbar carries ten hearts (`draw_heart`/`draw_health`) reflecting
+  `game->health`, with half hearts for odd values. Beta 1.7.3 has no hunger:
+  eating an apple (from leaf blocks; the inventory pane eats one with `Y`)
+  restores `APPLE_HEAL` health directly; bread (`BREAD_HEAL`) and pork
+  (`PORK_HEAL`) from the farm and the hunt work the same way, smallest heal
+  first. There is no hunger bar, no saturation,
+  no stamina and no thirst, and `game->food` is kept in the save only for
+  compatibility.
+* **Weather is 3D.** Rain and snow are world-space particles projected through
+  the camera basis (`draw_precip`), so looking up or down moves them and near
+  drops are larger than far ones; a per-column top check keeps caves, houses
+  and overhangs dry. The earlier version was a screen-space filter that
+  ignored the camera. There is no thunder, no lightning, no sound and no
+  snow *layer* accumulation or melting.
 * **There is no calibration screen.** `CALIBRATE` is not a game feature: no
   menu entry, button, `Game` field or flow. `src/game/calib.c` and the
   renderer's `voxel_renderer_calibrate_*` stages survive as harness code — a
@@ -156,6 +181,12 @@
   device benchmark.
 * Host benchmark numbers do not establish RG Nano FPS and were measured on a
   shared workstation with a few percent of run-to-run variance. Peak application
-  RAM and compatibility across OS variants are unknown.
+  RAM and compatibility across OS variants are unknown. The post-audit
+  hardening harness that answers this on the device is
+  `tests/device_hardening.c` (frame mean/p95/worst, FPS, RSS, mobs 0/8/16/24,
+  drops, open inventory, spawn time), built by
+  `scripts/build-device-hardening.sh`; **it has not been run on hardware, and
+  the gate for the mob/drop/inventory cost stays open until it is**
+  (`docs/POST_AUDIT_HARDENING.md`).
 * The SwedenMC codebase is reference-only because its repository has no
   redistribution license and describes a decompiled-source origin.

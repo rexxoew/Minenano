@@ -9,6 +9,33 @@
 #include <stdlib.h>
 #include <string.h>
 
+/* Exact pool total for one kind+id, so staged captures show the intended
+   counts on top of a fresh world's dirt/planks. */
+static void stock(Game *game, uint8_t kind, uint8_t id, unsigned amount) {
+    (void)game_inv_remove(game, kind, id, 1000000u);
+    (void)game_inv_add(game, kind, id, amount);
+}
+
+/* Put the craft browser's cursor on a recipe the way UP/DOWN and the category
+   tabs would (the same walk tests/test_inventory_flow.c uses). Setting
+   `crafting_selection` alone leaves the category/group/variant header above
+   the recipe showing whatever it held before, so a staged capture could show
+   "PICK" over a diamond block; going through the cursor keeps the header and
+   the recipe describing the same row. */
+static int focus_recipe(Game *game, int recipe_id) {
+    for (int c = 0; c < game_craft_category_count(); ++c)
+        for (int g = 0; g < game_craft_category_group_count(c); ++g)
+            for (int v = 0; v < game_craft_group_variant_count(c, g); ++v)
+                if (game_craft_group_recipe(c, g, v) == recipe_id) {
+                    game->craft_category = (uint8_t)c;
+                    game->craft_group = (uint8_t)g;
+                    game->craft_variant = (uint8_t)v;
+                    game->crafting_selection = (uint8_t)recipe_id;
+                    return 1;
+                }
+    return 0;
+}
+
 int main(int argc, char **argv) {
     /* atlas out.ppm [yaw] [pitch] [day_phase] [overlay] [render_dist] [lod]
        [fog] [steps] [skip] [height] [size] [lod_dist] [post_fog_cap]
@@ -188,7 +215,7 @@ int main(int argc, char **argv) {
         game.target_x = cx;
         game.target_y = 4;
         game.target_z = cz + 2;
-        game.inventory[BLOCK_DIRT] = 10;
+        stock(&game, RECIPE_BLOCK, BLOCK_DIRT, 10);
         game.selected_block = BLOCK_DIRT;
         for (int i = 0; i < 6; ++i) {
             game.break_particles[i].alive = 1;
@@ -235,8 +262,8 @@ int main(int argc, char **argv) {
         game.grounded = 1;
     } else if (argc > 6 && strcmp(argv[6], "crafting") == 0) {
         game.crafting_open = 1;
-        game.crafting_selection = CRAFT_RECIPE_WOOD_STAIRS;
-        game.inventory[BLOCK_PLANKS] = 6;
+        (void)focus_recipe(&game, CRAFT_RECIPE_WOOD_STAIRS);
+        stock(&game, RECIPE_BLOCK, BLOCK_PLANKS, 6);
     } else if (argc > 6 && strcmp(argv[6], "furnace") == 0) {
         const int fx = (int)game.x, fz = (int)game.z;
         (void)game_set_block(&game, fx, (int)game.y, fz + 3, BLOCK_FURNACE);
@@ -254,43 +281,71 @@ int main(int argc, char **argv) {
         game.furnaces[0].fuel_count = 2;
         game.furnace_open = 1;
     } else if (argc > 6 && strcmp(argv[6], "inventory") == 0) {
+        /* The real-inventory pane: a mixed pool with one marked slot, so the
+           capture shows occupied and empty wells, quantities, the mark and
+           the hotbar references together. */
         game.inventory_open = 1;
-        game.inventory_tab = INVENTORY_TAB_BLOCKS;
-        game.inventory[BLOCK_COBBLESTONE] = 64;
-        game.inventory[BLOCK_PLANKS] = 32;
-        game.inventory[BLOCK_DIRT] = 12;
-        game.inventory[BLOCK_TORCH] = 8;
-        game.material_inventory[ITEM_COAL] = 21;
-        game.material_inventory[ITEM_DIAMOND] = 3;
-        game.material_inventory[ITEM_IRON_INGOT] = 7;
-        game.material_inventory[ITEM_STICK] = 14;
-    } else if (argc > 6 && strcmp(argv[6], "items") == 0) {
-        /* The material pane, which used to be four lines of 1x text under the
-           block grid. */
+        game.inventory_tab = INVENTORY_TAB_INVENTORY;
+        stock(&game, RECIPE_BLOCK, BLOCK_COBBLESTONE, 64);
+        stock(&game, RECIPE_BLOCK, BLOCK_PLANKS, 32);
+        stock(&game, RECIPE_BLOCK, BLOCK_DIRT, 12);
+        stock(&game, RECIPE_BLOCK, BLOCK_TORCH, 8);
+        stock(&game, RECIPE_MATERIAL, ITEM_COAL, 21);
+        stock(&game, RECIPE_MATERIAL, ITEM_DIAMOND, 3);
+        stock(&game, RECIPE_MATERIAL, ITEM_IRON_INGOT, 7);
+        stock(&game, RECIPE_MATERIAL, ITEM_STICK, 14);
+        game.inv_cursor = 1;
+        game.inv_source = 0;
+        game.hotbar_index = 1;
+    } else if (argc > 6 &&
+               (strcmp(argv[6], "items") == 0 ||
+                strcmp(argv[6], "catalog") == 0)) {
+        /* The read-only catalog (the overlay is still accepted as "items"
+           so the older capture scripts keep working). */
         game.inventory_open = 1;
-        game.inventory_tab = INVENTORY_TAB_ITEMS;
-        game.material_inventory[ITEM_COAL] = 21;
-        game.material_inventory[ITEM_DIAMOND] = 3;
-        game.material_inventory[ITEM_REDSTONE_DUST] = 8;
-        game.material_inventory[ITEM_LAPIS_LAZULI] = 0;
-        game.material_inventory[ITEM_IRON_INGOT] = 7;
-        game.material_inventory[ITEM_GOLD_INGOT] = 0;
-        game.material_inventory[ITEM_STICK] = 14;
-        game.material_inventory[ITEM_FLINT] = 2;
+        game.inventory_tab = INVENTORY_TAB_CATALOG;
+        stock(&game, RECIPE_MATERIAL, ITEM_COAL, 21);
+        stock(&game, RECIPE_MATERIAL, ITEM_DIAMOND, 3);
+        stock(&game, RECIPE_MATERIAL, ITEM_REDSTONE_DUST, 8);
+        stock(&game, RECIPE_MATERIAL, ITEM_LAPIS_LAZULI, 0);
+        stock(&game, RECIPE_MATERIAL, ITEM_IRON_INGOT, 7);
+        stock(&game, RECIPE_MATERIAL, ITEM_GOLD_INGOT, 0);
+        stock(&game, RECIPE_MATERIAL, ITEM_STICK, 14);
+        stock(&game, RECIPE_MATERIAL, ITEM_FLINT, 2);
+        game.catalog_index = 0;
     } else if (argc > 6 && strcmp(argv[6], "craft") == 0) {
         /* The craft pane reached from the inventory rather than from a table:
            the point of the tab is that this is the same screen. */
         game.inventory_open = 1;
         game.inventory_tab = INVENTORY_TAB_CRAFT;
-        game.crafting_selection = CRAFT_RECIPE_WOOD_STAIRS;
-        game.inventory[BLOCK_PLANKS] = 6;
+        (void)focus_recipe(&game, CRAFT_RECIPE_WOOD_STAIRS);
+        stock(&game, RECIPE_BLOCK, BLOCK_PLANKS, 6);
     } else if (argc > 6 && strcmp(argv[6], "craftmissing") == 0) {
         /* The same pane with the ingredients absent: the MISSING chip and the
            red cost lines are the feedback the player acts on. */
         game.inventory_open = 1;
         game.inventory_tab = INVENTORY_TAB_CRAFT;
-        game.crafting_selection = CRAFT_RECIPE_DIAMOND_BLOCK;
-        game.material_inventory[ITEM_DIAMOND] = 2;
+        (void)focus_recipe(&game, CRAFT_RECIPE_DIAMOND_BLOCK);
+        stock(&game, RECIPE_MATERIAL, ITEM_DIAMOND, 2);
+    } else if (argc > 6 && strcmp(argv[6], "craft-multi") == 0) {
+        /* Half a two-ingredient recipe: a green tick and a red cross on
+           adjacent REQUIRED lines — the mixed case, at the depth most of the
+           table reaches (see craft-multi3 for the three-line maximum). */
+        game.inventory_open = 1;
+        game.inventory_tab = INVENTORY_TAB_CRAFT;
+        (void)focus_recipe(&game, CRAFT_RECIPE_WOOD_PICK);
+        stock(&game, RECIPE_BLOCK, BLOCK_PLANKS, 3);
+        stock(&game, RECIPE_MATERIAL, ITEM_STICK, 1);
+    } else if (argc > 6 && strcmp(argv[6], "craft-multi3") == 0) {
+        /* The tallest REQUIRED block the table can hold: a three-ingredient
+           recipe (POWERED RAIL), two lines satisfied and the third not. This
+           is the case the `cost_y` stop has to keep clear of [CRAFT]. */
+        game.inventory_open = 1;
+        game.inventory_tab = INVENTORY_TAB_CRAFT;
+        (void)focus_recipe(&game, CRAFT_RECIPE_POWERED_RAIL);
+        stock(&game, RECIPE_MATERIAL, ITEM_GOLD_INGOT, 6);
+        stock(&game, RECIPE_MATERIAL, ITEM_STICK, 1);
+        stock(&game, RECIPE_MATERIAL, ITEM_REDSTONE_DUST, 0);
     } else if (argc > 6 && strcmp(argv[6], "status") == 0) {
         /* HUD with a status toast, to check feedback legibility. */
         game.status_message = STATUS_SAVED;
@@ -301,19 +356,19 @@ int main(int argc, char **argv) {
            scenes are the same viewpoint and differ only in `health`, so the
            row can be compared across full / partial / low. */
         game.health = MAX_PLAYER_HEALTH;
-        game.inventory[BLOCK_DIRT] = 10;
+        stock(&game, RECIPE_BLOCK, BLOCK_DIRT, 10);
         game.selected_block = BLOCK_DIRT;
     } else if (argc > 6 && strcmp(argv[6], "health-hurt") == 0) {
         /* 13 of 20: six full hearts plus a half, which is the case the half
            heart exists for. */
         game.health = 13;
-        game.inventory[BLOCK_DIRT] = 10;
+        stock(&game, RECIPE_BLOCK, BLOCK_DIRT, 10);
         game.selected_block = BLOCK_DIRT;
     } else if (argc > 6 && strcmp(argv[6], "health-low") == 0) {
         /* 3 of 20: one full heart plus a half, and the empty outlines have to
            stay readable against the terrain behind them. */
         game.health = 3;
-        game.inventory[BLOCK_DIRT] = 10;
+        stock(&game, RECIPE_BLOCK, BLOCK_DIRT, 10);
         game.selected_block = BLOCK_DIRT;
     } else if (argc > 6 && strcmp(argv[6], "furnace-refused") == 0) {
         /* A refusal raised from INSIDE the furnace panel. This is the case that
@@ -337,16 +392,16 @@ int main(int argc, char **argv) {
         /* The same for the inventory pane: an action refused while the panel
            is open. */
         game.inventory_open = 1;
-        game.inventory_tab = INVENTORY_TAB_BLOCKS;
-        game.inventory[BLOCK_COBBLESTONE] = 64;
+        game.inventory_tab = INVENTORY_TAB_INVENTORY;
+        stock(&game, RECIPE_BLOCK, BLOCK_COBBLESTONE, 64);
         game.status_message = STATUS_NO_BLOCKS_LEFT;
         game.status_timer = 30.0f;
     } else if (argc > 6 && strcmp(argv[6], "craft-refused") == 0) {
         /* And for the craft pane. */
         game.inventory_open = 1;
         game.inventory_tab = INVENTORY_TAB_CRAFT;
-        game.crafting_selection = CRAFT_RECIPE_DIAMOND_BLOCK;
-        game.material_inventory[ITEM_DIAMOND] = 2;
+        (void)focus_recipe(&game, CRAFT_RECIPE_DIAMOND_BLOCK);
+        stock(&game, RECIPE_MATERIAL, ITEM_DIAMOND, 2);
         game.status_message = STATUS_NEED_MATERIALS;
         game.status_timer = 30.0f;
     } else if (argc > 6 && strcmp(argv[6], "pause") == 0) {

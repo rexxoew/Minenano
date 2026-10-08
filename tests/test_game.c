@@ -113,6 +113,12 @@ static void new_game(Game *game, uint32_t seed) {
     drain_window(game);
 }
 
+/* Exact pool total for one kind+id (setup shorthand for the slot pool). */
+static void set_stock(Game *game, uint8_t kind, uint8_t id, unsigned amount) {
+    (void)game_inv_remove(game, kind, id, 1000000u);
+    (void)game_inv_add(game, kind, id, amount);
+}
+
 static uint32_t settings_test_checksum(const uint8_t *data, size_t length) {
     uint32_t hash = 2166136261u;
     for (size_t i = 0; i < length; ++i)
@@ -123,7 +129,8 @@ static uint32_t settings_test_checksum(const uint8_t *data, size_t length) {
 /* Writes the v4 settings shape from the removed CPU FREQ release. The final
    byte is deliberately nonzero so loading it proves the old preference is
    accepted as data but has no surviving setting to restore or apply. */
-static int write_v4_settings_fixture(const uint8_t payload[8]) {
+static int write_settings_fixture(uint32_t version, const uint8_t *payload,
+                                  size_t length) {
     char path[512];
     const int path_length = snprintf(path, sizeof(path), "%s/minenano.cfg",
                                      game_save_dir());
@@ -131,17 +138,27 @@ static int write_v4_settings_fixture(const uint8_t payload[8]) {
     FILE *file = fopen(path, "wb");
     if (!file) return 0;
     static const char magic[8] = {'M','N','C','F','G','S','E','T'};
-    const uint32_t hash = settings_test_checksum(payload, 8);
-    const uint8_t version[4] = {4, 0, 0, 0};
+    const uint32_t hash = settings_test_checksum(payload, length);
+    const uint8_t version_bytes[4] = {(uint8_t)version, 0, 0, 0};
     const uint8_t hash_bytes[4] = {(uint8_t)hash, (uint8_t)(hash >> 8),
                                    (uint8_t)(hash >> 16),
                                    (uint8_t)(hash >> 24)};
     const int ok = fwrite(magic, 1, sizeof(magic), file) == sizeof(magic) &&
-                   fwrite(version, 1, sizeof(version), file) == sizeof(version) &&
-                   fwrite(payload, 1, 8, file) == 8 &&
+                   fwrite(version_bytes, 1, sizeof(version_bytes), file) ==
+                       sizeof(version_bytes) &&
+                   fwrite(payload, 1, length, file) == length &&
                    fwrite(hash_bytes, 1, sizeof(hash_bytes), file) ==
                        sizeof(hash_bytes);
     return fclose(file) == 0 && ok;
+}
+
+static int write_v4_settings_fixture(const uint8_t payload[8]) {
+    return write_settings_fixture(4, payload, 8);
+}
+
+/* A v5 file: seven bytes, no sound field. */
+static int write_v5_settings_fixture(const uint8_t payload[7]) {
+    return write_settings_fixture(5, payload, 7);
 }
 
 /* A legacy v12 marker byte sequence, kept untouched by MNR2 first-run. */
@@ -169,7 +186,7 @@ int main(void) {
     {
         Game game;
         new_game(&game, TEST_SEED);
-        CHECK(game.inventory[BLOCK_DIRT] == 20);
+        CHECK(game_inv_count(&game, RECIPE_BLOCK, BLOCK_DIRT) == 20);
         CHECK(game.x > 0.0f && game.x < WORLD_WIDTH);
         CHECK(game.z > 0.0f && game.z < WORLD_DEPTH);
         CHECK(game.y > 1.0f && game.y < WORLD_HEIGHT);
@@ -554,18 +571,18 @@ int main(void) {
 
         game.pitch = -0.7f;
         CHECK(game_ray_target(&game, &thx, &thy, &thz, &tlx, &tly, &tlz));
-        game.inventory[BLOCK_DIRT] = 20;
+        set_stock(&game, RECIPE_BLOCK, BLOCK_DIRT, 20);
         game.selected_block = BLOCK_DIRT;
         game_update(&game, 0, INPUT_PLACE, 0.016f);
         CHECK(game.changed_blocks > after_break);
-        CHECK(game.inventory[BLOCK_DIRT] < 20);
+        CHECK(game_inv_count(&game, RECIPE_BLOCK, BLOCK_DIRT) < 20);
 
-        game.inventory[BLOCK_WOOD] = 1;
-        game.inventory[BLOCK_PLANKS] = 0;
+        set_stock(&game, RECIPE_BLOCK, BLOCK_WOOD, 1);
+        set_stock(&game, RECIPE_BLOCK, BLOCK_PLANKS, 0);
         CHECK(game_craft_recipe(&game, CRAFT_RECIPE_PLANKS));
-        CHECK(game.inventory[BLOCK_PLANKS] == 4);
-        game.inventory[BLOCK_PLANKS] = 3;
-        game.material_inventory[ITEM_STICK] = 2;
+        CHECK(game_inv_count(&game, RECIPE_BLOCK, BLOCK_PLANKS) == 4);
+        set_stock(&game, RECIPE_BLOCK, BLOCK_PLANKS, 3);
+        set_stock(&game, RECIPE_MATERIAL, ITEM_STICK, 2);
         CHECK(game_craft_recipe(&game, CRAFT_RECIPE_WOOD_PICK));
         CHECK(game.pickaxe_tier == PICKAXE_WOOD);
 
@@ -874,9 +891,10 @@ int main(void) {
         new_game(&game, TEST_SEED);
         game.settings.invert_pitch = 1;
         game.settings.render_size = RENDER_200;
+        game.settings.sound = 1;
         CHECK(game_save_settings(&game));
 
-        /* The current writer emits v5 with the seven still-supported fields. */
+        /* The current writer emits v6 with the eight still-supported fields. */
         char settings_path[512];
         const int path_length = snprintf(settings_path, sizeof(settings_path),
                                          "%s/minenano.cfg", game_save_dir());
@@ -884,13 +902,13 @@ int main(void) {
         FILE *settings_file = fopen(settings_path, "rb");
         CHECK(settings_file != NULL);
         CHECK(fseek(settings_file, 0, SEEK_END) == 0);
-        CHECK(ftell(settings_file) == 23L);
+        CHECK(ftell(settings_file) == 24L);
         CHECK(fseek(settings_file, 8, SEEK_SET) == 0);
         uint8_t version_bytes[4];
         CHECK(fread(version_bytes, 1, sizeof(version_bytes), settings_file) ==
               sizeof(version_bytes));
         CHECK(fclose(settings_file) == 0);
-        CHECK(version_bytes[0] == 5 && version_bytes[1] == 0 &&
+        CHECK(version_bytes[0] == 6 && version_bytes[1] == 0 &&
               version_bytes[2] == 0 && version_bytes[3] == 0);
 
         Game reloaded;
@@ -898,9 +916,11 @@ int main(void) {
         CHECK(game_load_settings(&reloaded));
         CHECK(reloaded.settings.invert_pitch == 1);
         CHECK(reloaded.settings.render_size == RENDER_200);
+        CHECK(reloaded.settings.sound == 1);
 
         /* Existing v4 files had an eighth byte for CPU FREQ. It must remain
-           readable, while that obsolete preference is ignored completely. */
+           readable, while that obsolete preference is ignored completely;
+           files without a sound byte stay silent by default. */
         const uint8_t old_v4_payload[8] = {
             1, 1, SENS_HIGH, RENDER_176, FPS_60, RENDER_DIST_FAR, 0, 4};
         CHECK(write_v4_settings_fixture(old_v4_payload));
@@ -912,6 +932,15 @@ int main(void) {
         CHECK(reloaded.settings.fps_limit == FPS_60);
         CHECK(reloaded.settings.render_dist == RENDER_DIST_FAR);
         CHECK(reloaded.settings.lighting == 0);
+        CHECK(reloaded.settings.sound == 0);
+
+        /* A v5 file (seven bytes, no sound) also loads silent. */
+        const uint8_t old_v5_payload[7] = {
+            1, 1, SENS_HIGH, RENDER_176, FPS_60, RENDER_DIST_FAR, 1};
+        CHECK(write_v5_settings_fixture(old_v5_payload));
+        CHECK(game_load_settings(&reloaded));
+        CHECK(reloaded.settings.lighting == 1);
+        CHECK(reloaded.settings.sound == 0);
 
         game_new_world(&reloaded, 999u);
         CHECK(reloaded.settings.invert_pitch == 1);
@@ -964,12 +993,12 @@ int main(void) {
            consume; survival with the same empty stack refuses. */
         game_set_game_mode(&game, GAME_MODE_CREATIVE);
         CHECK(game_set_block(&game, 8, 6, 9, BLOCK_AIR) == WORLD_ACCESS_OK);
-        game.inventory[BLOCK_PLANKS] = 0;
+        set_stock(&game, RECIPE_BLOCK, BLOCK_PLANKS, 0);
         game.selected_block = BLOCK_PLANKS;
         game.place_cooldown = 0.0f;
         game_update(&game, INPUT_PLACE, INPUT_PLACE, 0.05f);
         CHECK(game_block(&game, 8, 6, 9) == BLOCK_PLANKS);
-        CHECK(game.inventory[BLOCK_PLANKS] == 0);
+        CHECK(game_inv_count(&game, RECIPE_BLOCK, BLOCK_PLANKS) == 0);
 
         game_set_game_mode(&game, GAME_MODE_SURVIVAL);
         CHECK(game_set_block(&game, 8, 6, 9, BLOCK_AIR) == WORLD_ACCESS_OK);
@@ -1093,7 +1122,7 @@ int main(void) {
         /* A placement pulses the swing, which then eases back to rest. */
         game.held_swing = 0.0f;
         game.selected_block = BLOCK_PLANKS;
-        game.inventory[BLOCK_PLANKS] = 5;
+        set_stock(&game, RECIPE_BLOCK, BLOCK_PLANKS, 5);
         game.place_cooldown = 0.0f;
         game.yaw = 0.0f;
         game.pitch = 0.0f;
@@ -1122,7 +1151,7 @@ int main(void) {
         game.yaw = 0.0f;
         game.pitch = -1.2f;
         game.selected_block = BLOCK_SLAB;
-        game.inventory[BLOCK_SLAB] = 20;
+        set_stock(&game, RECIPE_BLOCK, BLOCK_SLAB, 20);
         game.place_cooldown = 0.0f;
         int hx = 0, hy = 0, hz = 0, lx = 0, ly = 0, lz = 0;
         CHECK(game_ray_target(&game, &hx, &hy, &hz, &lx, &ly, &lz));
@@ -1152,7 +1181,7 @@ int main(void) {
         game.yaw = 0.0f;
         game.pitch = 1.2f;
         game.selected_block = BLOCK_SLAB;
-        game.inventory[BLOCK_SLAB] = 20;
+        set_stock(&game, RECIPE_BLOCK, BLOCK_SLAB, 20);
         game.place_cooldown = 0.0f;
         int hx = 0, hy = 0, hz = 0, lx = 0, ly = 0, lz = 0;
         CHECK(game_ray_target(&game, &hx, &hy, &hz, &lx, &ly, &lz));
@@ -1178,7 +1207,7 @@ int main(void) {
         game.yaw = 0.0f;
         game.pitch = -0.7f;
         game.selected_block = BLOCK_WOOD_STAIRS;
-        game.inventory[BLOCK_WOOD_STAIRS] = 20;
+        set_stock(&game, RECIPE_BLOCK, BLOCK_WOOD_STAIRS, 20);
         game.place_cooldown = 0.0f;
         int hx = 0, hy = 0, hz = 0, lx = 0, ly = 0, lz = 0;
         CHECK(game_ray_target(&game, &hx, &hy, &hz, &lx, &ly, &lz));
@@ -1202,7 +1231,7 @@ int main(void) {
         game.yaw = 1.5707963f;
         game.pitch = -0.7f;
         game.selected_block = BLOCK_COBBLESTONE_STAIRS;
-        game.inventory[BLOCK_COBBLESTONE_STAIRS] = 20;
+        set_stock(&game, RECIPE_BLOCK, BLOCK_COBBLESTONE_STAIRS, 20);
         game.place_cooldown = 0.0f;
         int hx = 0, hy = 0, hz = 0, lx = 0, ly = 0, lz = 0;
         CHECK(game_ray_target(&game, &hx, &hy, &hz, &lx, &ly, &lz));
@@ -1227,7 +1256,7 @@ int main(void) {
         game.yaw = 0.0f;
         game.pitch = -1.2f;
         game.selected_block = BLOCK_TORCH;
-        game.inventory[BLOCK_TORCH] = 20;
+        set_stock(&game, RECIPE_BLOCK, BLOCK_TORCH, 20);
         game.place_cooldown = 0.0f;
         int hx = 0, hy = 0, hz = 0, lx = 0, ly = 0, lz = 0;
         CHECK(game_ray_target(&game, &hx, &hy, &hz, &lx, &ly, &lz));
@@ -1249,7 +1278,7 @@ int main(void) {
         game.yaw = 0.0f;
         game.pitch = 0.0f;
         game.selected_block = BLOCK_TORCH;
-        game.inventory[BLOCK_TORCH] = 20;
+        set_stock(&game, RECIPE_BLOCK, BLOCK_TORCH, 20);
         game.place_cooldown = 0.0f;
         CHECK(game_ray_target(&game, &hx, &hy, &hz, &lx, &ly, &lz));
         CHECK(hx == 8 && hy == 6 && hz == 10);
@@ -1278,7 +1307,7 @@ int main(void) {
         game.yaw = 0.0f;
         game.pitch = -1.2f;
         game.selected_block = BLOCK_SNOW_LAYER;
-        game.inventory[BLOCK_SNOW_LAYER] = 20;
+        set_stock(&game, RECIPE_BLOCK, BLOCK_SNOW_LAYER, 20);
         game.place_cooldown = 0.0f;
         int hx = 0, hy = 0, hz = 0, lx = 0, ly = 0, lz = 0;
         CHECK(game_ray_target(&game, &hx, &hy, &hz, &lx, &ly, &lz));
@@ -1296,7 +1325,7 @@ int main(void) {
         CHECK(game_set_meta(&game, 8, 5, 8, 7) == WORLD_ACCESS_OK);
         game.y = 6.0f + PLAYER_EYE_HEIGHT;
         game.place_cooldown = 0.0f;
-        game.inventory[BLOCK_SNOW_LAYER] = 20;
+        set_stock(&game, RECIPE_BLOCK, BLOCK_SNOW_LAYER, 20);
         CHECK(game_ray_target(&game, &hx, &hy, &hz, &lx, &ly, &lz));
         CHECK(hx == 8 && hy == 5 && hz == 8);
         CHECK(lx == 8 && ly == 6 && lz == 8);
@@ -1321,7 +1350,7 @@ int main(void) {
         game.yaw = 0.0f;   /* facing 2 -> lower meta 0x8 */
         game.pitch = -0.7f;
         game.selected_block = BLOCK_WOOD_DOOR;
-        game.inventory[BLOCK_WOOD_DOOR] = 20;
+        set_stock(&game, RECIPE_BLOCK, BLOCK_WOOD_DOOR, 20);
         game.place_cooldown = 0.0f;
         int hx = 0, hy = 0, hz = 0, lx = 0, ly = 0, lz = 0;
         CHECK(game_ray_target(&game, &hx, &hy, &hz, &lx, &ly, &lz));
@@ -1347,7 +1376,7 @@ int main(void) {
         wool.yaw = 0.0f;
         wool.pitch = -0.7f;
         wool.selected_block = BLOCK_WOOL;
-        wool.inventory[BLOCK_WOOL] = 20;
+        set_stock(&wool, RECIPE_BLOCK, BLOCK_WOOL, 20);
         wool.place_cooldown = 0.0f;
         CHECK(game_ray_target(&wool, &hx, &hy, &hz, &lx, &ly, &lz));
         wool.place_cooldown = 0.0f;
@@ -1426,6 +1455,216 @@ int main(void) {
             }
         }
         CHECK(smokes >= 1 && smokes <= 2);
+        game_free(&game);
+    }
+    /* Ground drops: a spawned block falls, comes to rest on the arena floor
+       instead of sinking through it, drifts toward a nearby player (magnet)
+       and is collected into the inventory; an old drop expires on its own.
+       The bob the renderer draws is cosmetic and never moves the body. */
+    {
+        Game game;
+        new_game(&game, TEST_SEED);
+        flat_arena(&game);
+        game.x = 8.5f;
+        game.z = 8.5f;
+        game.y = 5.0f + PLAYER_EYE_HEIGHT;
+        const unsigned dirt_before =
+            game_inv_count(&game, RECIPE_BLOCK, BLOCK_DIRT);
+        CHECK(game_spawn_item(&game, RECIPE_BLOCK, BLOCK_DIRT, 1,
+                              13.5f, 10.0f, 8.5f));
+        /* Ten blocks out is past the magnet: sixty frames must settle it on
+           the floor without collecting it. */
+        for (int step = 0; step < 60; ++step) game_update(&game, 0, 0, 0.1f);
+        const ItemEntity *rested = NULL;
+        for (int i = 0; i < ITEM_ENTITY_LIMIT; ++i) {
+            if (game.items[i].alive && game.items[i].kind == RECIPE_BLOCK &&
+                game.items[i].id == BLOCK_DIRT) {
+                rested = &game.items[i];
+                break;
+            }
+        }
+        CHECK(rested != NULL);
+        CHECK(rested->y > 4.8f && rested->y < 5.4f);
+        CHECK(game_inv_count(&game, RECIPE_BLOCK, BLOCK_DIRT) == dirt_before);
+        /* Step to two blocks out: the magnet must drag it in and the pickup
+           must store exactly one dirt. */
+        game.x = 11.3f;
+        for (int step = 0; step < 120; ++step) game_update(&game, 0, 0, 0.1f);
+        int still_alive = 0;
+        for (int i = 0; i < ITEM_ENTITY_LIMIT; ++i) {
+            if (game.items[i].alive && game.items[i].kind == RECIPE_BLOCK &&
+                game.items[i].id == BLOCK_DIRT)
+                ++still_alive;
+        }
+        CHECK(still_alive == 0);
+        CHECK(game_inv_count(&game, RECIPE_BLOCK, BLOCK_DIRT) == dirt_before + 1);
+        /* A drop past its lifetime winks out instead of lingering. */
+        CHECK(game_spawn_item(&game, RECIPE_BLOCK, BLOCK_DIRT, 1,
+                              16.5f, 10.0f, 8.5f));
+        for (int i = 0; i < ITEM_ENTITY_LIMIT; ++i) {
+            if (game.items[i].alive) game.items[i].age = ITEM_ENTITY_LIFETIME;
+        }
+        for (int step = 0; step < 5; ++step) game_update(&game, 0, 0, 0.1f);
+        for (int i = 0; i < ITEM_ENTITY_LIMIT; ++i)
+            CHECK(!game.items[i].alive);
+        game_free(&game);
+    }
+    /* Partial pickup: room for 3 of a 10-drop stores 3, shrinks the entity
+       to 7 (no dupe, nothing vanishes), and the rest lands once room frees.
+       Totals across pool + entity are conserved at every step. */
+    {
+        Game game;
+        new_game(&game, TEST_SEED);
+        flat_arena(&game);
+        game.x = 8.5f;
+        game.z = 8.5f;
+        game.y = 5.0f + PLAYER_EYE_HEIGHT;
+        set_stock(&game, RECIPE_BLOCK, BLOCK_DIRT, 96);
+        /* Nearly-full pool: every other slot a full stack, so the 10-drop
+           has merge room for exactly 3 and nowhere for the rest. */
+        int filler = 0;
+        for (int id = 1; id < BLOCK_COUNT && filler < 35; ++id) {
+            if (id == BLOCK_DIRT) continue;
+            set_stock(&game, RECIPE_BLOCK, (uint8_t)id, 99);
+            ++filler;
+        }
+        CHECK(filler == 35);
+        CHECK(inv_empty_slots(game.slots) == 0);
+        CHECK(game_spawn_item(&game, RECIPE_BLOCK, BLOCK_DIRT, 10,
+                              8.5f, 5.2f, 8.5f));
+        for (int step = 0; step < 120; ++step) game_update(&game, 0, 0, 0.1f);
+        CHECK(game_inv_count(&game, RECIPE_BLOCK, BLOCK_DIRT) == 99);
+        const ItemEntity *rest = NULL;
+        for (int i = 0; i < ITEM_ENTITY_LIMIT; ++i) {
+            if (game.items[i].alive && game.items[i].kind == RECIPE_BLOCK &&
+                game.items[i].id == BLOCK_DIRT) {
+                rest = &game.items[i];
+                break;
+            }
+        }
+        CHECK(rest != NULL);
+        CHECK(rest->count == 7);
+        CHECK(game_inv_count(&game, RECIPE_BLOCK, BLOCK_DIRT) + rest->count ==
+              106);
+        /* Free ten: the shrunken drop finishes. */
+        CHECK(game_inv_remove(&game, RECIPE_BLOCK, BLOCK_DIRT, 10) == 10);
+        for (int step = 0; step < 120; ++step) game_update(&game, 0, 0, 0.1f);
+        int still_alive = 0;
+        for (int i = 0; i < ITEM_ENTITY_LIMIT; ++i) {
+            if (game.items[i].alive && game.items[i].kind == RECIPE_BLOCK &&
+                game.items[i].id == BLOCK_DIRT)
+                ++still_alive;
+        }
+        CHECK(still_alive == 0);
+        CHECK(game_inv_count(&game, RECIPE_BLOCK, BLOCK_DIRT) == 96);
+        game_free(&game);
+    }
+    /* Throw-away through the real UI path: L+A on the INVENTORY pane drops
+       one from the pointed slot (partial by design), keeps the pane open, and
+       toasts DROPPED. */
+    {
+        Game game;
+        new_game(&game, TEST_SEED);
+        set_stock(&game, RECIPE_BLOCK, BLOCK_DIRT, 5);
+        game.selected_block = BLOCK_DIRT;
+        game.inventory_open = 1;
+        game.inventory_tab = INVENTORY_TAB_INVENTORY;
+        game.inv_cursor = (uint8_t)game_find_block_slot(&game, BLOCK_DIRT);
+        CHECK(game.inv_cursor < INV_SLOT_LIMIT);
+        game_update(&game, INPUT_MODIFIER, INPUT_MENU_CONFIRM, 0.02f);
+        CHECK(game_inv_count(&game, RECIPE_BLOCK, BLOCK_DIRT) == 4);
+        CHECK(game.inventory_open == 1);
+        CHECK(game.status_message == STATUS_DROPPED);
+        const ItemEntity *thrown = NULL;
+        for (int i = 0; i < ITEM_ENTITY_LIMIT; ++i) {
+            if (game.items[i].alive && game.items[i].kind == RECIPE_BLOCK &&
+                game.items[i].id == BLOCK_DIRT) {
+                thrown = &game.items[i];
+                break;
+            }
+        }
+        CHECK(thrown != NULL);
+        CHECK(thrown->count == 1);
+        game_free(&game);
+    }
+
+    /* --- Mob collision reads partial shapes through the live wiring ------ */
+    {
+        /* game_mob_box_free is the callback the shipping game hands to the
+           mob module and the only place the live world's geometry meets a mob
+           body. A bottom slab must support a body at its own top (half a
+           block above the floor), a stone block one whole block above it, and
+           a torch -- a shape with no collision volume -- must not support a
+           body at all. The module-level geometry cases live in
+           tests/test_mob_shapes.c; this is the end-to-end guard that the two
+           agree. */
+        static const struct {
+            uint8_t id;
+            const char *name;
+            float lowest;   /* expected feet, exclusive */
+            float highest;
+        } cases[] = {
+            {BLOCK_SLAB, "bottom slab", 5.30f, 5.60f},
+            {BLOCK_STONE, "stone", 5.90f, 6.10f},
+            {BLOCK_TORCH, "torch", 4.90f, 5.10f},
+        };
+        for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i) {
+            Game game;
+            new_game(&game, TEST_SEED);
+            flat_arena(&game);   /* the stone floor tops out at y = 5 */
+            CHECK(game_set_block(&game, 10, 5, 10, cases[i].id) ==
+                  WORLD_ACCESS_OK);
+            CHECK(game_set_meta(&game, 10, 5, 10, 0) == WORLD_ACCESS_OK);
+            /* Park the spawner: the pool holds only the body under test. */
+            game.mobs.spawner.timer = -1.0e9f;
+            mob_setup(&game.mobs.mobs[0], MOB_KIND_PIG, 10.5f, 8.5f, 10.5f);
+            game.mobs.mobs[0].ai_state = MOB_AI_IDLE;
+            game.mobs.mobs[0].state_timer = 1.0e9f;
+            game.mobs.mobs[0].on_ground = 0;
+            for (int step = 0; step < 50; ++step)
+                game_update(&game, 0, 0, 0.05f);
+            const Mob *mob = mobs_at(&game.mobs, 0);
+            if (!mob) {
+                (void)fprintf(stderr, "mob fell out of the world over %s\n",
+                              cases[i].name);
+                game_free(&game);
+                return 1;
+            }
+            CHECK(mob->on_ground == 1);
+            CHECK(mob->y > cases[i].lowest && mob->y < cases[i].highest);
+            game_free(&game);
+        }
+    }
+
+    /* --- A mob slides along a live wall instead of stopping dead -------- */
+    {
+        Game game;
+        new_game(&game, TEST_SEED);
+        flat_arena(&game);
+        /* A wall plane at x == 11, tall enough that no step-up clears it. */
+        for (int z = 6; z <= 14; ++z)
+            for (int y = 5; y <= 8; ++y)
+                CHECK(game_set_block(&game, 11, y, z, BLOCK_STONE) ==
+                      WORLD_ACCESS_OK);
+        game.mobs.spawner.timer = -1.0e9f;
+        /* A passive body with a parked heading, walking north-west, so the
+           desired motion is a true diagonal into the wall (sin and cos of
+           5*pi/4 are both -0.707). */
+        mob_setup(&game.mobs.mobs[0], MOB_KIND_PIG, 13.5f, 5.0f, 9.5f);
+        game.mobs.mobs[0].ai_state = MOB_AI_WANDER;
+        game.mobs.mobs[0].state_timer = 1.0e9f;
+        game.mobs.mobs[0].yaw = 5.0f * 3.14159265f / 4.0f;
+        const float start_z = game.mobs.mobs[0].z;
+        for (int step = 0; step < 60; ++step) {
+            game_update(&game, 0, 0, 0.05f);
+            const Mob *mob = mobs_at(&game.mobs, 0);
+            CHECK(mob != NULL);
+            CHECK(mob->x - mob->width * 0.5f >= 11.0f - 1.0e-3f);
+        }
+        const Mob *mob = mobs_at(&game.mobs, 0);
+        CHECK(mob != NULL);
+        CHECK(mob->x - mob->width * 0.5f > 11.4f);   /* pressed on the wall */
+        CHECK(start_z - mob->z > 1.5f);              /* and slid along it */
         game_free(&game);
     }
 

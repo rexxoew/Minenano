@@ -59,19 +59,35 @@ int main(void) {
     event(&input, RG_BTN_EAST, 0);
     frame(&input, &game, 1.0f / 60.0f);
 
-    /* L+Y opens inventory; D-pad changes selection; B closes the overlay. */
+    /* L+Y opens the inventory on its main INVENTORY pane. SELECT then walks
+       the panes — released with no shoulder down, because SELECT while a
+       shoulder is held is read as a system chord and deliberately suppressed
+       — and twice lands on the read-only CATALOG, where the D-pad moves the
+       catalog cursor and the placement selection follows a stocked entry. */
     rg_nano_input_begin_frame(&input);
     event(&input, RG_BTN_TL, 1);
     event(&input, RG_BTN_WEST, 1);
     frame(&input, &game, 1.0f / 60.0f);
     CHECK(game.inventory_open);
     CHECK(game.modifier_held);
+    CHECK(game.inventory_tab == INVENTORY_TAB_INVENTORY);
     rg_nano_input_begin_frame(&input);
     event(&input, RG_BTN_WEST, 0);
+    event(&input, RG_BTN_TL, 0);
+    frame(&input, &game, 1.0f / 60.0f);
+    /* One SELECT: INVENTORY -> CATALOG. */
+    rg_nano_input_begin_frame(&input);
+    event(&input, RG_BTN_SELECT, 1);
+    frame(&input, &game, 1.0f / 60.0f);
+    rg_nano_input_begin_frame(&input);
+    event(&input, RG_BTN_SELECT, 0);
+    frame(&input, &game, 1.0f / 60.0f);
+    CHECK(game.inventory_tab == INVENTORY_TAB_CATALOG);
+    rg_nano_input_begin_frame(&input);
     event(&input, RG_BTN_DPAD_DOWN, 1);
     frame(&input, &game, 1.0f / 60.0f);
     CHECK(game.inventory_open && game.selected_block == BLOCK_PLANKS);
-    CHECK(game.inventory[game.selected_block] > 0);
+    CHECK(game_inv_count(&game, RECIPE_BLOCK, game.selected_block) > 0);
     rg_nano_input_begin_frame(&input);
     event(&input, RG_BTN_DPAD_DOWN, 0);
     event(&input, RG_BTN_SOUTH, 1);
@@ -81,9 +97,8 @@ int main(void) {
     /* A single stocked block remains selected when cycling the inventory. */
     rg_nano_input_begin_frame(&input);
     event(&input, RG_BTN_SOUTH, 0);
-    event(&input, RG_BTN_TL, 0);
     frame(&input, &game, 1.0f / 60.0f);
-    game.inventory[BLOCK_PLANKS] = 0;
+    (void)game_inv_remove(&game, RECIPE_BLOCK, BLOCK_PLANKS, 1000000u);
     game.selected_block = BLOCK_DIRT;
     rg_nano_input_begin_frame(&input);
     event(&input, RG_BTN_TL, 1);
@@ -91,10 +106,23 @@ int main(void) {
     frame(&input, &game, 1.0f / 60.0f);
     rg_nano_input_begin_frame(&input);
     event(&input, RG_BTN_WEST, 0);
+    event(&input, RG_BTN_TL, 0);
+    frame(&input, &game, 1.0f / 60.0f);
+    /* One SELECT: INVENTORY -> CATALOG. */
+    rg_nano_input_begin_frame(&input);
+    event(&input, RG_BTN_SELECT, 1);
+    frame(&input, &game, 1.0f / 60.0f);
+    rg_nano_input_begin_frame(&input);
+    event(&input, RG_BTN_SELECT, 0);
+    frame(&input, &game, 1.0f / 60.0f);
+    CHECK(game.inventory_tab == INVENTORY_TAB_CATALOG);
+    rg_nano_input_begin_frame(&input);
     event(&input, RG_BTN_DPAD_DOWN, 1);
     frame(&input, &game, 1.0f / 60.0f);
+    /* The entry under the cursor (planks) is now unstocked, so the catalog
+       moves over it without re-arming an empty hand. */
     CHECK(game.inventory_open && game.selected_block == BLOCK_DIRT);
-    CHECK(game.inventory[game.selected_block] > 0);
+    CHECK(game_inv_count(&game, RECIPE_BLOCK, game.selected_block) > 0);
     rg_nano_input_begin_frame(&input);
     event(&input, RG_BTN_DPAD_DOWN, 0);
     event(&input, RG_BTN_SOUTH, 1);

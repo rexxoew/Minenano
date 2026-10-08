@@ -9,11 +9,13 @@
 #include <windows.h>
 #include <direct.h>
 #define MKDIR(path) _mkdir(path)
+#define PATH_SEP '\\'
 #define PATH_JOIN(out, size, base, name) snprintf(out, size, "%s\\%s", base, name)
 #else
 #include <sys/stat.h>
 #include <sys/types.h>
 #define MKDIR(path) mkdir(path, 0755)
+#define PATH_SEP '/'
 #define PATH_JOIN(out, size, base, name) snprintf(out, size, "%s/%s", base, name)
 #endif
 
@@ -74,6 +76,25 @@ static int verify_column(RegionStore *store, int lx, int lz,
     return 0;
 }
 
+/* Removes the region files a previous run left in `root`. The suite must be
+   hermetic: without this, a leftover index or compaction temp from an earlier
+   run changes the sequence numbers this run reads back, which made the
+   corruption/fallback checks depend on run order rather than on the code
+   under test. */
+static void remove_region_files(const char *root) {
+    char path[320];
+    for (int rx = 0; rx < 4; ++rx) {
+        for (int rz = 0; rz < 4; ++rz) {
+            (void)snprintf(path, sizeof(path), "%s%cr.%d.%d.mnr", root,
+                           PATH_SEP, rx, rz);
+            (void)remove(path);
+            (void)snprintf(path, sizeof(path), "%s%cr.%d.%d.mnr.tmp", root,
+                           PATH_SEP, rx, rz);
+            (void)remove(path);
+        }
+    }
+}
+
 int main(void) {
     char root[256], path[320];
 #ifdef _WIN32
@@ -87,6 +108,7 @@ int main(void) {
     (void)snprintf(root, sizeof(root), "%s/minenano-region-test", base);
     MKDIR(root);
 #endif
+    remove_region_files(root);
 
     /* --- Round trip: uniform, pattern, worst case, untouched missing --- */
     {

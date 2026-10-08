@@ -1,11 +1,19 @@
 param(
     # The default run is the fast gate: the correctness tests that answer "did
-    # this change break anything", in about a minute on a warm tree. -Deep adds
-    # the expensive world-building tests and the audit/benchmark instruments —
-    # the ones that render hundreds of 240x240 frames or stream dozens of
-    # generated worlds. Those produce reports; they are not what a change is
-    # gated on. See docs/TESTING.md.
-    [switch]$Deep
+    # this change break anything", in about a minute on a warm tree.
+    #
+    # -Deep adds the expensive correctness gates: whole-world generation
+    # sweeps, the floating-structure census, the LOD streaming/temporal
+    # contract, the reach census and the scripted player session. Their heavy,
+    # independent runs execute in parallel (see Add-DeepTest / Invoke-DeepTests).
+    #
+    # -Audit adds the report-only instruments — the LOD2 prototype benchmark
+    # and image/safety classification, and the BETA173 lighting/fog reports.
+    # They measure and print; a change is not gated on them, and together they
+    # are the single largest cost in the tree (LOD2 is default-OFF in
+    # shipping). Run them when a report is wanted, not on every change.
+    [switch]$Deep,
+    [switch]$Audit
 )
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
@@ -52,6 +60,124 @@ function Step {
 }
 
 # ---------------------------------------------------------------------------
+# Deferred parallel execution for the expensive Deep tests.
+#
+# The Deep tier is dominated by whole-world sweeps (worldgen integrity, the
+# floating-structure census, the LOD2 cache) and the raycaster matrix. They are
+# independent, single-threaded, and CPU-bound, so running several at once on a
+# multi-core host is the cheapest way to shorten the tier without dropping a
+# single check. Each deferred test gets its own working directory (run.cmd,
+# stdout/stderr logs and a private MINENANO_SAVE_DIR) so no two can shadow each
+# other's region files — the hermeticity rule the sequential runner enforces by
+# hand.
+# ---------------------------------------------------------------------------
+$script:deepTests = New-Object System.Collections.ArrayList
+function Add-DeepTest {
+    param([string]$Name, [string]$Exe,
+          [string[]]$Arguments = @(), [hashtable]$EnvVars = @{})
+    $directory = Join-Path $testDir ("par\" + $Name)
+    New-Item -ItemType Directory -Force -Path $directory | Out-Null
+    # Every deferred test is isolated: its own save directory (region files are
+    # keyed by seed and would otherwise shadow a sibling's) and the shared
+    # $HOME the sequential tier uses for anything that ignores the override.
+    $envEffective = $EnvVars.Clone()
+    if (-not $envEffective.ContainsKey('HOME')) {
+        $envEffective['HOME'] = $testDir
+    }
+    if (-not $envEffective.ContainsKey('MINENANO_SAVE_DIR')) {
+        $envEffective['MINENANO_SAVE_DIR'] = $directory
+    }
+    [void]$script:deepTests.Add([pscustomobject]@{
+        Name = $Name; Exe = $Exe; Args = $Arguments
+        Env = $envEffective; Dir = $directory
+    })
+}
+
+function Invoke-DeepTests {
+    if ($script:deepTests.Count -eq 0) { return }
+    $throttle = [Environment]::ProcessorCount
+    if ($throttle -lt 2) { $throttle = 2 }
+    if ($throttle -gt 6) { $throttle = 6 }
+    Write-Output ("[deep] {0} test(s), up to {1} in parallel" -f `
+                  $script:deepTests.Count, $throttle)
+    $sweep = [System.Diagnostics.Stopwatch]::StartNew()
+    $queue = New-Object System.Collections.Queue
+    foreach ($t in $script:deepTests) { $queue.Enqueue($t) }
+    $running = New-Object System.Collections.ArrayList
+    $failures = New-Object System.Collections.ArrayList
+    while ($queue.Count -gt 0 -or $running.Count -gt 0) {
+        while ($running.Count -lt $throttle -and $queue.Count -gt 0) {
+            $t = $queue.Dequeue()
+            $cmdPath = Join-Path $t.Dir 'run.cmd'
+            $lines = @('@echo off', ('cd /d "{0}"' -f $t.Dir))
+            foreach ($k in $t.Env.Keys) {
+                $lines += ('set "{0}={1}"' -f $k, $t.Env[$k])
+            }
+            $argLine = ($t.Args | ForEach-Object { '"' + $_ + '"' }) -join ' '
+            $lines += ('"{0}" {1}' -f $t.Exe, $argLine)
+            # Record the exit code to a file: Start-Process -PassThru does not
+            # reliably surface ExitCode for a redirected child on PowerShell
+            # 5.1, but the shell that ran the test knows it exactly.
+            $lines += ('(echo %ERRORLEVEL%)>"{0}"' -f (Join-Path $t.Dir 'exit.txt'))
+            Set-Content -Path $cmdPath -Value $lines -Encoding ASCII
+            $out = Join-Path $t.Dir 'stdout.log'
+            $err = Join-Path $t.Dir 'stderr.log'
+            $p = Start-Process -FilePath $cmdPath -NoNewWindow -PassThru `
+                -RedirectStandardOutput $out -RedirectStandardError $err
+            [void]$running.Add([pscustomobject]@{
+                Proc = $p; Task = $t; Out = $out; Err = $err
+                Start = $sweep.Elapsed.TotalSeconds
+            })
+        }
+        Start-Sleep -Milliseconds 200
+        for ($i = $running.Count - 1; $i -ge 0; $i--) {
+            if (-not $running[$i].Proc.HasExited) { continue }
+            $running[$i].Proc.WaitForExit()
+            $exitFile = Join-Path $running[$i].Task.Dir 'exit.txt'
+            $code = -1
+            if (Test-Path $exitFile) {
+                $parsed = 0
+                if ([int]::TryParse(
+                        ((Get-Content $exitFile -ErrorAction SilentlyContinue) -join '').Trim(),
+                        [ref]$parsed)) {
+                    $code = $parsed
+                }
+            }
+            $t = $running[$i].Task
+            $elapsed = $sweep.Elapsed.TotalSeconds - $running[$i].Start
+            if ($code -eq 0) {
+                Write-Output ("  [ok]   {0,-34} {1,6:N1}s" -f $t.Name, $elapsed)
+            } else {
+                Write-Output ("  [FAIL] {0,-34} {1,6:N1}s (exit {2})" -f `
+                              $t.Name, $elapsed, $code)
+                [void]$failures.Add([pscustomobject]@{
+                    Task = $t; Code = $code
+                })
+            }
+            $running.RemoveAt($i)
+        }
+    }
+    $sweep.Stop()
+    Write-Output ("[deep] {0} test(s) finished in {1:N1}s" -f `
+                  $script:deepTests.Count, $sweep.Elapsed.TotalSeconds)
+    foreach ($f in $failures) {
+        Write-Output ("--- {0} (exit {1}) stdout tail ---" -f `
+                      $f.Task.Name, $f.Code)
+        if (Test-Path $f.Task.Out) {
+            Get-Content $f.Task.Out -Tail 40 | ForEach-Object { Write-Output $_ }
+        }
+        $errPath = Join-Path $f.Task.Dir 'stderr.log'
+        if ((Test-Path $errPath) -and (Get-Item $errPath).Length -gt 0) {
+            Write-Output ("--- {0} stderr tail ---" -f $f.Task.Name)
+            Get-Content $errPath -Tail 40 | ForEach-Object { Write-Output $_ }
+        }
+    }
+    if ($failures.Count -gt 0) {
+        throw "$($failures.Count) deep test(s) failed."
+    }
+}
+
+# ---------------------------------------------------------------------------
 # Shared objects, built once.
 #
 # Every test binary used to be handed the full source list, so `game.c` was
@@ -72,14 +198,14 @@ $includeArgs = @('-I', (Join-Path $root 'include'),
                  '-I', (Join-Path $root 'src\game'),
                  '-I', (Join-Path $root 'src\renderer'))
 $gameSources = @('shapes', 'game', 'save', 'world', 'region_store', 'worldgen',
-                 'lod', 'lod2', 'calib') |
+                 'lod', 'lod2', 'calib', 'mobs', 'farming') |
     ForEach-Object { Join-Path $root "src\game\$_.c" }
 $rendererSources = @('sky', 'voxel_renderer') |
     ForEach-Object { Join-Path $root "src\renderer\$_.c" }
 # The input tests link these; they are self-contained (their own headers plus
 # string.h/stdio.h) and read no MINENANO_TESTING, so they share the game-side
 # objects in both archive variants.
-$platformSources = @('input_map', 'input_events') |
+$platformSources = @('input_map', 'input_events', 'audio') |
     ForEach-Object { Join-Path $root "src\platform\rg_nano\$_.c" }
 
 function Build-Object {
@@ -201,8 +327,7 @@ if ($Deep) {
         (Join-Path $root 'tests\test_game.c') `
         -L $testDir -lminenano -lm -o $exe
     if ($LASTEXITCODE -ne 0) { throw 'Game-logic test build failed.' }
-    & $exe
-    if ($LASTEXITCODE -ne 0) { throw "Game-logic checks failed (exit $LASTEXITCODE)." }
+    Add-DeepTest 'test_game' $exe
 }
 # Crafting by recipe: select, confirm, consume, produce. The grid is a picture
 # and must never be something the player fills in, so the test drives only the
@@ -214,8 +339,7 @@ if ($Deep) {
         (Join-Path $root 'tests\test_craft_recipe.c') `
         -L $testDir -lminenano -lm -o $craftExe
     if ($LASTEXITCODE -ne 0) { throw 'Craft-recipe test build failed.' }
-    & $craftExe
-    if ($LASTEXITCODE -ne 0) { throw "Craft-recipe checks failed (exit $LASTEXITCODE)." }
+    Add-DeepTest 'test_craft_recipe' $craftExe
 }
 # Furnace slot labels. The renderer resolved a slot id without knowing which
 # slot it was and ended in a catch-all "GOLD", so sand, cobblestone, glass and
@@ -262,6 +386,44 @@ Invoke-Zig cc -target x86_64-windows-gnu -O2 -Wall -Wextra `
 if ($LASTEXITCODE -ne 0) { throw 'Plant-target test build failed.' }
 & $plantsExe
 if ($LASTEXITCODE -ne 0) { throw "Plant-target checks failed (exit $LASTEXITCODE)." }
+# New self-contained modules: mob simulation, farming rules, the best-effort
+# beeper and the crafting-browser contract. Pure-logic unit tests that touch
+# no saves, linked against the archive like the shapes check above.
+foreach ($name in @('test_mobs', 'test_mob_shapes', 'test_farming',
+                    'test_audio', 'test_craft_browser',
+                    'test_inventory_slots')) {
+    $moduleExe = Join-Path $testDir "$name.exe"
+    Invoke-Zig cc -target x86_64-windows-gnu -O2 -Wall -Wextra `
+        -I (Join-Path $root 'src\game') `
+        -I (Join-Path $root 'src\platform\rg_nano') `
+        (Join-Path $root "tests\$name.c") `
+        -L $testDir -lminenano -lm -o $moduleExe
+    if ($LASTEXITCODE -ne 0) { throw "$name build failed." }
+    & $moduleExe
+    if ($LASTEXITCODE -ne 0) { throw "$name checks failed (exit $LASTEXITCODE)." }
+}
+# Inventory + hotbar + crafting as one experience: the §17 usage script
+# driven through the real input path (game_update) — open, identify, equip,
+# select, mark/move/split/drop, craft, and a save/load of a fragmented pool
+# plus a fragmented hotbar. It writes a save, so it takes a private save
+# directory and hands the previous one back afterwards (same rule as the cave
+# and render harnesses below).
+$flowExe = Join-Path $testDir 'test_inventory_flow.exe'
+Invoke-Zig cc -target x86_64-windows-gnu -O2 -Wall -Wextra `
+    -I (Join-Path $root 'src\game') `
+    -I (Join-Path $root 'src\platform\rg_nano') `
+    (Join-Path $root 'tests\test_inventory_flow.c') `
+    -L $testDir -lminenano -lm -o $flowExe
+if ($LASTEXITCODE -ne 0) { throw 'Inventory-flow test build failed.' }
+$flowSave = Join-Path $testDir 'inv-flow-save'
+try { Remove-Item -Recurse -Force $flowSave -ErrorAction SilentlyContinue } catch { }
+New-Item -ItemType Directory -Force -Path $flowSave | Out-Null
+$prevSaveDir = $env:MINENANO_SAVE_DIR
+$env:MINENANO_SAVE_DIR = $flowSave
+& $flowExe
+$flowCode = $LASTEXITCODE
+$env:MINENANO_SAVE_DIR = $prevSaveDir
+if ($flowCode -ne 0) { throw "Inventory-flow checks failed (exit $flowCode)." }
 $worldExe = Join-Path $testDir 'test_world.exe'
 Invoke-Zig cc -target x86_64-windows-gnu -O2 -Wall -Wextra `
     -I (Join-Path $root 'src\game') `
@@ -336,8 +498,7 @@ if ($Deep) {
         (Join-Path $root 'tests\test_lod2_save.c') `
         -L $testDir -lminenano_testing -lm -o $lod2SaveExe
     if ($LASTEXITCODE -ne 0) { throw 'LOD2 save test build failed.' }
-    & $lod2SaveExe
-    if ($LASTEXITCODE -ne 0) { throw "LOD2 save checks failed (exit $LASTEXITCODE)." }
+    Add-DeepTest 'test_lod2_save' $lod2SaveExe
 }
 if ($Deep) {
     $worldgenExe = Join-Path $testDir 'test_worldgen.exe'
@@ -346,8 +507,7 @@ if ($Deep) {
         (Join-Path $root 'tests\test_worldgen.c') `
         -L $testDir -lminenano -lm -o $worldgenExe
     if ($LASTEXITCODE -ne 0) { throw 'Worldgen test build failed.' }
-    & $worldgenExe
-    if ($LASTEXITCODE -ne 0) { throw "Worldgen checks failed (exit $LASTEXITCODE)." }
+    Add-DeepTest 'test_worldgen' $worldgenExe
 }
 $lodExe = Join-Path $testDir 'test_lod.exe'
 Invoke-Zig cc -target x86_64-windows-gnu -O2 -Wall -Wextra `
@@ -388,8 +548,7 @@ foreach ($name in @('test_lod_invalidation', 'test_lod_worldgen',
         (Join-Path $root "tests\$name.c") `
         -L $testDir -lminenano -lm -o $exe
     if ($LASTEXITCODE -ne 0) { throw "$name build failed." }
-    & $exe
-    if ($LASTEXITCODE -ne 0) { throw "$name failed (exit $LASTEXITCODE)." }
+    Add-DeepTest $name $exe
 }
 }
 
@@ -404,10 +563,9 @@ if ($Deep) {
         (Join-Path $root 'tests\test_streaming_order.c') `
         -L $testDir -lminenano_testing -lm -o $streamingExe
     if ($LASTEXITCODE -ne 0) { throw 'Streaming-order test build failed.' }
-    $env:MINENANO_SAVE_DIR = Join-Path $testDir 'streaming-save'
-    & $streamingExe $testDir (Join-Path $root 'assets\minenano-atlas.ppm')
-    Remove-Item Env:MINENANO_SAVE_DIR
-    if ($LASTEXITCODE -ne 0) { throw "Streaming-order checks failed (exit $LASTEXITCODE)." }
+    Add-DeepTest 'test_streaming_order' $streamingExe `
+        @((Join-Path $testDir 'par\test_streaming_order'),
+          (Join-Path $root 'assets\minenano-atlas.ppm'))
 }
 
 # Transient black-region gate: the same fixed sprint route with scheduler OFF
@@ -468,9 +626,9 @@ if ($Deep) {
         (Join-Path $root 'tests\test_lod_temporal.c') `
         -L $testDir -lminenano_testing -lm -o $temporalExe
     if ($LASTEXITCODE -ne 0) { throw 'Temporal LOD test build failed.' }
-    $env:MINENANO_SAVE_DIR = $testDir
-    & $temporalExe $testDir (Join-Path $root 'assets\minenano-atlas.ppm')
-    if ($LASTEXITCODE -ne 0) { throw "Temporal LOD checks failed (exit $LASTEXITCODE)." }
+    Add-DeepTest 'test_lod_temporal' $temporalExe `
+        @((Join-Path $testDir 'par\test_lod_temporal'),
+          (Join-Path $root 'assets\minenano-atlas.ppm'))
 }
 
 # The completeness and transition probes run the real raycaster, so they need
@@ -490,8 +648,7 @@ if ($Deep) {
             (Join-Path $root "tests\$name.c") `
             -L $testDir -lminenano_testing -lm -o $exe
         if ($LASTEXITCODE -ne 0) { throw "$name build failed." }
-        & $exe (Join-Path $root 'assets\minenano-atlas.ppm')
-        if ($LASTEXITCODE -ne 0) { throw "$name failed (exit $LASTEXITCODE)." }
+        Add-DeepTest $name $exe @((Join-Path $root 'assets\minenano-atlas.ppm'))
     }
 }
 # LOD1 reach census: the prune's permanent regression guard. Re-measures that
@@ -507,8 +664,8 @@ if ($Deep) {
         (Join-Path $root 'tests\lod1_reach_census.c') `
         -L $testDir -lminenano_testing -lm -o $censusExe
     if ($LASTEXITCODE -ne 0) { throw 'LOD1 reach-census build failed.' }
-    & $censusExe (Join-Path $root 'assets\minenano-atlas.ppm')
-    if ($LASTEXITCODE -ne 0) { throw 'LOD1 reach-census checks failed.' }
+    Add-DeepTest 'lod1_reach_census' $censusExe `
+        @((Join-Path $root 'assets\minenano-atlas.ppm'))
 }
 # The calibration self-test links calib.c, which the renderer deliberately does
 # not depend on: the panel reads the struct only. It measures the same twelve
@@ -542,6 +699,28 @@ Invoke-Zig cc -target x86_64-windows-gnu -O2 -Wall -Wextra `
 if ($LASTEXITCODE -ne 0) { throw 'Renderer smoke-test build failed.' }
 & $rendererExe (Join-Path $root 'assets\minenano-atlas.ppm')
 if ($LASTEXITCODE -ne 0) { throw 'Voxel renderer smoke checks failed.' }
+# Mob rendering under occlusion (audit §6): behind a wall, partially hidden by
+# a step edge, in a roofed pocket, buried in rock, on open ground, and two mobs
+# overlapping on one screen column resolving by depth rather than pool order.
+# Each case renders the frame with and without the mob and counts the mob's
+# flat billboard colours, and the obscured cases assert the feet/head rays the
+# renderer actually uses. Hermetic save directory like the other staged tests:
+# the arena writes resident edits the streamer would otherwise flush.
+$mobRenderExe = Join-Path $testDir 'test_mob_render.exe'
+Invoke-Zig cc -target x86_64-windows-gnu -O2 -Wall -Wextra `
+    -DMINENANO_TESTING `
+    -I (Join-Path $root 'include') -I (Join-Path $root 'src\game') `
+    -I (Join-Path $root 'src\renderer') `
+    (Join-Path $root 'tests\test_mob_render.c') `
+    -L $testDir -lminenano_testing -lm -o $mobRenderExe
+if ($LASTEXITCODE -ne 0) { throw 'Mob-render check build failed.' }
+$mobRenderSave = Join-Path $testDir 'mob-render-save'
+Remove-Item -Recurse -Force $mobRenderSave -ErrorAction SilentlyContinue
+New-Item -ItemType Directory -Force -Path $mobRenderSave | Out-Null
+$env:MINENANO_SAVE_DIR = $mobRenderSave
+& $mobRenderExe (Join-Path $root 'assets\minenano-atlas.ppm')
+if ($LASTEXITCODE -ne 0) { throw 'Mob-render checks failed.' }
+Remove-Item Env:MINENANO_SAVE_DIR -ErrorAction SilentlyContinue
 # LOD1 interior-prune gate (E.1): prune OFF vs ON over the same poses must
 # produce byte-identical rays, exactly 4 fewer resident chunks and 64 KiB
 # fewer bytes, and a window shift must regenerate the un-suppressed chunks.
@@ -588,8 +767,8 @@ Remove-Item Env:MINENANO_SAVE_DIR -ErrorAction SilentlyContinue
 # `diff` mode draws each pose twice in one process, once with each factor set,
 # and requires the top-face pixels to be byte-identical (the top factor is 1.00
 # in both sets) and the sky/haze pixels to be untouched. Report-generating, so
-# it lives behind -Deep like the other audit instruments.
-if ($Deep) {
+# it lives behind -Audit like the other report instruments.
+if ($Audit) {
     $lightingExe = Join-Path $testDir 'lighting_report.exe'
     Invoke-Zig cc -target x86_64-windows-gnu -O2 -Wall -Wextra `
         -DMINENANO_TESTING `
@@ -599,8 +778,8 @@ if ($Deep) {
         (Join-Path $root 'tests\preview_scenes.c') `
         -L $testDir -lminenano_testing -lm -o $lightingExe
     if ($LASTEXITCODE -ne 0) { throw 'Lighting-report build failed.' }
-    & $lightingExe (Join-Path $root 'assets\minenano-atlas.ppm') 240 1 diff
-    if ($LASTEXITCODE -ne 0) { throw 'Lighting-report checks failed.' }
+    Add-DeepTest 'lighting_report' $lightingExe `
+        @((Join-Path $root 'assets\minenano-atlas.ppm'), '240', '1', 'diff')
     # BETA173 fog report: how much of each scene the haze actually claims, in
     # colour distance from the horizon colour rather than in fog-law units, so
     # the same instrument reports both sides of a law change. Run for the
@@ -614,10 +793,10 @@ if ($Deep) {
         (Join-Path $root 'tests\preview_scenes.c') `
         -L $testDir -lminenano_testing -lm -o $fogExe
     if ($LASTEXITCODE -ne 0) { throw 'Fog-report build failed.' }
-    & $fogExe (Join-Path $root 'assets\minenano-atlas.ppm') 240 1
-    if ($LASTEXITCODE -ne 0) { throw 'Fog-report (pre-pass law) checks failed.' }
-    & $fogExe (Join-Path $root 'assets\minenano-atlas.ppm') 240 0
-    if ($LASTEXITCODE -ne 0) { throw 'Fog-report (shipping law) checks failed.' }
+    Add-DeepTest 'fog_report_prepass' $fogExe `
+        @((Join-Path $root 'assets\minenano-atlas.ppm'), '240', '1')
+    Add-DeepTest 'fog_report_shipping' $fogExe `
+        @((Join-Path $root 'assets\minenano-atlas.ppm'), '240', '0')
     # BETA173 fog-distance cost instrument: the interleaved A/B that decided the
     # NORMAL fog end, plus the frame-identity checks that say what each ray
     # budget buys. One binary, arms alternated block by block; the headline is
@@ -633,8 +812,8 @@ if ($Deep) {
         (Join-Path $root 'tests\preview_scenes.c') `
         -L $testDir -lminenano_testing -lm -o $fogDistExe
     if ($LASTEXITCODE -ne 0) { throw 'Fog-distance A/B build failed.' }
-    & $fogDistExe (Join-Path $root 'assets\minenano-atlas.ppm') 240 3 5
-    if ($LASTEXITCODE -ne 0) { throw 'Fog-distance A/B checks failed.' }
+    Add-DeepTest 'fog_distance_ab' $fogDistExe `
+        @((Join-Path $root 'assets\minenano-atlas.ppm'), '240', '3', '5')
 }
 $postFogCapExe = Join-Path $testDir 'test_lod_post_fog_cap.exe'
 Invoke-Zig cc -target x86_64-windows-gnu -O2 -Wall -Wextra `
@@ -652,7 +831,7 @@ if ($LASTEXITCODE -ne 0) { throw 'LOD1 post-fog cap checks failed.' }
 # classification over the twelve preview scenes (steady gap-fill-only plus
 # starved no-gap proof) and the interleaved OFF/ON benchmark/census. Both
 # take the atlas like the probes above.
-if ($Deep) {
+if ($Audit) {
 foreach ($name in @('lod2_image', 'lod2_benchmark', 'lod2_early',
                     'lod2_replace')) {
     $exe = Join-Path $testDir "$name.exe"
@@ -665,9 +844,36 @@ foreach ($name in @('lod2_image', 'lod2_benchmark', 'lod2_early',
         (Join-Path $root 'tests\preview_scenes.c') `
         -L $testDir -lminenano_testing -lm -o $exe
     if ($LASTEXITCODE -ne 0) { throw "$name build failed." }
-    & $exe (Join-Path $root 'assets\minenano-atlas.ppm')
-    if ($LASTEXITCODE -ne 0) { throw "$name failed (exit $LASTEXITCODE)." }
+    Add-DeepTest $name $exe @((Join-Path $root 'assets\minenano-atlas.ppm'))
 }
+# System-cost report for the phase's new systems (audit §10): mob simulation,
+# the shipping game path with real LOS, drops, entity/UI frames, the inventory
+# pool and the audio events. Report-generating only — host numbers are not a
+# gate and not a device measurement.
+$mobCostExe = Join-Path $testDir 'mob_cost.exe'
+Invoke-Zig cc -target x86_64-windows-gnu -O2 -Wall -Wextra `
+    -DMINENANO_TESTING `
+    -I (Join-Path $root 'include') -I (Join-Path $root 'src\game') `
+    -I (Join-Path $root 'src\renderer') -I (Join-Path $root 'src\platform\rg_nano') `
+    (Join-Path $root 'tests\mob_cost.c') `
+    -L $testDir -lminenano_testing -lm -o $mobCostExe
+if ($LASTEXITCODE -ne 0) { throw 'Mob-cost report build failed.' }
+Add-DeepTest 'mob_cost' $mobCostExe `
+    @((Join-Path $root 'assets\minenano-atlas.ppm'))
+# Post-audit hardening device harness: host build and one smoke run so it
+# cannot rot between device passes. Report-generating only — the host numbers
+# are desktop numbers; the device run and its record sheet are in
+# docs/POST_AUDIT_HARDENING.md.
+$deviceHardeningExe = Join-Path $testDir 'device_hardening.exe'
+Invoke-Zig cc -target x86_64-windows-gnu -O2 -Wall -Wextra `
+    -DMINENANO_TESTING `
+    -I (Join-Path $root 'include') -I (Join-Path $root 'src\game') `
+    -I (Join-Path $root 'src\renderer') -I (Join-Path $root 'src\platform\rg_nano') `
+    (Join-Path $root 'tests\device_hardening.c') `
+    -L $testDir -lminenano_testing -lm -o $deviceHardeningExe
+if ($LASTEXITCODE -ne 0) { throw 'Device-hardening harness build failed.' }
+Add-DeepTest 'device_hardening' $deviceHardeningExe `
+    @((Join-Path $root 'assets\minenano-atlas.ppm'), '40', '240')
 }
 $inputExe = Join-Path $testDir 'test_input_map.exe'
 Invoke-Zig cc -target x86_64-windows-gnu -O2 -Wall -Wextra `
@@ -727,24 +933,17 @@ if ($Deep) {
         (Join-Path $root 'tests\preview_scenes.c') `
         -L $testDir -lminenano_testing -lm -o $playtestExe
     if ($LASTEXITCODE -ne 0) { throw 'Playtest session build failed.' }
-    $playtestDir = Join-Path $testDir 'playtest'
-    New-Item -ItemType Directory -Force -Path $playtestDir | Out-Null
-    $env:MINENANO_SAVE_DIR = Join-Path $playtestDir 'save'
+    $playtestDir = Join-Path $testDir 'par\playtest'
+    $playtestSave = Join-Path $playtestDir 'save'
     # The session's scenarios chain through one save directory and its first-run
     # probes require a cold start; a leftover save from a previous suite run turns
     # `first-run` and the survival probes into false defects. Start from nothing.
-    # Best-effort cleanup. The try/catch is not decoration: `-ErrorAction
-    # SilentlyContinue` suppresses a PowerShell error but not a terminating one
-    # raised by a host-level guard that refuses the delete (a safe-delete
-    # interceptor, for instance), and that used to abort the whole suite here. The
-    # intent of this line is "the suite must not fail because a scratch directory
-    # could not be removed", so it is stated in a form that actually holds. The
-    # directory lives under build/, which is not tracked.
-    try { Remove-Item -Recurse -Force $env:MINENANO_SAVE_DIR -ErrorAction SilentlyContinue } catch { }
-    New-Item -ItemType Directory -Force -Path $env:MINENANO_SAVE_DIR | Out-Null
-    & $playtestExe (Join-Path $root 'assets\minenano-atlas.ppm') $playtestDir all
-    Remove-Item Env:MINENANO_SAVE_DIR
-    if ($LASTEXITCODE -ne 0) { throw "Playtest session reported $LASTEXITCODE defect(s)." }
+    # Best-effort cleanup: a host-level guard refusing the delete must not abort.
+    try { Remove-Item -Recurse -Force $playtestSave -ErrorAction SilentlyContinue } catch { }
+    New-Item -ItemType Directory -Force -Path $playtestSave | Out-Null
+    Add-DeepTest 'playtest_session' $playtestExe `
+        @((Join-Path $root 'assets\minenano-atlas.ppm'), $playtestDir, 'all') `
+        @{ MINENANO_SAVE_DIR = $playtestSave; MINENANO_SEED = '0x51ed2701' }
 }
 
 $controlsExe = Join-Path $testDir 'test_controls_integration.exe'
@@ -757,8 +956,13 @@ if ($LASTEXITCODE -ne 0) { throw 'Could not compile menu/inventory integration t
 & $controlsExe
 if ($LASTEXITCODE -ne 0) { throw 'Menu/inventory integration tests failed.' }
 
-$mode = if ($Deep) { 'deep' } else { 'fast' }
+# Everything above built its binary and, for the Deep/Audit tiers, queued the
+# run. Execute the queued tests now, several at once.
+if ($Deep -or $Audit) { Invoke-DeepTests }
+
+$mode = if ($Audit) { 'audit' } elseif ($Deep) { 'deep' } else { 'fast' }
 Write-Output ("suite ($mode) passed in {0:N1} s" -f $script:stepTotal.Elapsed.TotalSeconds)
-if (-not $Deep) {
-    Write-Output 'run with -Deep for the world-building tests and the audit instruments'
+if (-not $Deep -and -not $Audit) {
+    Write-Output 'run with -Deep for the world/LOD correctness gates'
+    Write-Output 'run with -Audit for the report instruments (LOD2, lighting, fog)'
 }

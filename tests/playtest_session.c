@@ -288,8 +288,10 @@ static int block_at_target(const Session *s, uint8_t *out) {
 
 static int inventory_total(const Game *game) {
     int total = 0;
-    for (int i = 0; i < BLOCK_COUNT; ++i) total += game->inventory[i];
-    for (int i = 0; i < ITEM_COUNT; ++i) total += game->material_inventory[i];
+    for (int i = 0; i < BLOCK_COUNT; ++i)
+        total += (int)game_inv_count(game, RECIPE_BLOCK, (uint8_t)i);
+    for (int i = 0; i < ITEM_COUNT; ++i)
+        total += (int)game_inv_count(game, RECIPE_MATERIAL, (uint8_t)i);
     return total;
 }
 
@@ -299,16 +301,21 @@ static void note_inventory(Session *s, const char *label) {
     char line[400];
     int used = snprintf(line, sizeof(line), "%s: selected \"%s\" x%d |", label,
                         game_block_name(s->game.selected_block),
-                        (int)s->game.inventory[s->game.selected_block]);
+                        (int)game_inv_count(&s->game, RECIPE_BLOCK,
+                                            s->game.selected_block));
     for (int i = 0; i < BLOCK_COUNT && used < (int)sizeof(line) - 24; ++i) {
-        if (!s->game.inventory[i]) continue;
+        const unsigned count =
+            game_inv_count(&s->game, RECIPE_BLOCK, (uint8_t)i);
+        if (!count) continue;
         used += snprintf(line + used, sizeof(line) - (size_t)used, " %s x%d",
-                         game_block_name(i), (int)s->game.inventory[i]);
+                         game_block_name(i), (int)count);
     }
     for (int i = 0; i < ITEM_COUNT && used < (int)sizeof(line) - 16; ++i) {
-        if (!s->game.material_inventory[i]) continue;
+        const unsigned count =
+            game_inv_count(&s->game, RECIPE_MATERIAL, (uint8_t)i);
+        if (!count) continue;
         used += snprintf(line + used, sizeof(line) - (size_t)used, " item%d x%d",
-                         i, (int)s->game.material_inventory[i]);
+                         i, (int)count);
     }
     note(s, "%s", line);
 }
@@ -493,7 +500,14 @@ static void scenario_first_run(Session *s, int *keep_playing) {
         const double leg_walked =
             hypot(s->game.x - start_x, s->game.z - start_z);
         walked += leg_walked;
-        if (leg_walked > 6.0) break;       /* this leg went somewhere */
+        if (leg_walked > 6.0) {
+            /* This leg went somewhere, so any motionless frames inside it were
+               a momentary obstacle the step-up already cleared, not a stall.
+               The final assertion only fires when the player ended motionless
+               after all three legs, which is what "no way out" means. */
+            s->stalled_frames = 0;
+            break;
+        }
         if (s->stalled_frames == 0) break; /* blocked, but never motionless */
         /* Turning the view is how a real player escapes a dead end. */
         hold(s, RG_BTN_WEST);
@@ -574,12 +588,12 @@ static void scenario_first_run(Session *s, int *keep_playing) {
            "Select did not open the inventory recipe browser");
     note(s, "Select tap -> browser open=%d tab=%d (planks=%d sticks=%d table=%d)",
          (int)s->game.inventory_open, (int)s->game.inventory_tab,
-         (int)s->game.inventory[BLOCK_PLANKS],
-         (int)s->game.material_inventory[ITEM_STICK],
-         (int)s->game.inventory[BLOCK_CRAFTING_TABLE]);
-    expect(s, s->game.inventory[BLOCK_PLANKS] == 8 &&
-              s->game.material_inventory[ITEM_STICK] == 0 &&
-              s->game.inventory[BLOCK_CRAFTING_TABLE] == 0,
+         (int)game_inv_count(&s->game, RECIPE_BLOCK, BLOCK_PLANKS),
+         (int)game_inv_count(&s->game, RECIPE_MATERIAL, ITEM_STICK),
+         (int)game_inv_count(&s->game, RECIPE_BLOCK, BLOCK_CRAFTING_TABLE));
+    expect(s, game_inv_count(&s->game, RECIPE_BLOCK, BLOCK_PLANKS) == 8 &&
+              game_inv_count(&s->game, RECIPE_MATERIAL, ITEM_STICK) == 0 &&
+              game_inv_count(&s->game, RECIPE_BLOCK, BLOCK_CRAFTING_TABLE) == 0,
            "Select crafted without a recipe confirm");
     capture(s, "09-craft-status");
     tap(s, RG_BTN_SOUTH);
@@ -591,14 +605,15 @@ static void scenario_first_run(Session *s, int *keep_playing) {
     tap(s, RG_BTN_TL);
     note(s, "L tap -> changed_blocks %u -> %u, dirt=%d, toast \"%s\"",
          changed_before, s->game.changed_blocks,
-         (int)s->game.inventory[BLOCK_DIRT],
+         (int)game_inv_count(&s->game, RECIPE_BLOCK, BLOCK_DIRT),
          game_status_text(s->game.status_message));
     if (s->game.changed_blocks == changed_before) {
         /* A refusal with no explanation is a dead end: the player taps L, the
            block does not appear, and nothing on the panel says why. */
         expect(s, s->game.status_message != STATUS_NONE,
                "an L tap did nothing and said nothing (selected dirt=%d, "
-               "target=%d)", (int)s->game.inventory[BLOCK_DIRT],
+               "target=%d)",
+               (int)game_inv_count(&s->game, RECIPE_BLOCK, BLOCK_DIRT),
                (int)s->game.target_x);
     }
     capture(s, "10-placed");
@@ -615,34 +630,90 @@ static void scenario_first_run(Session *s, int *keep_playing) {
          game_status_text(s->game.status_message));
     capture(s, "11-place-at-feet");
 
-    /* 8. Inventory browser: L+Y, release L, D-pad through it, B closes.
-       Plain arrows browse the catalog (±8 rows, ±1 entries); L-held arrows
-       would walk the hotbar slots instead. */
+    /* 8. Inventory: L+Y opens the real-inventory pane. The D-pad moves the
+       pool cursor; A marks the stack under it; A again on another slot moves
+       it there (the carried total cannot change); R equips the pointed slot
+       into the focused hotbar shortcut; B closes with no mark dangling. */
     hold(s, RG_BTN_TL);
     frame(s);
     hold(s, RG_BTN_WEST);
     frame(s);
     expect(s, s->game.inventory_open, "L+Y did not open the inventory");
+    expect(s, s->game.inventory_tab == INVENTORY_TAB_INVENTORY,
+           "L+Y opened pane %d instead of the INVENTORY pane",
+           (int)s->game.inventory_tab);
     capture(s, "12-inventory");
     release(s, RG_BTN_WEST);
     frames(s, 3);
     release(s, RG_BTN_TL);
     frames(s, 2);
     note_inventory(s, "inventory, on open");
+    const int cursor_open = s->game.inv_cursor;
     hold(s, RG_BTN_DPAD_DOWN);
     frames(s, 8);
     release(s, RG_BTN_DPAD_DOWN);
+    expect(s, s->game.inv_cursor != cursor_open,
+           "D-pad down did not move the pool cursor (stuck at %d)",
+           (int)s->game.inv_cursor);
     note_inventory(s, "inventory, after D-pad down");
     hold(s, RG_BTN_DPAD_RIGHT);
     frames(s, 4);
     release(s, RG_BTN_DPAD_RIGHT);
     note_inventory(s, "inventory, after D-pad right");
-    expect(s, s->game.inventory[s->game.selected_block] > 0,
+    expect(s, game_inv_count(&s->game, RECIPE_BLOCK,
+                              s->game.selected_block) > 0,
            "the inventory browser selected \"%s\" with an empty stack",
            game_block_name(s->game.selected_block));
+
+    /* Mark, move, equip: the three verbs a player reaches for first. */
+    const int dirt_slot = game_find_block_slot(&s->game, BLOCK_DIRT);
+    expect(s, dirt_slot >= 0, "no dirt stack to exercise the move verbs");
+    s->game.inv_cursor = (uint8_t)dirt_slot;
+    {
+        const int carried_before = (int)inventory_total(&s->game);
+        tap(s, RG_BTN_EAST);                      /* A: mark */
+        expect(s, s->game.status_message == STATUS_SELECTED,
+               "A on a stocked slot toasted \"%s\" instead of SELECTED",
+               game_status_text(s->game.status_message));
+        expect(s, s->game.inv_source == (uint8_t)dirt_slot,
+               "A did not mark slot %d (mark=%d)", dirt_slot,
+               (int)s->game.inv_source);
+        {
+            int other = -1;
+            for (int i = 0; i < INV_SLOT_LIMIT; ++i) {
+                if (i != dirt_slot && s->game.slots[i].count > 0) {
+                    other = i;
+                    break;
+                }
+            }
+            expect(s, other >= 0, "no second stack to move onto");
+            s->game.inv_cursor = (uint8_t)other;
+        }
+        tap(s, RG_BTN_EAST);                      /* A: move / merge / swap */
+        expect(s, s->game.status_message == STATUS_MOVED,
+               "second A toasted \"%s\" instead of MOVED",
+               game_status_text(s->game.status_message));
+        expect(s, s->game.inv_source == INV_SOURCE_NONE,
+               "the mark survived the move (mark=%d)",
+               (int)s->game.inv_source);
+        expect(s, (int)inventory_total(&s->game) == carried_before,
+               "moving stacks changed the carried total %d -> %d",
+               carried_before, (int)inventory_total(&s->game));
+        tap(s, RG_BTN_TR);                        /* R: quick-transfer */
+        expect(s, s->game.status_message == STATUS_EQUIPPED,
+               "R toasted \"%s\" instead of EQUIPPED",
+               game_status_text(s->game.status_message));
+        expect(s, s->game.hotbar[s->game.hotbar_index] == (uint8_t)s->game.inv_cursor,
+               "R did not bind the focused shortcut to slot %d (bound %d)",
+               (int)s->game.inv_cursor,
+               (int)s->game.hotbar[s->game.hotbar_index]);
+    }
     tap(s, RG_BTN_SOUTH);
     release(s, RG_BTN_TL);
     expect(s, !s->game.inventory_open, "B did not close the inventory");
+    expect(s, s->game.inv_source == INV_SOURCE_NONE,
+           "closing the inventory left a mark behind (mark=%d)",
+           (int)s->game.inv_source);
     frames(s, 4);
 
     /* 9. Pause menu: save the world, then keep playing. */
@@ -910,9 +981,12 @@ static void scenario_build(Session *s, int *keep_playing) {
            "a 0.33 s press in creative did not break \"%s\"", aimed);
     capture(s, "31-creative-break");
 
-    /* The whole catalog must be reachable in creative. Plain D-pad
-       left/right steps one entry (L released first: L-held arrows walk the
-       nine hotbar slots instead); up/down jumps a row. */
+    /* The whole catalog must be reachable in creative: the read-only CATALOG
+       pane lists every placeable block in placement order and then every
+       material, so the walk covers one full cycle of the library and has to
+       land on every block on the way. SELECT moves the open inventory from
+       its INVENTORY pane to CATALOG (released with no shoulder down, or it
+       is read as a system chord). */
     hold(s, RG_BTN_TL);
     frame(s);
     hold(s, RG_BTN_WEST);
@@ -921,11 +995,16 @@ static void scenario_build(Session *s, int *keep_playing) {
     frames(s, 2);
     release(s, RG_BTN_TL);
     frames(s, 2);
+    tap(s, RG_BTN_SELECT);
+    expect(s, s->game.inventory_tab == INVENTORY_TAB_CATALOG,
+           "SELECT from the INVENTORY pane landed on pane %d",
+           (int)s->game.inventory_tab);
     int visited = 0;
     uint8_t seen[BLOCK_COUNT];
     memset(seen, 0, sizeof(seen));
     const double browser_x = s->game.x, browser_z = s->game.z;
-    for (int i = 0; i < MINENANO_BLOCK_COUNT; ++i) {
+    const int catalog_entries = game_catalog_count();
+    for (int i = 0; i < catalog_entries; ++i) {
         if (!seen[s->game.selected_block]) {
             seen[s->game.selected_block] = 1;
             ++visited;
@@ -938,11 +1017,12 @@ static void scenario_build(Session *s, int *keep_playing) {
     note(s, "browser walk: inventory_open=%d L machine=%d drifted %.2f blocks",
          (int)s->game.inventory_open, rg_nano_input_l_state(&s->input),
          hypot(s->game.x - browser_x, s->game.z - browser_z));
-    note(s, "inventory browser reached %d distinct entries of %d while walking "
-            "the list with D-pad right", visited, MINENANO_BLOCK_COUNT);
+    note(s, "catalog walk reached %d distinct blocks of %d while walking all "
+            "%d entries with D-pad right", visited, MINENANO_BLOCK_COUNT,
+         catalog_entries);
     expect(s, visited == MINENANO_BLOCK_COUNT,
-           "walking the creative inventory with D-pad right reached %d of %d "
-           "entries", visited, MINENANO_BLOCK_COUNT);
+           "walking the creative catalog with D-pad right reached %d of %d "
+           "blocks", visited, MINENANO_BLOCK_COUNT);
     capture(s, "32-creative-catalog");
     tap(s, RG_BTN_SOUTH);
     release(s, RG_BTN_TL);
@@ -980,13 +1060,14 @@ static void scenario_build(Session *s, int *keep_playing) {
            looks);
 
     /* Place with L in creative: free, no stack consumed. */
-    const int before = s->game.inventory[s->game.selected_block];
+    const int before = (int)game_inv_count(&s->game, RECIPE_BLOCK,
+                                           s->game.selected_block);
     const uint32_t changed = s->game.changed_blocks;
     tap(s, RG_BTN_TL);
     note(s, "creative place: changed %u -> %u, stack %d -> %d, "
             "L machine=%d, held=%#x pressed=%#x, target=%s, status=\"%s\"",
          changed, s->game.changed_blocks, before,
-         (int)s->game.inventory[s->game.selected_block],
+         (int)game_inv_count(&s->game, RECIPE_BLOCK, s->game.selected_block),
          rg_nano_input_l_state(&s->input), s->last_held, s->last_pressed,
          s->game.target_x >= 0
              ? game_block_name(game_block(&s->game, s->game.target_x,
@@ -997,7 +1078,8 @@ static void scenario_build(Session *s, int *keep_playing) {
            "creative place did not place \"%s\" (status \"%s\")",
            game_block_name(s->game.selected_block),
            game_status_text(s->game.status_message));
-    expect(s, s->game.inventory[s->game.selected_block] == before,
+    expect(s, game_inv_count(&s->game, RECIPE_BLOCK,
+                              s->game.selected_block) == (unsigned)before,
            "creative placement consumed a block from the stack");
     capture(s, "33-creative-place");
 }
@@ -1018,21 +1100,39 @@ static void scenario_craft(Session *s, int *keep_playing) {
     wait_ready(s, "world");
 
     /* Craft a table from the eight starter planks through the recipe
-       browser: Select opens it anywhere (no auto-craft), UP wraps 0 -> 48
-       (CRAFTING TABLE), A crafts. Then put it down and use it. */
+       browser: Select opens it anywhere (no auto-craft). The browser is
+       categorized (LEFT/RIGHT change category, UP/DOWN the item), so the
+       test walks to the CRAFTING TABLE recipe by name, then A crafts. Then
+       put it down and use it. */
     tap(s, RG_BTN_SELECT);
     expect(s, s->game.inventory_open,
            "Select did not open the inventory recipe browser");
-    tap(s, RG_BTN_DPAD_UP);
+    {
+        int found = 0;
+        for (int category = 0; category < 6 && !found; ++category) {
+            tap(s, RG_BTN_DPAD_RIGHT);
+            for (int item = 0; item < 40 && !found; ++item) {
+                const CraftRecipe *candidate =
+                    &MINENANO_CRAFT_RECIPES[s->game.crafting_selection];
+                if (candidate->output_kind == RECIPE_BLOCK &&
+                    candidate->output_id == BLOCK_CRAFTING_TABLE)
+                    found = 1;
+                else
+                    tap(s, RG_BTN_DPAD_DOWN);
+            }
+        }
+        expect(s, found, "the crafting-table recipe is not reachable in the "
+                         "categorized browser");
+    }
     tap(s, RG_BTN_EAST);
     note(s, "browser table -> \"%s\" (planks=%d table=%d)",
          game_status_text(s->game.status_message),
-         (int)s->game.inventory[BLOCK_PLANKS],
-         (int)s->game.inventory[BLOCK_CRAFTING_TABLE]);
-    if (s->game.inventory[BLOCK_CRAFTING_TABLE] == 0) {
+         (int)game_inv_count(&s->game, RECIPE_BLOCK, BLOCK_PLANKS),
+         (int)game_inv_count(&s->game, RECIPE_BLOCK, BLOCK_CRAFTING_TABLE));
+    if (game_inv_count(&s->game, RECIPE_BLOCK, BLOCK_CRAFTING_TABLE) == 0) {
         defect(s, "could not craft a crafting table from %d starter planks "
                   "through the browser",
-               (int)s->game.inventory[BLOCK_PLANKS]);
+               (int)game_inv_count(&s->game, RECIPE_BLOCK, BLOCK_PLANKS));
         tap(s, RG_BTN_SOUTH);
         return;
     }
@@ -1177,9 +1277,9 @@ static void scenario_craft(Session *s, int *keep_playing) {
         frames(s, 4);
         note(s, "before stick craft: planks=%d sticks=%d table=%d "
                 "inventory_open=%d crafting_open=%d",
-             (int)s->game.inventory[BLOCK_PLANKS],
-             (int)s->game.material_inventory[ITEM_STICK],
-             (int)s->game.inventory[BLOCK_CRAFTING_TABLE],
+             (int)game_inv_count(&s->game, RECIPE_BLOCK, BLOCK_PLANKS),
+             (int)game_inv_count(&s->game, RECIPE_MATERIAL, ITEM_STICK),
+             (int)game_inv_count(&s->game, RECIPE_BLOCK, BLOCK_CRAFTING_TABLE),
              (int)s->game.inventory_open, (int)s->game.crafting_open);
         tap(s, RG_BTN_SELECT);   /* browser, looking away from the table */
         tap(s, RG_BTN_DPAD_UP);
@@ -1188,10 +1288,10 @@ static void scenario_craft(Session *s, int *keep_playing) {
         tap(s, RG_BTN_SOUTH);    /* B closes the inventory */
         note(s, "browser sticks -> \"%s\" (sticks=%d, table=%d, planks=%d)",
              game_status_text(s->game.status_message),
-             (int)s->game.material_inventory[ITEM_STICK],
-             (int)s->game.inventory[BLOCK_CRAFTING_TABLE],
-             (int)s->game.inventory[BLOCK_PLANKS]);
-        if (s->game.material_inventory[ITEM_STICK] < 2) {
+             (int)game_inv_count(&s->game, RECIPE_MATERIAL, ITEM_STICK),
+             (int)game_inv_count(&s->game, RECIPE_BLOCK, BLOCK_CRAFTING_TABLE),
+             (int)game_inv_count(&s->game, RECIPE_BLOCK, BLOCK_PLANKS));
+        if (game_inv_count(&s->game, RECIPE_MATERIAL, ITEM_STICK) < 2) {
             /* Measured design fact, not a defect to auto-fix: without 2
                planks to spare the sticks wait for a felled tree, and so
                does everything past them. The workaround is the game's own
@@ -1220,13 +1320,14 @@ static void scenario_craft(Session *s, int *keep_playing) {
             }
             note(s, "wood pickaxe: tier=%d durability=%d planks=%d",
                  (int)s->game.pickaxe_tier, (int)s->game.pickaxe_durability,
-                 (int)s->game.inventory[BLOCK_PLANKS]);
+                 (int)game_inv_count(&s->game, RECIPE_BLOCK, BLOCK_PLANKS));
             /* Table(4) + sticks(2) + pickaxe(3) = 9 planks; the kit holds 8,
                so the pickaxe may be unaffordable exactly here. */
-            expect(s, picked || s->game.inventory[BLOCK_PLANKS] < 3,
+            expect(s, picked ||
+                      game_inv_count(&s->game, RECIPE_BLOCK, BLOCK_PLANKS) < 3,
                    "the browser left the pickaxe uncrafted with 3+ planks in "
                    "hand (tier %d, planks %d)", (int)s->game.pickaxe_tier,
-                   (int)s->game.inventory[BLOCK_PLANKS]);
+                   (int)game_inv_count(&s->game, RECIPE_BLOCK, BLOCK_PLANKS));
             tap(s, RG_BTN_SOUTH);
         } else {
             note(s, "the pitch sweep never found the table again; pickaxe "
@@ -1257,7 +1358,7 @@ static void scenario_craft(Session *s, int *keep_playing) {
        open it, and walk its three selections. Smelting itself needs ore and
        fuel, which a minutes-old world does not have; the probe proves the UI
        opens, moves and closes — the loop was already verified by unit tests. */
-    if (s->game.inventory[BLOCK_FURNACE] > 0) {
+    if (game_inv_count(&s->game, RECIPE_BLOCK, BLOCK_FURNACE) > 0) {
         const uint32_t before_furnace = s->game.changed_blocks;
         s->game.selected_block = BLOCK_FURNACE;
         tap(s, RG_BTN_TL);

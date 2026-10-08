@@ -425,7 +425,7 @@ int preview_setup_scene(Game *game, const char *name) {
            capture with the HUD left on is the test of those two paths: an
            icon stands at the player and has no biome, and it still has to
            colour the neutral detail layer instead of showing it grey. */
-        game->inventory[BLOCK_GRASS] = 64;
+        (void)game_inv_add(game, RECIPE_BLOCK, BLOCK_GRASS, 64);
         game->selected_block = BLOCK_GRASS;
         if (!recenter_caches(game)) return -2;
     } else if (strcmp(name, "beach") == 0) {

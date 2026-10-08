@@ -2002,13 +2002,13 @@ static int feature_for_cell(uint32_t seed, uint32_t version, int ax, int az,
         for (int dx = 0; dx < span; dx += step) {
             WG_FFC_EVENT(4);
             WG_BEGIN(WG_FOOTPRINT_SH);
-            const int hh = worldgen_surface_height(seed, version, x + dx,
-                                                   z + dz);
+            const int cell_h = worldgen_surface_height(seed, version, x + dx,
+                                                       z + dz);
             WG_END(WG_FOOTPRINT_SH);
-            if (hh < 0) return 0;
-            if (hh < min_h) min_h = hh;
-            if (hh > max_h) max_h = hh;
-            if (!waterfront && hh <= WORLD_SEA_LEVEL + 1) {
+            if (cell_h < 0) return 0;
+            if (cell_h < min_h) min_h = cell_h;
+            if (cell_h > max_h) max_h = cell_h;
+            if (!waterfront && cell_h <= WORLD_SEA_LEVEL + 1) {
                 WG_FFC_EVENT(1);
                 return 0;
             }

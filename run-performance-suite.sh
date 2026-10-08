@@ -80,6 +80,8 @@ sources=(
   "$root/src/game/worldgen.c"
   "$root/src/game/lod.c" \
   "$root/src/game/lod2.c"
+  "$root/src/game/mobs.c"
+  "$root/src/game/farming.c"
   "$root/src/game/calib.c"
   "$root/src/renderer/sky.c"
   "$root/src/renderer/voxel_renderer.c"
