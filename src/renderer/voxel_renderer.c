@@ -93,6 +93,13 @@ static int fog_legacy_enabled = 0;
 void voxel_renderer_set_fog_legacy(int enabled) {
     fog_legacy_enabled = enabled != 0;
 }
+/* Visual-cycle curve sweep: compile-time selection, test builds only.
+   0 is the shipping law; the build system passes -DFOG_CURVE_VARIANT=N for
+   the experimental captures. Shipping never defines MINENANO_TESTING, so the
+   sweep compiles out entirely there. */
+#ifndef FOG_CURVE_VARIANT
+#define FOG_CURVE_VARIANT 0
+#endif
 #endif
 
 /* Fully fogged at the far limit. Anything less leaves the last band of terrain
@@ -127,6 +134,36 @@ static inline float fog_amount(float distance) {
         const float f = distance * ray_inv_fog;
         return f > MAX_FOG ? MAX_FOG : f;
     }
+#if FOG_CURVE_VARIANT != 0
+    /* Visual-cycle experiment: same fog end, same ray budget, same walk-stop
+       cutoffs (those read ray_inv_fog, untouched here) — only the colour-ramp
+       shape changes, so traversal work is identical by construction. Test
+       builds only; FOG_CURVE_VARIANT defaults to 0 (the shipping law above).
+       1 = cubic ramp from the shipping start; 2 = shipping quadratic from a
+       later start (half the fog distance); 3 = cubic from the later start. */
+    {
+        const float start =
+#if FOG_CURVE_VARIANT >= 2
+            0.5f * ray_fog_distance;
+#else
+            ray_fog_start;
+#endif
+        const float span_inv =
+#if FOG_CURVE_VARIANT >= 2
+            2.0f * ray_inv_fog;
+#else
+            ray_inv_fog_span;
+#endif
+        if (distance <= start) return 0.0f;
+        const float t = (distance - start) * span_inv;
+        if (t >= 1.0f) return MAX_FOG;
+#if FOG_CURVE_VARIANT == 1 || FOG_CURVE_VARIANT == 3
+        return t * t * t;
+#else
+        return t * t;
+#endif
+    }
+#endif
 #endif
     if (distance <= ray_fog_start) return 0.0f;
     const float t = (distance - ray_fog_start) * ray_inv_fog_span;
