@@ -1,0 +1,42 @@
+MINENANO AUTO DEBUG VERSION - RUN MANIFEST
+run=run_0002-20241002T173624 build_id=autodebug-20261013-162557-d22f90f revision=d22f90f
+hash=FNV1A32 (32-bit; integrity of the copy only, not a cryptographic digest)
+report_format_version=2
+
+REPORT.txt             24649 bytes  fnv1a32=28f2f2c8
+summary.json            9408 bytes  fnv1a32=fd792e57
+SUMMARY.txt              534 bytes  fnv1a32=9cca1f83
+environment.json        1500 bytes  fnv1a32=26827349
+scenarios.csv           3320 bytes  fnv1a32=6f810242
+frames.csv              1586 bytes  fnv1a32=d890d08c
+streaming.csv            894 bytes  fnv1a32=5939a397
+memory.csv               730 bytes  fnv1a32=cea3f00f
+events.csv              4217 bytes  fnv1a32=4941f92e
+traversals.csv           541 bytes  fnv1a32=6452f6e8
+resolution.csv          1496 bytes  fnv1a32=c56ba276
+progress.txt             301 bytes  fnv1a32=35f697cd
+MANIFEST.txt               0 bytes  fnv1a32=811c9dc5
+
+[screenshots]
+screenshots/001-00-first-frame.png        173118 bytes  fnv1a32=467ba116
+screenshots/002-01-boot-first-scene.png    173118 bytes  fnv1a32=4e681a3e
+screenshots/003-01-boot-overlay.png       173118 bytes  fnv1a32=ecc904d2
+screenshots/004-02-world-generated.png    173118 bytes  fnv1a32=ac519611
+screenshots/005-east_px.png               173118 bytes  fnv1a32=4132662a
+screenshots/006-west_nx.png               173118 bytes  fnv1a32=557a1da2
+screenshots/007-south_pz.png              173118 bytes  fnv1a32=e45e922e
+screenshots/008-north_nz.png              173118 bytes  fnv1a32=71b65a0b
+screenshots/009-diag_px_pz.png            173118 bytes  fnv1a32=5c9b0ed8
+screenshots/010-diag_nx_nz.png            173118 bytes  fnv1a32=8a0f2adc
+screenshots/011-05-revisit.png            173118 bytes  fnv1a32=d7594ec5
+screenshots/012-06-pressure.png           173118 bytes  fnv1a32=4e45cb15
+screenshots/013-07-entities.png           173118 bytes  fnv1a32=9446f353
+screenshots/014-08-inventory.png          173118 bytes  fnv1a32=ddf2a3da
+screenshots/015-08-craft-pane.png         173118 bytes  fnv1a32=d4afee01
+screenshots/016-04-zigzag-reversal.png    173118 bytes  fnv1a32=a3c55168
+screenshots/017-10-combined.png           173118 bytes  fnv1a32=b909c1b2
+screenshots/018-11-soak-final.png         173118 bytes  fnv1a32=0f6c2620
+screenshots/019-12-final.png              173118 bytes  fnv1a32=19f24af0
+
+[world] /media/sdcard/MINENANO_AUTO_DEBUG/runs/run_0002-20241002T173624/world (the isolated MNR2 world; never the player's)
+[fixtures] /media/sdcard/MINENANO_AUTO_DEBUG/runs/run_0002-20241002T173624/fixtures (destructive persistence fixtures)

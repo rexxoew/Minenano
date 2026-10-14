@@ -12,7 +12,17 @@ verify="$root/build/verify-opk"
 rm -rf "$verify"
 mkdir -p "$verify"
 unsquashfs -f -d "$verify" "$opk" >/dev/null
-test -x "$verify/minenano"
+# The launcher must be executable **inside the image**. On hosts whose
+# filesystem has no unix mode (NTFS under MSYS2/Git Bash) the extraction
+# cannot carry the exec bit onto the extracted copy, so when that copy is not
+# executable read the mode out of the image listing instead: the property
+# under test belongs to the image, and the listing is what the device sees.
+if ! test -x "$verify/minenano"; then
+  unsquashfs -lls "$opk" | grep -Eq '^-rwx.*[ /]minenano$' || {
+    echo 'OPK launcher is not executable inside the image' >&2
+    exit 1
+  }
+fi
 test -f "$verify/minenano.png"
 test -f "$verify/minenano.funkey-s.desktop"
 test -f "$verify/minenano-atlas.ppm"

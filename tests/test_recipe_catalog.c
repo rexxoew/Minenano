@@ -1,4 +1,4 @@
-/* Integrity of the recipe catalog: 49 enums, 49 table entries, 49 identities.
+/* Integrity of the recipe catalog: 105 enums, 105 table entries, 105 identities.
  *
  * The relation the phase asked to prove is
  *
@@ -23,7 +23,7 @@
  *   4. No duplicate names; no duplicate (output, ingredients) pair.
  *   5. Every output block must be placeable, or the recipe cannot be used.
  *
- * LAYER 2 — the snapshot. A hand-written row for all 46 entries, compared field
+ * LAYER 2 — the snapshot. A hand-written row for all 105 entries, compared field
  * by field. This is not independent — it was written by reading the table — and
  * it is not claimed to be. Its job is the one the phase actually asked for:
  * **no recipe may change without this file changing too.** Any edit to the
@@ -82,7 +82,7 @@ typedef struct {
     uint8_t output_id;
     uint8_t output_count;
     uint8_t ingredient_count;
-    RecipeIngredient ingredients[3];
+    RecipeIngredient ingredients[4];
     uint8_t pattern[9];
 } Snapshot;
 
@@ -257,7 +257,132 @@ static const Snapshot SNAPSHOT[] = {
      {M(ITEM_IRON_INGOT, 7)}, {1,1,1, 1,0,1, 1,0,1}},
     {EV(CRAFT_RECIPE_IRON_BOOTS), "IRON BOOTS", RECIPE_MATERIAL,
      ITEM_IRON_BOOTS, 1, 1,
-     {M(ITEM_IRON_INGOT, 4)}, {0,0,0, 1,0,1, 1,0,1}}
+     {M(ITEM_IRON_INGOT, 4)}, {0,0,0, 1,0,1, 1,0,1}},
+    /* Flint and steel, appended after the survival set in enum+table order. */
+    {EV(CRAFT_RECIPE_FLINTSTEEL), "FLINT STEEL", RECIPE_MATERIAL,
+     ITEM_FLINT_AND_STEEL, 1, 2,
+     {M(ITEM_FLINT, 1), M(ITEM_IRON_INGOT, 1)}, {1,2,0, 0,0,0, 0,0,0}},
+    /* Beta survival completion, in enum+table order: the leather and diamond
+       armor pieces (iron was already complete), the redstone devices and the
+       pumpkin light. */
+    {EV(CRAFT_RECIPE_LEATHER_HELMET), "LEATHER HELMET", RECIPE_MATERIAL,
+     ITEM_LEATHER_HELMET, 1, 1,
+     {M(ITEM_LEATHER, 5)}, {1,1,1, 1,0,1, 0,0,0}},
+    {EV(CRAFT_RECIPE_LEATHER_LEGS), "LEATHER LEGS", RECIPE_MATERIAL,
+     ITEM_LEATHER_LEGGINGS, 1, 1,
+     {M(ITEM_LEATHER, 7)}, {1,1,1, 1,0,1, 1,0,1}},
+    {EV(CRAFT_RECIPE_LEATHER_BOOTS), "LEATHER BOOTS", RECIPE_MATERIAL,
+     ITEM_LEATHER_BOOTS, 1, 1,
+     {M(ITEM_LEATHER, 4)}, {0,0,0, 1,0,1, 1,0,1}},
+    {EV(CRAFT_RECIPE_DIAMOND_HELMET), "DIAMOND HELMET", RECIPE_MATERIAL,
+     ITEM_DIAMOND_HELMET, 1, 1,
+     {M(ITEM_DIAMOND, 5)}, {1,1,1, 1,0,1, 0,0,0}},
+    {EV(CRAFT_RECIPE_DIAMOND_LEGS), "DIAMOND LEGS", RECIPE_MATERIAL,
+     ITEM_DIAMOND_LEGGINGS, 1, 1,
+     {M(ITEM_DIAMOND, 7)}, {1,1,1, 1,0,1, 1,0,1}},
+    {EV(CRAFT_RECIPE_DIAMOND_BOOTS), "DIAMOND BOOTS", RECIPE_MATERIAL,
+     ITEM_DIAMOND_BOOTS, 1, 1,
+     {M(ITEM_DIAMOND, 4)}, {0,0,0, 1,0,1, 1,0,1}},
+    {EV(CRAFT_RECIPE_DISPENSER), "DISPENSER", RECIPE_BLOCK, BLOCK_DISPENSER,
+     1, 3, {B(BLOCK_COBBLESTONE, 7), M(ITEM_BOW, 1), M(ITEM_REDSTONE_DUST, 1)},
+     {1,1,1, 1,2,1, 1,3,1}},
+    {EV(CRAFT_RECIPE_REPEATER), "REDSTONE REPEATER", RECIPE_BLOCK,
+     BLOCK_REDSTONE_REPEATER_OFF, 1, 3,
+     {B(BLOCK_STONE, 3), B(BLOCK_REDSTONE_TORCH_ON, 2),
+      M(ITEM_REDSTONE_DUST, 1)},
+     {0,0,0, 2,3,2, 1,1,1}},
+    {EV(CRAFT_RECIPE_DETECTOR_RAIL), "DETECTOR RAIL x6", RECIPE_BLOCK,
+     BLOCK_DETECTOR_RAIL, 6, 3,
+     {M(ITEM_IRON_INGOT, 6), B(BLOCK_STONE_PRESSURE_PLATE, 1),
+      M(ITEM_REDSTONE_DUST, 1)},
+     {1,0,1, 1,2,1, 1,3,1}},
+    {EV(CRAFT_RECIPE_JACK_O_LANTERN), "JACK O LANTERN", RECIPE_BLOCK,
+     BLOCK_JACK_O_LANTERN, 1, 2,
+     {B(BLOCK_PUMPKIN, 1), B(BLOCK_TORCH, 1)}, {0,1,0, 0,2,0, 0,0,0}},
+    /* Gold armor closes the four Beta armor materials; TNT gives the once-inert
+       block its era recipe and its fuse. In enum+table order. */
+    {EV(CRAFT_RECIPE_GOLD_HELMET), "GOLD HELMET", RECIPE_MATERIAL,
+     ITEM_GOLD_HELMET, 1, 1,
+     {M(ITEM_GOLD_INGOT, 5)}, {1,1,1, 1,0,1, 0,0,0}},
+    {EV(CRAFT_RECIPE_GOLD_CHEST), "GOLD CHEST", RECIPE_MATERIAL,
+     ITEM_GOLD_CHESTPLATE, 1, 1,
+     {M(ITEM_GOLD_INGOT, 8)}, {1,0,1, 1,1,1, 1,1,1}},
+    {EV(CRAFT_RECIPE_GOLD_LEGS), "GOLD LEGS", RECIPE_MATERIAL,
+     ITEM_GOLD_LEGGINGS, 1, 1,
+     {M(ITEM_GOLD_INGOT, 7)}, {1,1,1, 1,0,1, 1,0,1}},
+    {EV(CRAFT_RECIPE_GOLD_BOOTS), "GOLD BOOTS", RECIPE_MATERIAL,
+     ITEM_GOLD_BOOTS, 1, 1,
+     {M(ITEM_GOLD_INGOT, 4)}, {0,0,0, 1,0,1, 1,0,1}},
+    {EV(CRAFT_RECIPE_TNT), "TNT", RECIPE_BLOCK, BLOCK_TNT, 1, 2,
+     {M(ITEM_SULPHUR, 5), B(BLOCK_SAND, 4)}, {1,2,1, 2,1,2, 1,2,1}},
+    /* Gold tools and the Beta food/material chain. In enum+table order. */
+    {EV(CRAFT_RECIPE_GOLD_PICK), "GOLD PICKAXE", RECIPE_TOOL,
+     TOOL_OUTPUT(TOOL_PICKAXE, PICKAXE_GOLD), 1, 2,
+     {M(ITEM_GOLD_INGOT, 3), M(ITEM_STICK, 2)}, {1,1,1, 0,2,0, 0,2,0}},
+    {EV(CRAFT_RECIPE_GOLD_AXE), "GOLD AXE", RECIPE_TOOL,
+     TOOL_OUTPUT(TOOL_AXE, PICKAXE_GOLD), 1, 2,
+     {M(ITEM_GOLD_INGOT, 3), M(ITEM_STICK, 2)}, {1,1,0, 1,2,0, 0,2,0}},
+    {EV(CRAFT_RECIPE_GOLD_SHOVEL), "GOLD SHOVEL", RECIPE_TOOL,
+     TOOL_OUTPUT(TOOL_SHOVEL, PICKAXE_GOLD), 1, 2,
+     {M(ITEM_GOLD_INGOT, 1), M(ITEM_STICK, 2)}, {0,1,0, 0,2,0, 0,2,0}},
+    {EV(CRAFT_RECIPE_GOLD_SWORD), "GOLD SWORD", RECIPE_TOOL,
+     TOOL_OUTPUT(TOOL_SWORD, PICKAXE_GOLD), 1, 2,
+     {M(ITEM_GOLD_INGOT, 2), M(ITEM_STICK, 1)}, {0,1,0, 0,1,0, 0,2,0}},
+    {EV(CRAFT_RECIPE_GOLD_HOE), "GOLD HOE", RECIPE_TOOL,
+     TOOL_OUTPUT(TOOL_HOE, PICKAXE_GOLD), 1, 2,
+     {M(ITEM_GOLD_INGOT, 2), M(ITEM_STICK, 2)}, {1,1,0, 0,2,0, 0,2,0}},
+    {EV(CRAFT_RECIPE_BRICK_BLOCK), "BRICK BLOCK", RECIPE_BLOCK, BLOCK_BRICKS,
+     1, 1, {M(ITEM_BRICK, 4)}, {1,1,0, 1,1,0, 0,0,0}},
+    {EV(CRAFT_RECIPE_SNOW_BLOCK), "SNOW BLOCK", RECIPE_BLOCK, BLOCK_SNOW_BLOCK,
+     1, 1, {M(ITEM_SNOWBALL, 4)}, {1,1,0, 1,1,0, 0,0,0}},
+    {EV(CRAFT_RECIPE_PAPER), "PAPER x3", RECIPE_MATERIAL, ITEM_PAPER, 3, 1,
+     {B(BLOCK_SUGAR_CANE, 3)}, {1,1,1, 0,0,0, 0,0,0}},
+    {EV(CRAFT_RECIPE_SUGAR), "SUGAR", RECIPE_MATERIAL, ITEM_SUGAR, 1, 1,
+     {B(BLOCK_SUGAR_CANE, 1)}, {1,0,0, 0,0,0, 0,0,0}},
+    {EV(CRAFT_RECIPE_BOOK), "BOOK", RECIPE_MATERIAL, ITEM_BOOK, 1, 2,
+     {M(ITEM_PAPER, 3), M(ITEM_LEATHER, 1)}, {0,0,0, 1,1,1, 0,2,0}},
+    {EV(CRAFT_RECIPE_BOWL), "BOWL", RECIPE_MATERIAL, ITEM_BOWL, 1, 1,
+     {B(BLOCK_PLANKS, 3)}, {0,0,0, 1,0,1, 0,1,0}},
+    {EV(CRAFT_RECIPE_STEW), "STEW", RECIPE_MATERIAL, ITEM_STEW, 1, 3,
+     {M(ITEM_BOWL, 1), B(BLOCK_BROWN_MUSHROOM, 1),
+      B(BLOCK_RED_MUSHROOM, 1)},
+     {0,0,0, 1,2,3, 0,0,0}},
+    {EV(CRAFT_RECIPE_CAKE), "CAKE", RECIPE_BLOCK, BLOCK_CAKE, 1, 4,
+     {M(ITEM_MILK_BUCKET, 3), M(ITEM_SUGAR, 2), M(ITEM_EGG, 1),
+      M(ITEM_WHEAT, 3)},
+     {1,1,1, 2,3,2, 4,4,4}},
+    {EV(CRAFT_RECIPE_GOLDEN_APPLE), "GOLDEN APPLE", RECIPE_MATERIAL,
+     ITEM_GOLDEN_APPLE, 1, 2,
+     {M(ITEM_APPLE, 1), B(BLOCK_GOLD_BLOCK, 8)},
+     {2,2,2, 2,1,2, 2,2,2}},
+    {EV(CRAFT_RECIPE_ROSE_RED), "ROSE RED", RECIPE_MATERIAL, ITEM_ROSE_RED, 1,
+     1, {B(BLOCK_ROSE, 1)}, {0,1,0, 0,0,0, 0,0,0}},
+    {EV(CRAFT_RECIPE_DANDELION_YELLOW), "DANDELION YELLOW", RECIPE_MATERIAL,
+     ITEM_DANDELION_YELLOW, 1, 1,
+     {B(BLOCK_DANDELION, 1)}, {0,1,0, 0,0,0, 0,0,0}},
+    {EV(CRAFT_RECIPE_BONEMEAL), "BONEMEAL x3", RECIPE_MATERIAL, ITEM_BONEMEAL,
+     3, 1, {M(ITEM_BONE, 1)}, {0,1,0, 0,0,0, 0,0,0}},
+    {EV(CRAFT_RECIPE_WOOL), "WOOL", RECIPE_BLOCK, BLOCK_WOOL, 1, 1,
+     {M(ITEM_STRING, 4)}, {1,1,0, 1,1,0, 0,0,0}},
+    {EV(CRAFT_RECIPE_BOOKSHELF), "BOOKSHELF", RECIPE_BLOCK, BLOCK_BOOKSHELF, 1,
+     2, {B(BLOCK_PLANKS, 6), M(ITEM_BOOK, 3)}, {1,1,1, 2,2,2, 1,1,1}},
+    {EV(CRAFT_RECIPE_BIRCH_PLANKS), "BIRCH PLANKS x4", RECIPE_BLOCK,
+     BLOCK_PLANKS, 4, 1,
+     {B(BLOCK_BIRCH_WOOD, 1)}, {1,0,0, 0,0,0, 0,0,0}},
+    {EV(CRAFT_RECIPE_SPRUCE_PLANKS), "SPRUCE PLANKS x4", RECIPE_BLOCK,
+     BLOCK_PLANKS, 4, 1,
+     {B(BLOCK_SPRUCE_WOOD, 1)}, {1,0,0, 0,0,0, 0,0,0}},
+    {EV(CRAFT_RECIPE_PISTON), "PISTON", RECIPE_BLOCK, BLOCK_PISTON, 1, 4,
+     {B(BLOCK_PLANKS, 3), B(BLOCK_COBBLESTONE, 4), M(ITEM_IRON_INGOT, 1),
+      M(ITEM_REDSTONE_DUST, 1)},
+     {1,1,1, 3,2,3, 3,4,3}},
+    {EV(CRAFT_RECIPE_STICKY_PISTON), "STICKY PISTON", RECIPE_BLOCK,
+     BLOCK_STICKY_PISTON, 1, 2,
+     {B(BLOCK_PISTON, 1), M(ITEM_SLIMEBALL, 1)}, {1,0,0, 0,2,0, 0,0,0}},
+    {EV(CRAFT_RECIPE_MINECART), "MINECART", RECIPE_MATERIAL, ITEM_MINECART, 1,
+     1, {M(ITEM_IRON_INGOT, 5)}, {1,0,1, 1,1,1, 0,0,0}},
+    {EV(CRAFT_RECIPE_BOAT), "BOAT", RECIPE_MATERIAL, ITEM_BOAT, 1, 1,
+     {B(BLOCK_PLANKS, 5)}, {1,0,1, 1,1,1, 0,0,0}}
 };
 #define SNAPSHOT_COUNT ((int)(sizeof(SNAPSHOT) / sizeof(SNAPSHOT[0])))
 
@@ -331,7 +456,7 @@ static const char *material_name(uint8_t id) {
 
 /* A recipe's ingredient multiset, order-insensitive, for the duplicate scan. */
 static void ingredient_key(const CraftRecipe *recipe, char *out, size_t size) {
-    RecipeIngredient sorted[3];
+    RecipeIngredient sorted[4];
     const uint8_t n = recipe->ingredient_count;
     for (uint8_t i = 0; i < n; ++i) sorted[i] = recipe->ingredients[i];
     for (uint8_t i = 0; i + 1 < n; ++i)
@@ -357,6 +482,7 @@ static uint8_t name_tier(const char *name) {
     if (strncmp(name, "STONE ", 6) == 0) return PICKAXE_STONE;
     if (strncmp(name, "IRON ", 5) == 0) return PICKAXE_IRON;
     if (strncmp(name, "DIAMOND ", 8) == 0) return PICKAXE_DIAMOND;
+    if (strncmp(name, "GOLD ", 5) == 0) return PICKAXE_GOLD;
     return PICKAXE_NONE;
 }
 
@@ -399,7 +525,7 @@ static void print_matrix(void) {
                  s->output_count == r->output_count &&
                  s->ingredient_count == r->ingredient_count &&
                  strcmp(s->name, r->name) == 0;
-        for (int k = 0; ok && k < 3; ++k)
+        for (int k = 0; ok && k < 4; ++k)
             if (!same_ingredient(&r->ingredients[k], &s->ingredients[k])) ok = 0;
         char ingredients[96];
         int w = 0;
@@ -447,7 +573,7 @@ int main(int argc, char **argv) {
               "is missing a recipe",
               count, SNAPSHOT_COUNT);
 
-    /* --- enum -> index, for all 46 --------------------------------------- */
+    /* --- enum -> index, for all 105 -------------------------------------- */
     for (int i = 0; i < count && i < SNAPSHOT_COUNT; ++i) {
         CHECK_MSG(SNAPSHOT[i].enum_value == i,
                   "row %d: CRAFT_RECIPE_* value is %d, the table index is %d "
@@ -480,7 +606,7 @@ int main(int argc, char **argv) {
                   "row %d (%s): ingredient_count is %u, snapshot says %u", i,
                   want->name, (unsigned)real->ingredient_count,
                   (unsigned)want->ingredient_count);
-        for (int k = 0; k < 3; ++k) {
+        for (int k = 0; k < 4; ++k) {
             CHECK_MSG(same_ingredient(&real->ingredients[k],
                                       &want->ingredients[k]),
                       "row %d (%s): ingredient %d is {%u,%u,%u}, snapshot says "
@@ -602,13 +728,15 @@ int main(int argc, char **argv) {
                   (unsigned)TOOL_OUTPUT_TIER(recipe->output_id));
         /* The head ingredient must be the one that tier is made of. */
         static const uint8_t tier_block[] = {BLOCK_PLANKS, BLOCK_COBBLESTONE,
-                                             BLOCK_IRON_BLOCK, BLOCK_DIAMOND_BLOCK};
+                                             BLOCK_IRON_BLOCK, BLOCK_DIAMOND_BLOCK,
+                                             BLOCK_GOLD_BLOCK};
         static const uint8_t tier_material[] = {ITEM_STICK, ITEM_STICK,
-                                                ITEM_IRON_INGOT, ITEM_DIAMOND};
+                                                ITEM_IRON_INGOT, ITEM_DIAMOND,
+                                                ITEM_GOLD_INGOT};
         const int t = (int)tier - 1;
-        CHECK_MSG(t >= 0 && t <= 3, "row %d: \"%s\" has an out-of-range tier",
+        CHECK_MSG(t >= 0 && t <= 4, "row %d: \"%s\" has an out-of-range tier",
                   i, recipe->name);
-        if (t < 0 || t > 3) continue;
+        if (t < 0 || t > 4) continue;
         unsigned head = 0, sticks = 0;
         CHECK_MSG(tool_recipe_shape(kind, &head, &sticks),
                   "row %d: \"%s\" has an unknown tool kind", i, recipe->name);

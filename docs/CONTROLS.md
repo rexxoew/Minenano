@@ -198,7 +198,14 @@ na mesma pressão (§5.2.1).
 
 ### 5.4 Correr — segurar `L + B` (`INPUT_SPRINT`)
 
-- Velocidade 5,2 m/s contra 3,2 m/s andando; na água ambos recebem ×0,62.
+- Velocidade 5,2 m/s contra 4,3 m/s andando (era); na água ambos recebem ×0,62.
+  O sprint é divergência Nano (a era não tinha); o andar é o número da era.
+
+### 5.4.1 Esgueirar-se — segurar `L + cima/baixo` (`INPUT_SNEAK`)
+
+- Anda a 1,3 m/s e **recusa bordas**: parado no chão, o passo que perderia o
+  apoio volta atrás. Pular continua valendo (e o ar desliga o freio).
+  No desktop: `M + W/S`.
 
 ### 5.5 Câmera (sem `L`)
 
@@ -241,7 +248,14 @@ contextual em `game.c`:
 |---|---|
 | **Bancada** (`BLOCK_CRAFTING_TABLE`) | Abre o navegador de receitas 3×3 (§6.3) |
 | **Fornalha** (apagada ou acesa, com registro no save) | Abre a interface da fornalha (§6.4); sem registro → mensagem `INVENTORY FULL` |
+| **Repetidor** (apagado ou aceso) | Gira o atraso 1–4 lotes (era: clique-direito) |
+| **Carrinho/barco mirado (até 3,5 blocos, com visão)** | Embarca; `Select` de novo ou pulo desembarca |
 | **Nada relevante** | Abre o inventário na pane de receitas (CRAFT) para navegação — **não fabrica nada sozinho** |
+
+Colocar (`L+X` / soltar `L`) com a mão no item também usa: arco dispara,
+ovo/bola de neve arremessam, balde enche/derrama, pederneira acende,
+carrinho assenta no trilho mirado, barco na água mirada, bolo mirado come
+por fatia e tinta na mão tinge a lã mirada.
 
 ---
 
@@ -354,9 +368,12 @@ entre elas (`INPUT_CRAFT`); `L+Y`/`E` e `B` fecham; `Start` fecha e pausa.
   coletável no chão. A recusa (`NEED MATERIALS`) só acontece quando não há
   material, ou quando nem o pool nem o mundo têm lugar — e nesse caso nada é
   consumido.
-- Receitas atuais: forno, baú, tochas, escadas de madeira/pedregulho, cerca,
-  alçapão, porta e picaretas (madeira/pedra/ferro/diamante) — lista completa
-  em [CRAFTING_RECIPES.md](CRAFTING_RECIPES.md).
+- Receitas atuais: 75 — do conjunto básico (forno, baú, tochas, escadas,
+  cerca, alçapão, porta, ferramentas e armas nos quatro tiers) às armaduras de
+  couro/ferro/diamante, aos dispositivos de redstone (alavanca, botões, placas,
+  tocha de redstone, trilhos, repetidor, dispensador, trilho detector), à
+  agricultura e à abóbora-lanterna — lista completa em
+  [CRAFTING_RECIPES.md](CRAFTING_RECIPES.md).
 - Rodapé no HUD: `LR CAT UD ITEM L+LR VAR A MAKE SEL TAB`.
 
 ### 6.4 Fornalha (fornalha + `Select`)

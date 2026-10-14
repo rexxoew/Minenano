@@ -35,6 +35,10 @@ void voxel_sky_set_catalog_environment(const uint8_t *rgba, int width,
    face light all follow together. Defaults to 0; harnesses never set it,
    so every existing capture and gate is untouched. */
 void voxel_sky_set_overcast(float amount);
+/* Nether palette: when set, voxel_sky_prepare paints the bloody dark
+   instead of the day cycle (sky, fog, dim light, no clouds or stars).
+   Defaults to 0; the renderer sets it from the dimension every frame. */
+void voxel_sky_set_nether(int nether);
 
 #ifdef MINENANO_TESTING
 #include <stdint.h>

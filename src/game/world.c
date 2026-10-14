@@ -24,7 +24,24 @@ struct World {
     int active_mode;        /* 0 load/generate, 1 write. */
     uint8_t scratch_blocks[WORLD_SECTION_BLOCKS];
     uint8_t scratch_meta[WORLD_SECTION_BLOCKS];
+    /* Last recorded definitive-failure cause (WorldStreamError): a latch for
+       HUD/tests, not a halt. Streaming continues around failed columns (each
+       parked per-column), and ERROR is returned only on the step where a
+       section just failed — never as a standing state. */
     int error;
+    /* Telemetry counters (see world_telemetry): unconditional integers, no
+       clock, no allocation. t_steps is also the epoch for req_step stamps. */
+    uint32_t t_steps;
+    uint32_t t_assigns;
+    uint32_t t_sections;
+    uint32_t t_publishes;
+    uint32_t t_flush_sections;
+    uint32_t t_relights;
+    uint32_t t_err_events[4];
+    uint32_t t_req_ready_total;
+    uint32_t t_req_ready_worst;
+    int32_t t_req_ready_worst_cx;
+    int32_t t_req_ready_worst_cz;
     /* Storage hooks (implemented by save.c region layer). */
     int (*section_read)(void *ctx, int rx, int rz, int lx, int lz, int sy,
                         uint8_t *blocks, uint8_t *meta);
@@ -156,11 +173,84 @@ void world_set_seed(World *world, uint32_t seed) {
     world->window_valid = 0;
     world->active_column = -1;
     world->error = 0;
+    /* New generation epoch: telemetry restarts with the columns it measures. */
+    world->t_steps = 0;
+    world->t_assigns = 0;
+    world->t_sections = 0;
+    world->t_publishes = 0;
+    world->t_flush_sections = 0;
+    world->t_relights = 0;
+    memset(world->t_err_events, 0, sizeof(world->t_err_events));
+    world->t_req_ready_total = 0;
+    world->t_req_ready_worst = 0;
+    world->t_req_ready_worst_cx = 0;
+    world->t_req_ready_worst_cz = 0;
     for (int i = 0; i < WORLD_CACHE_COLUMNS; ++i) {
         world->columns[i].state = WORLD_CHUNK_EMPTY;
         world->columns[i].dirty = 0;
         world->columns[i].sections_ready = 0;
         world->columns[i].stream_stage = 0;
+        world->columns[i].failed = 0;
+        world->columns[i].fail_attempts = 0;
+        world->columns[i].req_step = 0;
+        world->columns[i].chunk_x = -1;
+        world->columns[i].chunk_z = -1;
+        world->columns[i].light_dirty = 0;
+        memset(world->columns[i].section_empty, 0,
+               sizeof(world->columns[i].section_empty));
+        memset(world->columns[i].section_min, 0,
+               sizeof(world->columns[i].section_min));
+        memset(world->columns[i].section_max, 15,
+               sizeof(world->columns[i].section_max));
+        /* Column-range init: fully occupied [0,127] = no skip, safe. */
+        memset(world->columns[i].col_min, 0,
+               sizeof(world->columns[i].col_min));
+        memset(world->columns[i].col_max, 127,
+               sizeof(world->columns[i].col_max));
+    }
+}
+
+/* Retarget the world at a dimension crossing: swap the generation
+   identity (seed, version, section callback, biome classifier) and discard
+   every resident column exactly like world_set_seed does. The caller flushes
+   dirty columns first (game_save on travel): anything still only in RAM is
+   dropped with its dimension, which is why travel always saves first. */
+void world_retarget(World *world, uint32_t seed, uint32_t version,
+                    WorldGenerateSectionFn generate, void *generate_context,
+                    WorldBiomeFn biome_at) {
+    if (!world) return;
+    world->config.seed = seed;
+    world->config.generator_version = version;
+    if (generate) {
+        world->config.generate_section = generate;
+        world->config.generate_context = generate_context;
+    }
+    world->config.biome_at = biome_at;
+    world->window_x = -1;
+    world->window_z = -1;
+    world->window_valid = 0;
+    world->active_column = -1;
+    world->error = 0;
+    /* New generation epoch: telemetry restarts with the columns it measures. */
+    world->t_steps = 0;
+    world->t_assigns = 0;
+    world->t_sections = 0;
+    world->t_publishes = 0;
+    world->t_flush_sections = 0;
+    world->t_relights = 0;
+    memset(world->t_err_events, 0, sizeof(world->t_err_events));
+    world->t_req_ready_total = 0;
+    world->t_req_ready_worst = 0;
+    world->t_req_ready_worst_cx = 0;
+    world->t_req_ready_worst_cz = 0;
+    for (int i = 0; i < WORLD_CACHE_COLUMNS; ++i) {
+        world->columns[i].state = WORLD_CHUNK_EMPTY;
+        world->columns[i].dirty = 0;
+        world->columns[i].sections_ready = 0;
+        world->columns[i].stream_stage = 0;
+        world->columns[i].failed = 0;
+        world->columns[i].fail_attempts = 0;
+        world->columns[i].req_step = 0;
         world->columns[i].chunk_x = -1;
         world->columns[i].chunk_z = -1;
         world->columns[i].light_dirty = 0;
@@ -194,6 +284,110 @@ void world_attach_storage(World *world,
 /* ------------------------------------------------------------------------- */
 /* Streaming queue                                                           */
 /* ------------------------------------------------------------------------- */
+
+/* Homes one positional slot during a window slide: the kept column holding
+   the slot's wanted coordinates swaps in, or a genuinely new coordinate
+   resets the slot to EMPTY (restarting failed/attempts/telemetry with it).
+   Must only run when every new coordinate sorts after every kept one in the
+   pass order (see slide_pass): otherwise the reset lands on a kept column
+   that a later target still needs. */
+static void slide_assign_slot(World *world, int ox, int oz, int target) {
+    const int want_x = ox + (target % WORLD_CACHE_SIDE);
+    const int want_z = oz + (target / WORLD_CACHE_SIDE);
+    int found = -1;
+    for (int s = 0; s < WORLD_CACHE_COLUMNS; ++s) {
+        if (world->columns[s].state != WORLD_CHUNK_EMPTY &&
+            world->columns[s].chunk_x == want_x &&
+            world->columns[s].chunk_z == want_z) {
+            found = s;
+            break;
+        }
+    }
+    if (found >= 0) {
+        if (found != target) {
+            WorldChunkColumn tmp = world->columns[target];
+            world->columns[target] = world->columns[found];
+            world->columns[found] = tmp;
+        }
+        return;
+    }
+    WorldChunkColumn *column = &world->columns[target];
+    column->state = WORLD_CHUNK_EMPTY;
+    column->dirty = 0;
+    column->sections_ready = 0;
+    column->stream_stage = 0;
+    /* A recycled slot restarts clean: evict-and-return is the walk-away
+       recovery path for parked columns. */
+    column->failed = 0;
+    column->fail_attempts = 0;
+    column->req_step = 0;
+    column->chunk_x = -1;
+    column->chunk_z = -1;
+    column->light_dirty = 0;
+    memset(column->section_empty, 0, sizeof(column->section_empty));
+    memset(column->section_min, 0, sizeof(column->section_min));
+    memset(column->section_max, 15, sizeof(column->section_max));
+    memset(column->col_min, 0, sizeof(column->col_min));
+    memset(column->col_max, 127, sizeof(column->col_max));
+}
+
+/* Sweep leftovers: a slot whose content does not match its positional
+   coordinates would read as unloaded yet never be refilled (READY looks
+   done to the picker). Reset every such slot to EMPTY. Safety net only —
+   a correct slide leaves nothing for it. */
+static void slide_sweep(World *world, int ox, int oz) {
+    for (int dz = 0; dz < WORLD_CACHE_SIDE; ++dz) {
+        for (int dx = 0; dx < WORLD_CACHE_SIDE; ++dx) {
+            const int slot = dz * WORLD_CACHE_SIDE + dx;
+            WorldChunkColumn *column = &world->columns[slot];
+            if (column->state != WORLD_CHUNK_EMPTY &&
+                (column->chunk_x != ox + dx ||
+                 column->chunk_z != oz + dz)) {
+                column->state = WORLD_CHUNK_EMPTY;
+                column->dirty = 0;
+                column->sections_ready = 0;
+                column->stream_stage = 0;
+                column->failed = 0;
+                column->fail_attempts = 0;
+                column->req_step = 0;
+                column->chunk_x = -1;
+                column->chunk_z = -1;
+                column->light_dirty = 0;
+                memset(column->section_empty, 0,
+                       sizeof(column->section_empty));
+                memset(column->section_min, 0,
+                       sizeof(column->section_min));
+                memset(column->section_max, 15,
+                       sizeof(column->section_max));
+                memset(column->col_min, 0, sizeof(column->col_min));
+                memset(column->col_max, 127, sizeof(column->col_max));
+            }
+        }
+    }
+}
+
+/* One single-axis slide to (ox, oz): re-homes kept columns, resets only
+   uncovered coordinates, then sweeps. `ascending` must match the direction
+   the origin moved: when it increases, kept columns sort below their new
+   slots and displaced stale content lands on still-unprocessed high slots,
+   where the new-coordinate resets harmlessly consume it; when it
+   decreases the mirror holds. Processing the wrong order destroys kept
+   columns — including dirty ones — on the decreasing side (a full-window
+   re-stream plus silent edit loss, caught by traverse_bench's frame-0
+   hold and the west-shift regression tests). Diagonal shifts run as two
+   single-axis passes from world_request_window. */
+static void slide_pass(World *world, int ox, int oz, int ascending) {
+    if (ascending) {
+        for (int target = 0; target < WORLD_CACHE_COLUMNS; ++target)
+            slide_assign_slot(world, ox, oz, target);
+    } else {
+        for (int target = WORLD_CACHE_COLUMNS - 1; target >= 0; --target)
+            slide_assign_slot(world, ox, oz, target);
+    }
+    world->window_x = ox;
+    world->window_z = oz;
+    slide_sweep(world, ox, oz);
+}
 
 void world_request_window(World *world, int center_chunk_x,
                           int center_chunk_z) {
@@ -235,82 +429,29 @@ void world_request_window(World *world, int center_chunk_x,
                 return;
         }
     }
-    world->window_x = ox;
-    world->window_z = oz;
     world->window_valid = 1;
     /* Sliding window: slots are positional (slot_for maps chunk minus
        origin), so kept columns move to their new positional slot and only
        uncovered coordinates go stale. A one-column shift re-streams 5
        columns instead of 25 (40 sections instead of 200) with identical
-       memory. In-flight work restarts (at most one section lost). */
+       memory — in every direction (see slide_pass). In-flight work restarts
+       (at most one section lost). */
     world->active_column = -1;
-    for (int dz = 0; dz < WORLD_CACHE_SIDE; ++dz) {
-        for (int dx = 0; dx < WORLD_CACHE_SIDE; ++dx) {
-            const int target = dz * WORLD_CACHE_SIDE + dx;
-            const int want_x = ox + dx, want_z = oz + dz;
-            int found = -1;
-            for (int s = 0; s < WORLD_CACHE_COLUMNS; ++s) {
-                if (world->columns[s].state != WORLD_CHUNK_EMPTY &&
-                    world->columns[s].chunk_x == want_x &&
-                    world->columns[s].chunk_z == want_z) {
-                    found = s;
-                    break;
-                }
-            }
-            if (found >= 0) {
-                if (found != target) {
-                    WorldChunkColumn tmp = world->columns[target];
-                    world->columns[target] = world->columns[found];
-                    world->columns[found] = tmp;
-                }
-            } else {
-                WorldChunkColumn *column = &world->columns[target];
-                column->state = WORLD_CHUNK_EMPTY;
-                column->dirty = 0;
-                column->sections_ready = 0;
-                column->stream_stage = 0;
-                column->chunk_x = -1;
-                column->chunk_z = -1;
-                column->light_dirty = 0;
-                memset(column->section_empty, 0,
-                       sizeof(column->section_empty));
-                memset(column->section_min, 0,
-                       sizeof(column->section_min));
-                memset(column->section_max, 15,
-                       sizeof(column->section_max));
-                memset(column->col_min, 0, sizeof(column->col_min));
-                memset(column->col_max, 127, sizeof(column->col_max));
-            }
-        }
+    if (ox != world->window_x && oz != world->window_z) {
+        /* Diagonal shift: run it as two single-axis slides (x, then z) so
+           each pass moves the origin in one direction only. */
+        slide_pass(world, ox, world->window_z, ox > world->window_x);
+        slide_pass(world, ox, oz, oz > world->window_z);
+    } else if (ox != world->window_x) {
+        slide_pass(world, ox, oz, ox > world->window_x);
+    } else {
+        slide_pass(world, ox, oz, oz > world->window_z);
     }
-    /* Sweep leftovers: a slot whose content does not match its positional
-       coordinates would read as unloaded yet never be refilled (READY
-       looks done to the picker). Reset every such slot to EMPTY. */
-    for (int dz = 0; dz < WORLD_CACHE_SIDE; ++dz) {
-        for (int dx = 0; dx < WORLD_CACHE_SIDE; ++dx) {
-            const int slot = dz * WORLD_CACHE_SIDE + dx;
-            WorldChunkColumn *column = &world->columns[slot];
-            if (column->state != WORLD_CHUNK_EMPTY &&
-                (column->chunk_x != ox + dx ||
-                 column->chunk_z != oz + dz)) {
-                column->state = WORLD_CHUNK_EMPTY;
-                column->dirty = 0;
-                column->sections_ready = 0;
-                column->stream_stage = 0;
-                column->chunk_x = -1;
-                column->chunk_z = -1;
-                column->light_dirty = 0;
-                memset(column->section_empty, 0,
-                       sizeof(column->section_empty));
-                memset(column->section_min, 0,
-                       sizeof(column->section_min));
-                memset(column->section_max, 15,
-                       sizeof(column->section_max));
-                memset(column->col_min, 0, sizeof(column->col_min));
-                memset(column->col_max, 127, sizeof(column->col_max));
-            }
-        }
-    }
+    /* A shift that leaves no parked column behind also retires the cause
+       latch: evict-and-return is the walk-away recovery path, and a stale
+       cause would keep reporting failure for a window that has none. */
+    if (world_failed_count(world) == 0)
+        world->error = 0;
 }
 
 /* Picks the nearest not-ready column in the window, biased toward the center.
@@ -335,6 +476,7 @@ void world_set_scheduler_phased(int enabled) {
 }
 
 static int column_phase(const WorldChunkColumn *column) {
+    if (column->failed) return -1;   /* parked: skipped until clear/recycle */
     if (column->state == WORLD_CHUNK_READY && !column->dirty &&
         column->light_dirty == 0)
         return -1;   /* nothing to do */
@@ -373,6 +515,7 @@ static int pick_next_column(World *world) {
     const int cx = world->want_x, cz = world->want_z;
     for (int i = 0; i < WORLD_CACHE_COLUMNS; ++i) {
         WorldChunkColumn *column = &world->columns[i];
+        if (column->failed) continue;
         if (column->state == WORLD_CHUNK_READY && !column->dirty &&
             column->light_dirty == 0) continue;
         if (column->state == WORLD_CHUNK_LOADING && column->sections_ready >=
@@ -393,6 +536,7 @@ static int has_pending_load(const World *world) {
     if (!world->window_valid) return 0;
     for (int i = 0; i < WORLD_CACHE_COLUMNS; ++i) {
         const WorldChunkColumn *column = &world->columns[i];
+        if (column->failed) continue;
         if (column->state == WORLD_CHUNK_LOADING &&
             column->sections_ready < WORLD_SECTIONS_PER_COLUMN)
             return 1;
@@ -492,6 +636,20 @@ static void derive_column_range(WorldChunkColumn *column) {
     }
 }
 
+/* Parks a column as definitively failed: partial sections stay in RAM (reads
+   keep returning UNLOADED, resident edits stay dirty and unsaved), the cause
+   latches for HUD/tests, and in-flight work is dropped so the picker moves
+   on to healthy columns. No new allocation, no spin: a parked column is
+   skipped until world_clear_error or a slot recycle. */
+static void park_column_failed(World *world, WorldChunkColumn *column,
+                               WorldStreamError cause) {
+    column->failed = 1;
+    if ((int)cause >= 0 && (int)cause < 4)
+        ++world->t_err_events[(int)cause];
+    world->error = (int)cause;
+    world->active_column = -1;
+}
+
 static int generate_one_section(World *world, WorldChunkColumn *column,
                                  int section_y) {
     uint8_t *blocks = column->blocks + (size_t)section_y * WORLD_SECTION_BLOCKS;
@@ -501,7 +659,11 @@ static int generate_one_section(World *world, WorldChunkColumn *column,
                                        world->config.generator_version,
                                        column->chunk_x, section_y,
                                        column->chunk_z, blocks, meta) != 0) {
-        world->error = 1;
+        /* Deterministic per (seed, version, coords): retrying identical
+           inputs cannot heal, so this parks at once instead of burning the
+           bounded storage retries. Corrupt-or-I/O is still an error, never
+           air: the column simply never publishes. */
+        park_column_failed(world, column, WORLD_STREAM_GENERATE_FAILED);
         return 0;
     }
     ++world->stats_generated;
@@ -527,7 +689,17 @@ static int load_one_section(World *world, WorldChunkColumn *column,
     }
     if (status == 2)
         return generate_one_section(world, column, section_y);
-    world->error = 1;   /* Corrupt or I/O failure is an error, not air. */
+    /* Corrupt or I/O failure is an error, not air — but possibly a transient
+       SD fault, so bounded retries precede parking (same scratch buffers, no
+       new allocation). Attempts that may still heal report PENDING, not
+       ERROR: ERROR is reserved for the step where a column parks as
+       definitively failed, which is what the HUD toast and the drains key
+       on. */
+    /* Still retryable: report failure and let the advance path drop the
+       in-flight slot (PENDING, re-picked later). Past the cap the column is
+       parked above and the same 0 reports the definitive ERROR there. */
+    if (++column->fail_attempts > WORLD_FAIL_ATTEMPTS)
+        park_column_failed(world, column, WORLD_STREAM_STORAGE_READ_FAILED);
     return 0;
 }
 
@@ -543,8 +715,12 @@ static int write_one_section(World *world, WorldChunkColumn *column,
     const int lx = column->chunk_x & 15;
     const int lz = column->chunk_z & 15;
     if (world->section_write(world->storage_ctx, rx, rz, lx, lz, section_y,
-                             blocks, meta) != 0) {
-        world->error = 1;
+                              blocks, meta) != 0) {
+        /* Same bounded-retry rule as reads: transient faults heal, past the
+           cap the column parks (dirty kept, nothing discarded). */
+        if (++column->fail_attempts > WORLD_FAIL_ATTEMPTS)
+            park_column_failed(world, column,
+                               WORLD_STREAM_STORAGE_WRITE_FAILED);
         return 0;
     }
     ++world->stats_written;
@@ -820,13 +996,35 @@ int world_light_pending(const World *world) {
 static WorldStepResult world_stream_advance_active(World *world) {
     WorldChunkColumn *column = &world->columns[world->active_column];
     if (world->active_mode == 0) {
-        if (!load_one_section(world, column, world->active_section))
-            return WORLD_STEP_ERROR;
+        /* A section that just parked its column reports ERROR (the
+           definitive-failure event the HUD and drains key on); a section
+           that may still heal on retry reports PENDING with in-flight work
+           dropped, so the picker re-attempts it on a later step. Either way
+           sections_ready only advances on real data. */
+        if (!load_one_section(world, column, world->active_section)) {
+            if (column->failed) return WORLD_STEP_ERROR;
+            world->active_column = -1;
+            return WORLD_STEP_PENDING;
+        }
         update_section_empty(column, world->active_section);
         ++column->sections_ready;
+        ++world->t_sections;
         ++world->active_section;
         if (world->active_section >= WORLD_SECTIONS_PER_COLUMN) {
             column->state = WORLD_CHUNK_READY;
+            ++world->t_publishes;
+            /* Request->READY latency in scheduler steps (see req_step):
+               deterministic for a fixed call sequence. */
+            if (column->req_step > 0) {
+                const uint32_t latency =
+                    world->t_steps - column->req_step;
+                world->t_req_ready_total += latency;
+                if (latency > world->t_req_ready_worst) {
+                    world->t_req_ready_worst = latency;
+                    world->t_req_ready_worst_cx = column->chunk_x;
+                    world->t_req_ready_worst_cz = column->chunk_z;
+                }
+            }
             derive_biome(world, column);
             derive_column_range(column);
             /* A fresh column needs its light volume before the player can
@@ -840,9 +1038,13 @@ static WorldStepResult world_stream_advance_active(World *world) {
         }
         return WORLD_STEP_PENDING;
     }
-    if (!write_one_section(world, column, world->active_section))
-        return WORLD_STEP_ERROR;
+    if (!write_one_section(world, column, world->active_section)) {
+        if (column->failed) return WORLD_STEP_ERROR;
+        world->active_column = -1;
+        return WORLD_STEP_PENDING;
+    }
     ++world->active_section;
+    ++world->t_flush_sections;
     if (world->active_section >= WORLD_SECTIONS_PER_COLUMN) {
         column->dirty = 0;
         world->active_column = -1;
@@ -876,6 +1078,7 @@ static WorldStepResult world_stream_start_work(World *world) {
         /* One bounded unit of work, like every other streaming stage: a whole
            column relight in one step. 32 KiB of sky pass plus a small torch
            BFS is well inside a frame. */
+        ++world->t_relights;
         if (!relight_column(world, column)) column->light_dirty = 0;
         else --column->light_dirty;
         return WORLD_STEP_PENDING;
@@ -910,6 +1113,8 @@ static WorldStepResult world_stream_start_work(World *world) {
             world->columns[best_slot].chunk_z = nearest_z;
             world->columns[best_slot].state = WORLD_CHUNK_LOADING;
             world->columns[best_slot].sections_ready = 0;
+            world->columns[best_slot].req_step = world->t_steps;
+            ++world->t_assigns;
             world->active_column = best_slot;
             world->active_section = 0;
             world->active_mode = 0;
@@ -927,7 +1132,10 @@ static WorldStepResult world_stream_start_work(World *world) {
 
 WorldStepResult world_stream_step(World *world) {
     if (!world) return WORLD_STEP_ERROR;
-    if (world->error) return WORLD_STEP_ERROR;
+    ++world->t_steps;
+    /* No sticky halt: a parked column is skipped by the picker while healthy
+       columns keep streaming, and ERROR is returned only on the step where a
+       section just parked its column (the definitive-failure event). */
     if (!world->window_valid) return WORLD_STEP_IDLE;
     if (world->active_column >= 0) return world_stream_advance_active(world);
     return world_stream_start_work(world);
@@ -1117,10 +1325,14 @@ int world_chunk_is_ready(const World *world, int chunk_x, int chunk_z) {
 
 WorldStepResult world_window_progress(const World *world) {
     if (!world) return WORLD_STEP_ERROR;
-    if (world->error) return WORLD_STEP_ERROR;
+    /* The sticky cause latch is informational only: parked columns are
+       excluded, so a window with definitive failures still reports READY
+       once every healthy column is done (the holes stay gate-held and the
+       HUD distinguishes them via world_failed_count). */
     if (world->active_column >= 0) return WORLD_STEP_PENDING;
     for (int i = 0; i < WORLD_CACHE_COLUMNS; ++i) {
         const WorldChunkColumn *column = &world->columns[i];
+        if (column->failed) continue;
         if (column->state == WORLD_CHUNK_LOADING) return WORLD_STEP_PENDING;
         if (column->dirty) return WORLD_STEP_PENDING;
         if (column->light_dirty) return WORLD_STEP_PENDING;
@@ -1143,6 +1355,7 @@ int world_load_pending(const World *world) {
     int count = 0;
     for (int i = 0; i < WORLD_CACHE_COLUMNS; ++i) {
         const WorldChunkColumn *column = &world->columns[i];
+        if (column->failed) continue;
         if (column->state == WORLD_CHUNK_LOADING &&
             column->sections_ready < WORLD_SECTIONS_PER_COLUMN)
             ++count;
@@ -1173,10 +1386,82 @@ int world_ready_count(const World *world) {
     return count;
 }
 
+void world_telemetry(const World *world, WorldTelemetry *out) {
+    if (!out) return;
+    memset(out, 0, sizeof(*out));
+    if (!world) return;
+    out->steps = world->t_steps;
+    out->assigns = world->t_assigns;
+    out->sections = world->t_sections;
+    out->publishes = world->t_publishes;
+    out->flush_sections = world->t_flush_sections;
+    out->relights = world->t_relights;
+    for (int i = 0; i < 4; ++i) out->err_events[i] = world->t_err_events[i];
+    out->req_ready_total = world->t_req_ready_total;
+    out->req_ready_worst = world->t_req_ready_worst;
+    out->req_ready_worst_cx = world->t_req_ready_worst_cx;
+    out->req_ready_worst_cz = world->t_req_ready_worst_cz;
+    out->pending = world_load_pending(world);
+    out->failed = world_failed_count(world);
+    out->ready = world_ready_count(world);
+    out->dirty = world_dirty_count(world);
+    /* Oldest unfinished assignment, in scheduler steps. Failed columns are
+       parked, not waiting, so they are excluded: age measures queue latency,
+       and failure has its own counters. */
+    uint32_t oldest = 0;
+    for (int i = 0; i < WORLD_CACHE_COLUMNS; ++i) {
+        const WorldChunkColumn *column = &world->columns[i];
+        if (column->failed || column->req_step == 0) continue;
+        if (column->state == WORLD_CHUNK_READY) continue;
+        const uint32_t age = world->t_steps - column->req_step;
+        if (age > oldest) oldest = age;
+    }
+    out->oldest_age_steps = oldest;
+}
+
+uint32_t world_resident_bytes(const World *world) {
+    if (!world) return 0;
+    /* Exact pool math, matching docs/NANO_MEMORY.md: blocks+meta (2x32 KiB)
+       plus the derived volumes that live per resident column. */
+    const uint32_t per_column =
+        (uint32_t)WORLD_SECTIONS_PER_COLUMN * WORLD_SECTION_BLOCKS * 2u +
+        256u + /* biome */
+        (uint32_t)WORLD_SECTIONS_PER_COLUMN * 3u + /* empty + min + max */
+        256u * 2u; /* col_min + col_max */
+    uint32_t total = 0;
+    for (int i = 0; i < WORLD_CACHE_COLUMNS; ++i) {
+        const WorldChunkColumn *column = &world->columns[i];
+        if (column->state == WORLD_CHUNK_EMPTY) continue;
+        total += per_column;
+        if (column->light) total += 32768u;
+    }
+    return total;
+}
+
+WorldStreamError world_stream_error(const World *world) {
+    if (!world) return WORLD_STREAM_OK;
+    return (WorldStreamError)world->error;
+}
+
+int world_failed_count(const World *world) {
+    if (!world) return 0;
+    int count = 0;
+    for (int i = 0; i < WORLD_CACHE_COLUMNS; ++i)
+        if (world->columns[i].failed) ++count;
+    return count;
+}
+
 int world_clear_error(World *world) {
     if (!world) return 0;
     const int previous = world->error;
     world->error = 0;
+    /* Unpark every failed column back to LOADING with attempts reset and
+       partial sections kept, so the next picked step resumes where the fault
+       struck instead of restarting the column. */
+    for (int i = 0; i < WORLD_CACHE_COLUMNS; ++i) {
+        world->columns[i].failed = 0;
+        world->columns[i].fail_attempts = 0;
+    }
     return previous;
 }
 

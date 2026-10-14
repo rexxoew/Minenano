@@ -1,9 +1,10 @@
-/* Mob 3D visual scene: the twelve acceptance screenshots at 240x240.
+/* Mob 3D visual scene: the fifteen acceptance screenshots at 240x240.
  *
  * Usage: mob3d_scene <atlas> <outdir>
  * Writes mob3d-<name>.ppm (P6): pig front/side/back/threequarter, sheep,
- * zombie, zombie close-up, a close pair, partial occlusion, behind-wall
- * (empty), roofed shade and a mid-stride walk. Visible shots assert a
+ * zombie, zombie close-up, a close pair, partial occlusion, hidden-half,
+ * behind-wall (empty), roofed shade, a mid-stride walk, ghast side and
+ * pigman front. Visible shots assert a
  * pixel delta vs the empty frame; the behind-wall shot asserts none
  * (occlusion preserved by the 3D path). The threequarter + close-up pair
  * is the anti-sprite proof: orbiting the mob reveals different faces with
@@ -11,6 +12,7 @@
  */
 #include "fbdev.h"
 #include "game.h"
+#include "mob_model.h"
 #include "mobs.h"
 #include "voxel_renderer.h"
 #include "world.h"
@@ -135,15 +137,66 @@ static int write_ppm(const char *name) {
 
 /* Pixels the mobs own in the current frame: render, clear the pool,
    render again, count differences. */
+static int mob_bbox_x0, mob_bbox_x1, mob_bbox_y0, mob_bbox_y1;
+
 static int mob_pixels(void) {
     static uint32_t with[WIDTH * HEIGHT];
     memcpy(with, fb.pixels, sizeof(with));
     memset(&game.mobs, 0, sizeof(game.mobs));
     render_frame();
     int n = 0;
-    for (size_t i = 0; i < (size_t)WIDTH * HEIGHT; ++i)
-        if (fb.pixels[i] != with[i]) ++n;
+    mob_bbox_x0 = WIDTH;
+    mob_bbox_x1 = -1;
+    mob_bbox_y0 = HEIGHT;
+    mob_bbox_y1 = -1;
+    for (int y = 0; y < HEIGHT; ++y) {
+        for (int x = 0; x < WIDTH; ++x) {
+            const size_t i = (size_t)y * WIDTH + (size_t)x;
+            if (fb.pixels[i] == with[i]) continue;
+            ++n;
+            if (x < mob_bbox_x0) mob_bbox_x0 = x;
+            if (x > mob_bbox_x1) mob_bbox_x1 = x;
+            if (y < mob_bbox_y0) mob_bbox_y0 = y;
+            if (y > mob_bbox_y1) mob_bbox_y1 = y;
+        }
+    }
+    if (getenv("MOB3D_DEBUG"))
+        (void)fprintf(stderr, "mob_pixels=%d bbox x %d..%d y %d..%d\n", n,
+                      mob_bbox_x0, mob_bbox_x1, mob_bbox_y0, mob_bbox_y1);
     return n;
+}
+
+/* Ground contact, the gate that catches a mob drawn off the ground grid.
+
+   The expected row comes from the WORLD's own projection — a pixel's ray is
+   `fw + rt*Sx + up*Sy` with the 0.68 already inside rt/up
+   (voxel_renderer.c:7220-7250), so a world point at camera depth `cz` whose
+   height below the eye is `dy` lands at
+       half_h + (0.68 * dy / cz) * (half_h / 0.68^2).
+   Evaluated at the model's own NEAR face (mob_model_bounds gives the local z
+   that yaw -pi/2 turns into world x), because the silhouette's lowest pixel
+   belongs to the near face of the body, not to its centre plane.
+
+   Nothing here reads mob_model's internals: a model that projects at the
+   wrong scale or drifts toward the frame centre fails this instead of
+   shipping as a floating sprite. Tolerance is one pixel, because the feet are
+   a plane and the fill is integer. */
+static int ground_contact_ok(uint8_t kind, float mob_x, float cam_x,
+                             float cam_y, float feet_y) {
+    float minx, miny, minz, maxx, maxy, maxz;
+    mob_model_bounds(kind, &minx, &miny, &minz, &maxx, &maxy, &maxz);
+    const float cz = (mob_x + minz) - cam_x;
+    if (cz <= 0.5f) return 0;
+    const float expected =
+        (float)(HEIGHT / 2) +
+        (0.68f * (cam_y - feet_y) / cz) *
+            ((float)(HEIGHT / 2) / (0.68f * 0.68f));
+    const int col = (mob_bbox_x0 + mob_bbox_x1) / 2;
+    if (col < mob_bbox_x0 || col > mob_bbox_x1) return 0;
+    (void)printf("ground contact %d: feet row %d, world says %.1f\n",
+                 (int)kind, mob_bbox_y1, expected);
+    return mob_bbox_y1 - (int)(expected + 0.5f) <= 1 &&
+           mob_bbox_y1 - (int)(expected + 0.5f) >= -1;
 }
 
 #define PLATFORM_EYE (FLOOR + 1.0f + PLAYER_EYE_HEIGHT)
@@ -185,6 +238,10 @@ int main(int argc, char **argv) {
     place(MOB_KIND_PIG, 0, MOB_X, 0.0f, MOB_AI_IDLE, 0.0f);
     render_frame();
     CHECK(mob_pixels() > 50);
+    /* The gate that would have caught the floating-sprite bug: the feet land
+       on the ground the world draws, to the pixel. */
+    CHECK(ground_contact_ok(MOB_KIND_PIG, MOB_X, CAM_X, PLATFORM_EYE,
+                            (float)FLOOR));
     place(MOB_KIND_PIG, 0, MOB_X, 0.0f, MOB_AI_IDLE, 0.0f);
     render_frame();
     CHECK(write_ppm("pig-side") == 0);
@@ -235,7 +292,12 @@ int main(int argc, char **argv) {
     render_frame();
     CHECK(write_ppm("pair") == 0);
 
-    /* 7: partial occlusion (step edge hides the feet ray). */
+    /* 7: partial occlusion. The wall is TWO blocks (top at world y 7) seen
+       from the platform (eye 7.62): the feet ray ends in the wall while the
+       head ray clears its top edge, so the legs hide and the head shows.
+       Verified by the same geometry in test_mob_render case 2 (feet blocked,
+       head clear, pixels > 0). A one-block wall here would block nothing
+       from this eye height and the shot would stop testing occlusion. */
     arena_reset();
     wall_build(FLOOR + 1);
     camera_at(CAM_X, PLATFORM_EYE);
@@ -246,6 +308,23 @@ int main(int argc, char **argv) {
     place(MOB_KIND_ZOMBIE, 0, MOB_X, NEG_HALF_PI, MOB_AI_IDLE, 0.0f);
     render_frame();
     CHECK(write_ppm("partial") == 0);
+
+    /* 7b: the same wall one block higher, seen from EYE LEVEL rather than
+       from the platform: now every sight line to the body runs into the wall
+       instead of grazing over its top edge (from PLATFORM_EYE the line to the
+       head clears y=7 at x=10 and the mob is genuinely visible — geometry,
+       not a renderer bug). Nothing may draw here. This is the regression gate
+       for "mobs are seen through blocks". */
+    arena_reset();
+    wall_build(FLOOR + 1);
+    camera_at(CAM_X, (float)FLOOR + PLAYER_EYE_HEIGHT);
+    memset(&game.mobs, 0, sizeof(game.mobs));
+    place(MOB_KIND_ZOMBIE, 0, MOB_X, NEG_HALF_PI, MOB_AI_IDLE, 0.0f);
+    render_frame();
+    CHECK(mob_pixels() == 0);
+    place(MOB_KIND_ZOMBIE, 0, MOB_X, NEG_HALF_PI, MOB_AI_IDLE, 0.0f);
+    render_frame();
+    CHECK(write_ppm("hidden-half") == 0);
 
     /* 8: behind a wall (nothing draws). */
     arena_reset();
@@ -303,6 +382,28 @@ int main(int argc, char **argv) {
     place(MOB_KIND_ZOMBIE, 0, MOB_X, NEG_HALF_PI, MOB_AI_IDLE, 0.0f);
     render_frame();
     CHECK(write_ppm("zombie-close") == 0);
+
+    /* 13: ghast, side (a 4-wide flyer reads as one mass). */
+    arena_reset();
+    camera_at(CAM_X, PLATFORM_EYE);
+    memset(&game.mobs, 0, sizeof(game.mobs));
+    place(MOB_KIND_GHAST, 0, MOB_X, NEG_HALF_PI, MOB_AI_IDLE, 0.0f);
+    render_frame();
+    CHECK(mob_pixels() > 50);
+    place(MOB_KIND_GHAST, 0, MOB_X, NEG_HALF_PI, MOB_AI_IDLE, 0.0f);
+    render_frame();
+    CHECK(write_ppm("ghast-side") == 0);
+
+    /* 14: zombie pigman, front (snout, ears and the gold sword). */
+    arena_reset();
+    camera_at(CAM_X, PLATFORM_EYE);
+    memset(&game.mobs, 0, sizeof(game.mobs));
+    place(MOB_KIND_ZOMBIE_PIGMAN, 0, MOB_X, NEG_HALF_PI, MOB_AI_IDLE, 0.0f);
+    render_frame();
+    CHECK(mob_pixels() > 50);
+    place(MOB_KIND_ZOMBIE_PIGMAN, 0, MOB_X, NEG_HALF_PI, MOB_AI_IDLE, 0.0f);
+    render_frame();
+    CHECK(write_ppm("pigman-front") == 0);
 
     voxel_renderer_set_ray_budget(0, 0.0f, 0.0f);
     game_free(&game);

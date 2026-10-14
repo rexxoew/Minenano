@@ -49,6 +49,12 @@
    which is now absent. Older worlds are refused, as with every terrain change. */
 #define MINENANO_WORLDGEN_VERSION 9u
 
+/* Nether generation version: a separate lineage from the overworld's, so
+   region records stamped (nether-seed, 110) never collide with overworld
+   ones and the oracle tests (which pin version 9) are untouched. v110 adds
+   the fortress ruins; older Nether records regenerate under the new key. */
+#define MINENANO_NETHER_VERSION 110u
+
 #define WORLDGEN_OK 0
 #define WORLDGEN_UNSUPPORTED_VERSION (-1)
 #define WORLDGEN_INVALID_COORD (-2)
@@ -89,6 +95,19 @@ int worldgen_generate_section_callback(void *context, uint32_t seed,
                                        uint32_t version, int chunk_x,
                                        int section_y, int chunk_z,
                                        uint8_t *blocks, uint8_t *meta);
+
+/* Nether section generation (version MINENANO_NETHER_VERSION only): bedrock
+   shell at y 0 and y 127, netherrack mass under a noise heightfield,
+   stationary lava lakes where the field dips to 32 and under, soul-sand
+   shores, glowstone blobs under the ceiling. Same determinism contract as
+   the overworld entry above. */
+int worldgen_nether_section(uint32_t seed, int chunk_x, int section_y,
+                            int chunk_z, uint8_t *blocks, uint8_t *meta);
+
+/* Nether streaming adapter (version-checked). */
+int worldgen_nether_callback(void *context, uint32_t seed, uint32_t version,
+                             int chunk_x, int section_y, int chunk_z,
+                             uint8_t *blocks, uint8_t *meta);
 
 /* Deterministic surface height for a column: 1..121, leaving headroom for
    trees and structures below Y=127. */

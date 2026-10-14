@@ -495,11 +495,14 @@ def plank_pixel(x: int, y: int, n: int,
                 salt: int = 0) -> tuple[int, int, int]:
     """Oak boards the way the era drew them: four horizontal rails per face,
     the grain running along each rail, a dark seam where one board meets the
-    next with a lit edge under it, and a single ocre knot. `salt` moves the
-    knot and the grain so two plank users can differ if they ever need to.
+    next with a lit edge under it, and staggered vertical board joints. There
+    is intentionally no knot: a centered knot read as a hole or a "T" at game
+    scale. `salt` staggers the vertical joints and the grain so two plank
+    users can differ if they ever need to.
     Base darkened (186->176) toward the Beta oak: the old boards blew out to
     straw next to the new olive grass."""
     row = y % 4
+    board = y // 4
     tone = (variation(x, y, 7 + salt, 7) - 3) * 4 + n
     if row == 0:
         tone -= 48                             # seam between boards
@@ -509,13 +512,11 @@ def plank_pixel(x: int, y: int, n: int,
         tone -= 14                             # shadow above the next seam
     if variation(x, row, 8 + salt, 9) == 0:
         tone += 10                             # a grain streak along the rail
-    knot_y = 2 + (salt % 4) * 4
-    if y == knot_y and x == 6:
-        return shade((122, 82, 38), 8)         # the knot's ocre core
-    if y == knot_y and x in (5, 7):
-        return shade((122, 82, 38), -10)       # dark ring around the core
-    if y == knot_y + 1 and x == 6:
-        return shade((122, 82, 38), -18)       # the knot shades what is under it
+    seam_x = (board * 7 + 4 + salt * 3) % 16
+    if x == seam_x:
+        tone -= 44                             # vertical board joint
+    elif seam_x < 15 and x == seam_x + 1:
+        tone += 8                              # lit edge beside the joint
     return shade(base, tone)
 
 
@@ -707,11 +708,20 @@ def special_color(tile: int, x: int, y: int, base: tuple[int, int, int],
             return shade((190, 220, 232), n + (10 if (x + y) % 3 == 0 else -8))
         return (206, 236, 244)
     if tile in (22, 41, 42, 57):
-        # Metal like the era: flat fields with a few hard tone jumps. The
-        # old diagonal sheen (bright top-left corner fading out) is a
-        # gradient, and gradients are not the epoch.
+        # Beta metal blocks are beveled cubes with corner rivets, not flat
+        # plates: the inner top row and left column catch the light, the
+        # inner bottom row and right column fall off, and four 2x2 rivets
+        # pin the corners, so a treasure stack reads at 240x240. The old
+        # diagonal sheen (bright top-left corner fading out) stays out: it
+        # is a gradient, and gradients are not the epoch.
         if x in (0, 15) or y in (0, 15):
             return shade(base, -60)
+        if y == 1 or x == 1:
+            return shade(base, 26)
+        if y == 14 or x == 14:
+            return shade(base, -34)
+        if (x in (3, 4) or x in (11, 12)) and (y in (3, 4) or y in (11, 12)):
+            return shade(base, 44)
         cluster = variation(x // 2, y // 2, tile * 3 + 1, 7)
         if cluster == 0:
             return shade(base, 40)
@@ -862,7 +872,7 @@ def special_color(tile: int, x: int, y: int, base: tuple[int, int, int],
             # Beta band is off-white paper with black stencil letters, not
             # red-on-white: the old red letters vanished past 6 blocks.
             return (28, 20, 16) if letter else (230, 226, 220)
-        t = n * 2
+        t = n * 2 + (variation(x // 2, y // 2, 46, 5) - 2) * 6
         if y in (0, 15) or x in (0, 15):
             t -= 30
         return shade((176, 58, 44), t)

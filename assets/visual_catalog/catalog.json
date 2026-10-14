@@ -809,6 +809,14 @@
           "tile": 125
         },
         {
+          "beta_internal_id": 101,
+          "name": "nether_brick",
+          "renderer": "tile_for_block / shade_hit",
+          "sheet": "../minenano-atlas.ppm",
+          "status": "connected_existing_renderer",
+          "tile": 45
+        },
+        {
           "height": 16,
           "name": "sandstone_top",
           "renderer": "tile_for_block / atlas_alpha",
@@ -1582,7 +1590,7 @@
           "index": 36,
           "name": "apple",
           "sheet": "minenano-items.pam",
-          "status": "catalog_only_no_current_renderer_hook",
+          "status": "connected_optional_renderer_pending_rg_nano_measurement",
           "width": 16,
           "x": 64,
           "y": 32

@@ -22,7 +22,8 @@ param(
     [string]$Scenario = 'all',
     [switch]$Model,
     [switch]$Device,
-    [string]$Profile = ''
+    [string]$Profile = '',
+    [string]$Baseline = ''
 )
 $ErrorActionPreference = 'Stop'
 $root = $PSScriptRoot
@@ -105,6 +106,27 @@ $includes = @(
 $atlas = Join-Path $root 'assets\minenano-atlas.ppm'
 if (-not $Profile) { $Profile = Join-Path $root 'nano_profile.txt' }
 
+# Traversal bench sources (tests/traverse_bench.c): deterministic
+# walk/stream/load corpus; defined once, used by the host run below and the
+# ARMv7 build in the -Device path.
+$traverseSources = @(
+    (Join-Path $root 'tests\traverse_bench.c'),
+    (Join-Path $root 'src\game\shapes.c')
+    (Join-Path $root 'src\game\game.c'),
+    (Join-Path $root 'src\game\save.c'),
+    (Join-Path $root 'src\game\world.c'),
+    (Join-Path $root 'src\game\region_store.c'),
+    (Join-Path $root 'src\game\worldgen.c'),
+    (Join-Path $root 'src\game\lod.c')
+    (Join-Path $root 'src\game\lod2.c'),
+    (Join-Path $root 'src\game\mobs.c'),
+    (Join-Path $root 'src\game\farming.c'),
+    (Join-Path $root 'src\game\world_sim.c'),
+    (Join-Path $root 'src\renderer\sky.c'),
+    (Join-Path $root 'src\renderer\voxel_renderer.c'),
+    (Join-Path $root 'src\renderer\mob_model.c')
+)
+
 Write-Host '==> building the host suite'
 $exe = Join-Path $out 'perf-suite.exe'
 $code = Invoke-Native $zig.Source (@('cc', '-target', 'x86_64-windows-gnu',
@@ -163,8 +185,71 @@ if ($Device) {
         Write-Host '    Run it where qemu-user exists:'
         Write-Host "      qemu-arm -cpu cortex-a7 $armExe $atlas $Frames $Width $Blocks $Scenario"
     }
+    # Traversal bench for ARM: same corpus, compatibility envelope only
+    # (exercises the new telemetry/overlay code paths on ARM; its timings
+    # are not Nano predictions).
+    Write-Host '==> building the ARMv7 traversal bench (cortex-a7, static)'
+    $armTraverse = Join-Path $armDir 'traverse-bench'
+    $code = Invoke-Native $zig.Source (@('cc', '-target', 'arm-linux-musleabihf',
+        '-mcpu=cortex_a7', '-O2', '-DNDEBUG', '-fno-math-errno',
+        '-ffp-contract=fast', '-static', '-Wl,--strip-all') + $includes +
+        $traverseSources + @('-lm', '-o', $armTraverse))
+    if ($code -ne 0) { throw 'ARMv7 traversal bench build failed' }
+    if ($qemu) {
+        Write-Host '==> qemu-arm traversal run (compatibility only)'
+        $tArmSave = Join-Path $out 'traverse-save' | Join-Path -ChildPath 'qemu-arm'
+        New-Item -ItemType Directory -Force -Path $tArmSave | Out-Null
+        $env:MINENANO_SAVE_DIR = $tArmSave
+        $code = Invoke-Native $qemu.Source @('-cpu', 'cortex-a7', $armTraverse,
+            $atlas, '--scenario=all', '--frames=1000', '--laps=1',
+            '--no-render') (Join-Path $out 'traverse-qemu-arm.csv') `
+            (Join-Path $out 'traverse-qemu-arm.log')
+        Remove-Item Env:MINENANO_SAVE_DIR -ErrorAction SilentlyContinue
+        if ($code -ne 0) { throw 'qemu-arm traversal run failed' }
+        Write-Host '    qemu-arm is not the RG Nano: no FPS claim may be read off it.'
+    } else {
+        Write-Host "==> qemu-arm not installed; ARMv7 traversal bench left at $armTraverse"
+    }
 }
 
 Write-Host ''
 Write-Host 'DESKTOP BENCHMARK. The RG Nano has not been measured by this script.'
 Write-Host 'See docs/LOD1_PERFORMANCE.md, docs/NANO_PERFORMANCE_PROFILE.md.'
+
+# Traversal capacity (tests/traverse_bench.c): deterministic walk/stream/load
+# scenarios over the real game loop with per-frame distributions, scheduler
+# telemetry and safety invariants. Same three evidence levels: host numbers
+# here, ARMv7 below for compatibility only, device numbers only on hardware.
+$traverseExe = Join-Path $out 'traverse-bench.exe'
+$traverseSave = Join-Path $out 'traverse-save'
+Write-Host '==> building the traversal bench (host)'
+$code = Invoke-Native $zig.Source (@('cc', '-target', 'x86_64-windows-gnu',
+    '-O2', '-Wall', '-Wextra', '-DMINENANO_TESTING') + $includes +
+    $traverseSources + @('-lm', '-o', $traverseExe))
+if ($code -ne 0) { throw 'traversal bench build failed' }
+foreach ($mode in @('no-render', 'render')) {
+    $modeArgs = @()
+    if ($mode -eq 'render') { $modeArgs = @('--render') } else { $modeArgs = @('--no-render') }
+    $tCsv = Join-Path $out "traverse-$mode.csv"
+    $tLog = Join-Path $out "traverse-$mode.log"
+    $tJson = Join-Path $out "traverse-$mode.json"
+    $tSave = Join-Path $traverseSave $mode
+    New-Item -ItemType Directory -Force -Path $tSave | Out-Null
+    $rev = 'unknown'
+    try { $rev = (git rev-parse --short HEAD) } catch { }
+    Write-Host "==> traversal run: $mode (deterministic walk/stream/load corpus)"
+    $env:MINENANO_SAVE_DIR = $tSave
+    $code = Invoke-Native $traverseExe (@($atlas, '--scenario=all',
+        '--frames=1000', '--laps=3') + $modeArgs +
+        @("--json=$tJson", "--rev=$rev")) $tCsv $tLog
+    Remove-Item Env:MINENANO_SAVE_DIR -ErrorAction SilentlyContinue
+    if ($code -ne 0) { throw "traversal bench failed ($mode, exit $code)" }
+    Write-Host "    CSV  $tCsv"
+    if ($Baseline -and (Test-Path $Baseline)) {
+        $cmp = Join-Path $out "traverse-$mode-compare.txt"
+        $pycode = Invoke-Native 'python' @((Join-Path $root 'scripts\compare_bench.py'),
+            $Baseline, $tCsv, "--out=$cmp")
+        Write-Host "    compare $cmp (exit $pycode)"
+        if ($pycode -eq 2) { throw "traversal REGRESSION vs $Baseline ($mode)" }
+    }
+}

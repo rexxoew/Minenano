@@ -62,7 +62,7 @@
 #define CAM_Z 8.5f
 #define MOB_X 13.5f
 #define NEAR_MOB_X 11.5f
-#define FAR_MOB_X 14.5f
+#define FAR_MOB_X 12.5f
 #define PLATFORM_EYE (FLOOR + 1.0f + PLAYER_EYE_HEIGHT)
 #define GROUND_EYE (FLOOR + PLAYER_EYE_HEIGHT)
 #define CAM_YAW 1.5707963f   /* forward = +x */
@@ -75,13 +75,16 @@ static int frame_delta(const Fbdev *fb, const Fbdev *base) {
     return count;
 }
 
-/* Scene F geometry, verified per-render below rather than trusted: at these
-   depths both models project onto screen column 120, the near pig covers
-   rows 141..164 and the far sheep rows 126..142. */
+/* Scene F geometry, re-derived after the projection-scale fix (mob_model
+   used half_w straight where the 0.68-carrying basis needs half_w/0.68^2,
+   so every model drew at 0.46 size): at these depths both models project
+   onto screen column 120, the near pig covers rows 171..203 and the closer
+   far sheep rows 147..181. Measured with MOB_RENDER_DUMP=1, margin >= 5 px
+   from every silhouette edge so integer-fill rounding cannot flip a row. */
 #define OVERLAP_X 120
-#define OVERLAP_Y 141   /* inside both: pig body over sheep head */
+#define OVERLAP_Y 176   /* inside both: pig body over sheep lower body */
 #define SHEEP_ONLY_X 120
-#define SHEEP_ONLY_Y 130 /* inside the sheep body, above the pig */
+#define SHEEP_ONLY_Y 158 /* inside the sheep body, above the pig */
 
 /* The renderer's own visibility rule for one sample point: a cast that stops
    more than 0.3 blocks short of the target is blocked by terrain. */
@@ -336,6 +339,13 @@ int main(int argc, char **argv) {
         CHECK(frame_delta(&fb, &base) > 100);
         const uint32_t sheep_body_px =
             fb.pixels[(size_t)SHEEP_ONLY_Y * WIDTH + SHEEP_ONLY_X];
+        /* Neither probe may point at the background: with the old 141/130
+           rows the projection rescale moved both mobs off the probes and the
+           depth checks below compared background to background (vacuous
+           pass). Pin each probe to its mob's own pixels. */
+        CHECK(pig_px != base.pixels[(size_t)OVERLAP_Y * WIDTH + OVERLAP_X]);
+        CHECK(sheep_body_px !=
+              base.pixels[(size_t)SHEEP_ONLY_Y * WIDTH + SHEEP_ONLY_X]);
 
         /* Both, either index order: the nearer pig still owns the overlap
            pixel, the sheep still shows where the pig does not cover it, and

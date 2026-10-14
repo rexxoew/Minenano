@@ -3310,6 +3310,129 @@ int worldgen_generate_section(uint32_t seed, uint32_t version, int chunk_x,
     return WORLDGEN_OK;
 }
 
+/* Nether section generation: one cavernous mass, fortress ruins, no ores,
+   no carving pass. A noise heightfield sets the netherrack top (52..96);
+   basins at 32 and under drown in stationary lava with soul-sand shores;
+   a netherrack roof band closes the world at 122..126 under the y=127
+   bedrock shell; glowstone blobs hang at 100..118. Caverns stay tens of
+   blocks tall so a 4-wide ghast fits anywhere above the field. */
+int worldgen_nether_section(uint32_t seed, int chunk_x, int section_y,
+                            int chunk_z, uint8_t *blocks, uint8_t *meta) {
+    if (!blocks || !meta || chunk_x < 0 || chunk_x >= WORLD_CHUNKS_X ||
+        chunk_z < 0 || chunk_z >= WORLD_DEPTH / WORLD_CHUNK_SIZE ||
+        section_y < 0 || section_y >= WORLD_SECTIONS_PER_COLUMN)
+        return WORLDGEN_INVALID_COORD;
+    const uint32_t field_salt = seed ^ 0x4e457468u;
+    const uint32_t glow_salt = seed ^ 0x6c6f7721u;
+    const int base_x = chunk_x * 16;
+    const int base_y = section_y * 16;
+    const int base_z = chunk_z * 16;
+    memset(meta, 0, (size_t)WORLD_SECTION_BLOCKS);
+    int heights[16][16];
+    for (int lz = 0; lz < 16; ++lz) {
+        for (int lx = 0; lx < 16; ++lx) {
+            const float n = fbm2((float)(base_x + lx) * 0.013f,
+                                 (float)(base_z + lz) * 0.013f, field_salt);
+            heights[lz][lx] = 52 + (int)(n * 44.0f);
+        }
+    }
+    for (int ly = 0; ly < 16; ++ly) {
+        const int gy = base_y + ly;
+        for (int lz = 0; lz < 16; ++lz) {
+            for (int lx = 0; lx < 16; ++lx) {
+                const size_t i =
+                    (size_t)ly * 256 + (size_t)lz * 16 + (size_t)lx;
+                const int h = heights[lz][lx];
+                uint8_t cell = BLOCK_AIR;
+                if (gy == 0 || gy == WORLD_HEIGHT - 1) {
+                    cell = BLOCK_BEDROCK;
+                } else if (gy >= 122) {
+                    cell = BLOCK_NETHERRACK;
+                } else if (gy > h) {
+                    if (gy >= 100 && gy <= 118 &&
+                        noise3((float)(base_x + lx), (float)gy,
+                               (float)(base_z + lz), glow_salt) > 0.80f)
+                        cell = BLOCK_GLOWSTONE;
+                    else
+                        cell = BLOCK_AIR;
+                } else if (gy <= 30 && h <= 32) {
+                    cell = BLOCK_STATIONARY_LAVA;
+                } else if (gy >= h - 2 && h <= 35) {
+                    cell = BLOCK_SOUL_SAND;
+                } else {
+                    cell = BLOCK_NETHERRACK;
+                }
+                blocks[i] = cell;
+            }
+        }
+    }
+    /* Fortress ruins (v110): one chunk in eight carries a bridge-and-court
+       ruin at y 66..70 — a 3-wide deck spanning x, side walls, glowstone
+       lamps, support pillars down through the air, and a walled 7x7 court
+       with glowstone corners. Air-only overwrite: terrain, lava and
+       glowstone blobs win every tie, so a ruin never floods a lake and a
+       lake never needs the ruin to exist. Section-gated like everything
+       else: each 16-slice writes only its own rows. */
+    {
+        const uint32_t fort_salt = seed ^ 0xf072355u;
+        if (hash3(chunk_x, 0, chunk_z, fort_salt) % 8u == 0u) {
+            for (int ly = 0; ly < 16; ++ly) {
+                const int gy = base_y + ly;
+                if (gy < 56 || gy > 70) continue;
+                for (int lz = 0; lz < 16; ++lz) {
+                    for (int lx = 0; lx < 16; ++lx) {
+                        const size_t i =
+                            (size_t)ly * 256 + (size_t)lz * 16 + (size_t)lx;
+                        if (blocks[i] != BLOCK_AIR) continue;
+                        uint8_t ruin = BLOCK_AIR;
+                        /* Gates are two tall (feet 69, head 70): where the
+                           bridge crosses the court ring, and north/south
+                           doors on the z ring. */
+                        const int gate_ew =
+                            (gy == 69 || gy == 70) && lz >= 7 && lz <= 9;
+                        const int gate_ns =
+                            (gy == 69 || gy == 70) && lx >= 7 && lx <= 8;
+                        /* Deck y=68, z 7..9, full x span. */
+                        if (gy == 68 && lz >= 7 && lz <= 9)
+                            ruin = BLOCK_NETHER_BRICK;
+                        /* Side walls y=69, z 6/10. */
+                        else if (gy == 69 && (lz == 6 || lz == 10))
+                            ruin = BLOCK_NETHER_BRICK;
+                        /* Lamps y=70 above the walls at x 3/12. */
+                        else if (gy == 70 && (lz == 6 || lz == 10) &&
+                                 (lx == 3 || lx == 12))
+                            ruin = BLOCK_GLOWSTONE;
+                        /* Support pillars x 2/7/12, z 8, y 56..67. */
+                        else if (gy <= 67 && lz == 8 &&
+                                 (lx == 2 || lx == 7 || lx == 12))
+                            ruin = BLOCK_NETHER_BRICK;
+                        /* Court: 7x7 deck x 4..10, z 4..11 at y=68... */
+                        else if (gy == 68 && lx >= 4 && lx <= 10 && lz >= 4 &&
+                                 lz <= 11)
+                            ruin = BLOCK_NETHER_BRICK;
+                        /* ...glowstone corners y=70... */
+                        else if (gy == 70 &&
+                                 (lx == 4 || lx == 10) &&
+                                 (lz == 4 || lz == 11))
+                            ruin = BLOCK_GLOWSTONE;
+                        /* ...with walls y 69..70 on its ring, gated. */
+                        else if ((gy == 69 || gy == 70) &&
+                                 (lx == 4 || lx == 10) && lz >= 4 &&
+                                 lz <= 11 && !gate_ew)
+                            ruin = BLOCK_NETHER_BRICK;
+                        else if ((gy == 69 || gy == 70) &&
+                                 (lz == 4 || lz == 11) && lx >= 4 &&
+                                 lx <= 10 && !gate_ns)
+                            ruin = BLOCK_NETHER_BRICK;
+                        if (ruin != BLOCK_AIR) blocks[i] = ruin;
+                    }
+                }
+            }
+        }
+    }
+    return WORLDGEN_OK;
+}
+
 int worldgen_generate_section_callback(void *context, uint32_t seed,
                                        uint32_t version, int chunk_x,
                                        int section_y, int chunk_z,
@@ -3317,4 +3440,16 @@ int worldgen_generate_section_callback(void *context, uint32_t seed,
     (void)context;
     return worldgen_generate_section(seed, version, chunk_x, section_y,
                                      chunk_z, blocks, meta);
+}
+
+/* Nether streaming adapter: only the nether lineage comes through here, so
+   a wrong version is a caller bug, not a fallback. */
+int worldgen_nether_callback(void *context, uint32_t seed, uint32_t version,
+                             int chunk_x, int section_y, int chunk_z,
+                             uint8_t *blocks, uint8_t *meta) {
+    (void)context;
+    if (version != MINENANO_NETHER_VERSION)
+        return WORLDGEN_UNSUPPORTED_VERSION;
+    return worldgen_nether_section(seed, chunk_x, section_y, chunk_z, blocks,
+                                   meta);
 }

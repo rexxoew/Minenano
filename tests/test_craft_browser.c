@@ -118,9 +118,9 @@ int main(void) {
         if (pick_group >= 0) {
             const int variants = game_craft_group_variant_count(
                 CRAFT_CAT_TOOLS, pick_group);
-            CHECK_MSG(variants == 4, "the pickaxe group has %d variants, "
-                      "expected 4", variants);
-            uint8_t tiers[4];
+            CHECK_MSG(variants == 5, "the pickaxe group has %d variants, "
+                      "expected 5", variants);
+            uint8_t tiers[5];
             int tier_count = 0;
             for (int v = 0; v < variants; ++v) {
                 const int index = game_craft_group_recipe(CRAFT_CAT_TOOLS,
@@ -138,7 +138,7 @@ int main(void) {
                           "expected TOOL_PICKAXE (%d)", v, recipe->name,
                           (unsigned)TOOL_OUTPUT_KIND(recipe->output_id),
                           TOOL_PICKAXE);
-                if (tier_count < 4)
+                if (tier_count < 5)
                     tiers[tier_count++] = TOOL_OUTPUT_TIER(recipe->output_id);
             }
             for (int i = 0; i < tier_count; ++i) {

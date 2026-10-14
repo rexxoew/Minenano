@@ -1,0 +1,7 @@
+[Desktop Entry]
+Name=MineNano Auto Debug Version
+Comment=Autonomous RG Nano diagnostics; runs in its own sandbox and writes a report
+Exec=minenano-autodebug
+Icon=minenano-autodebug
+Categories=applications;
+

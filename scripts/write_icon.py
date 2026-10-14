@@ -1,8 +1,18 @@
 #!/usr/bin/env python3
-"""Create the tiny original icon used in the OPK; needs only Python stdlib."""
+"""Create the tiny original icon used in the OPK; needs only Python stdlib.
+
+Usage: write_icon.py [output.png] [--debug]
+
+With no arguments the historical behaviour is unchanged: the icon is written to
+build/opk/minenano.png. The diagnostic OPK passes its own path so the two
+stages never fight over one file, and --debug adds an amber frame around the
+art so the Auto Debug entry cannot be mistaken for the game in the launcher
+list at 32x32.
+"""
 from __future__ import annotations
 
 import struct
+import sys
 import zlib
 from pathlib import Path
 
@@ -13,6 +23,9 @@ def chunk(kind: bytes, data: bytes) -> bytes:
 
 
 def main() -> None:
+    arguments = [a for a in sys.argv[1:]]
+    debug = '--debug' in arguments
+    paths = [a for a in arguments if not a.startswith('--')]
     width = height = 32
     rows = []
     for y in range(height):
@@ -30,13 +43,20 @@ def main() -> None:
             if (x, y) in {(15, 6), (16, 6), (7, 16), (24, 16),
                            (15, 25), (16, 25)}:
                 color = (215, 212, 160, 255)
+            if debug and (x in (0, 1, width - 2, width - 1) or
+                          y in (0, 1, height - 2, height - 1)):
+                color = (214, 138, 42, 255)
             row.extend(color)
         rows.append(bytes(row))
     raw = b"".join(rows)
     png = (b"\x89PNG\r\n\x1a\n" +
            chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 6, 0, 0, 0)) +
            chunk(b"IDAT", zlib.compress(raw, 9)) + chunk(b"IEND", b""))
-    output = Path(__file__).resolve().parents[1] / "build" / "opk" / "minenano.png"
+    if paths:
+        output = Path(paths[0])
+    else:
+        output = (Path(__file__).resolve().parents[1] / "build" / "opk" /
+                  "minenano.png")
     output.parent.mkdir(parents=True, exist_ok=True)
     output.write_bytes(png)
     print(output)

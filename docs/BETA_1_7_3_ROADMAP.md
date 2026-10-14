@@ -80,9 +80,28 @@ receita ou comportamento completos. A lista histórica está em
 
 ### 2. Loop clássico de construção e mineração — parcial
 
-- **Parcial:** navegador contextual com preview 3×3 de 13 receitas, navegação
-  pelo D-pad, fabricação por A e saída por B. Falta grade manual para
-  mover itens, o fluxo de crafting 2×2 da tela de inventário e muitas receitas.
+- **Feito (2026-10-09):** navegador contextual com preview 3×3 e 105 receitas —
+  conjunto básico, ferramentas nos cinco tiers (ouro: 12x, 33 usos),
+  armaduras de couro/ferro/ouro/diamante, escadas/lajes, dispositivos de
+  redstone (alavanca, botões, placas que sentem, tocha inversora, trilhos,
+  repetidor clicável 1-4, dispensador, trilho detector, bloco musical,
+  pistões obteníveis), agricultura com luz/hidratação, abóbora-lanterna, TNT
+  e a cadeia de comida/materiais (porco cozido, tijolos, neve, papel/açúcar/
+  livro/tigela/ensopado/bolo/maçã dourada, tintas, lã, estante, tábuas por
+  espécie). Toda a cadeia de ingredientes é obtível no jogo: nada no
+  catálogo é beco sem saída. O fluxo continua recipe-first por decisão de
+  controles (navegação pelo D-pad, fabricação por A e saída por B); a grade
+  manual e o 2×2 da tela de inventário não voltam. A pederneira acende fogo,
+  portais e TNT (pavio de 4 s com encadeamento; prova em `tests/test_tnt.c`).
+  Carrinhos e barcos são dirigíveis (prova em `tests/test_vehicles.c`); o
+  bolo come por fatia e a lã tinge no bloco. As receitas que ainda não
+  existem dependem de sistemas inexistentes: pesca (peixe/biscoito) e
+  moedas de masmorra (discos/jukebox funcional).
+- Separar blocos colocáveis de itens: madeira, carvão, minério, lingotes,
+  sementes, alimentos, ferramentas e materiais.
+- **Parcial:** ferramentas nos cinco tiers, forno com porco/argila/tora/cacto
+  e carvão vegetal. Durabilidades são 60, 132, 251, 1562 e 33 usos para
+  madeira, pedra, ferro, diamante e ouro. Dano corpo a corpo da era (2/5/7/9/11).
 - Separar blocos colocáveis de itens: madeira, carvão, minério, lingotes,
   sementes, alimentos, ferramentas e materiais.
 - **Parcial:** picaretas de quatro tiers, forno e fundição de minério de ferro e

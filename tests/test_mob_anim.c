@@ -103,12 +103,14 @@ int main(int argc, char **argv) {
         const struct {
             uint8_t kind;
             float w, h;
-        } kinds[3] = {
+        } kinds[5] = {
             {MOB_KIND_PIG, MOB_PIG_WIDTH, MOB_PIG_HEIGHT},
             {MOB_KIND_SHEEP, MOB_SHEEP_WIDTH, MOB_SHEEP_HEIGHT},
             {MOB_KIND_ZOMBIE, MOB_ZOMBIE_WIDTH, MOB_ZOMBIE_HEIGHT},
+            {MOB_KIND_GHAST, MOB_GHAST_WIDTH, MOB_GHAST_HEIGHT},
+            {MOB_KIND_ZOMBIE_PIGMAN, MOB_PIGMAN_WIDTH, MOB_PIGMAN_HEIGHT},
         };
-        for (int i = 0; i < 3; ++i) {
+        for (int i = 0; i < 5; ++i) {
             float minx, miny, minz, maxx, maxy, maxz;
             mob_model_bounds(kinds[i].kind, &minx, &miny, &minz, &maxx,
                              &maxy, &maxz);
@@ -147,6 +149,34 @@ int main(int argc, char **argv) {
     render_frame(&game, &fb);
     render_frame(&game, &other);
     CHECK(frame_diff(&fb, &other) == 0);
+
+    /* --- hides have grain, not flat fills ------------------------------ */
+    /* A flat-shaded model paints each face one colour: the whole pig is at
+       most ~10 distinct values (3 parts x shade levels + eyes). The
+       procedural hide multiplies every face (2 tones x speckle x shades),
+       so the same silhouette carries dozens. Counting distinct mob-owned
+       values (masked by the empty frame — the terrain has grain of its
+       own) separates the two with a wide margin, and determinism above
+       proves the grain is stable, not noise. */
+    {
+        memset(&game.mobs, 0, sizeof(game.mobs));
+        render_frame(&game, &other);
+        place_state(&game, MOB_KIND_PIG, MOB_AI_IDLE, 0.0f);
+        render_frame(&game, &fb);
+        uint32_t distinct[256];
+        int n = 0;
+        for (size_t i = 0; i < pixels; ++i) {
+            if (fb.pixels[i] == other.pixels[i]) continue;
+            int seen = 0;
+            for (int j = 0; j < n; ++j)
+                if (distinct[j] == fb.pixels[i]) seen = 1;
+            if (!seen) {
+                if (n < 256) distinct[n++] = fb.pixels[i];
+                else ++n;
+            }
+        }
+        CHECK(n >= 12);
+    }
 
     /* --- WALK moves parts, not just pixels ---------------------------- */
     place_state(&game, MOB_KIND_PIG, MOB_AI_WANDER, 0.0f);

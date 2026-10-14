@@ -22,7 +22,7 @@ da LIMITATIONS.
 |---|---|---|---|
 | Double chest | Dois baús lado a lado viram 36 slots | `CHEST_SLOT_COUNT` (`src/game/game.h:740`), `chest_view_slot` (`src/game/game.c:4628`) | baixo: a busca de vizinhança + o cursor já são genéricos |
 | Durabilidade de armadura | Peça vestida gasta ao receber golpe | `game_armor_defense_total` (`game.c:3548`), o verbo de uso em `game.c:4558`, save v6 | baixo: `InvSlot.durability` já existe; falta o campo no slot de armadura |
-| Pederneira (flint-and-steel) | Ignição de fogo no bloco mirado e do portal | `ITEM_FLINT` só entra na receita de flecha (`game.c:214`); o verbo de uso de item está em `game_item_is_hand_item` (`game.c:3518`) | baixo; é o pré-requisito do portal do Nether |
+| Pederneira (flint-and-steel) | Ignição de fogo no bloco mirado e do portal | **feito em 2026-10-08**: `ITEM_FLINT_AND_STEEL` (silex + ferro), acende fogo na mira e o portal via `try_portal_ignite`, detona TNT (`tests/test_tnt.c`) | era o pré-requisito do portal do Nether, agora fechado |
 | Repetidor como atraso | Repetidor atrasa o sinal em vez de ser fonte | `cell_is_powered` (`world_sim.c:94`) e `redstone_tick` (`world_sim.c:275`) | médio: precisa de um contador por célula no meta/estado |
 | Porta, pistão e dispenser acionados | Bloco acionável reage a fio ligado | `redstone_tick` (só fio e tocha hoje); `BLOCK_PISTON` é só catálogo (`game.c:548`) | médio/alto: porta precisa de caixa de colisão dinâmica, pistão de mover-bloco |
 | Balde dentro de dispenser/fornalha | Fluxo de item do baú para outro bloco | `furnace_tick`, `ChestEntity` | médio |
@@ -38,41 +38,42 @@ marchando raios pelo ar vazio acima do terreno** no aparelho (10,5–14,9 FPS a
 | o que é | onde vive | nota |
 |---|---|---|
 | Pulo de seção vazia por preset | `apply_render_dist` (`voxel_renderer.c:838`) | já no FAR; ganha ~19 ms no dispositivo |
-| **Corte vertical de coluna** | `voxel_renderer.c` (passo do DDA) | abrir mão de marchar o vazio acima do relevo: subir do topo da coluna residente em vez do chão da janela. É a peça que ataca os 70–88% e **não existe** |
-| Burst de streaming LOD1 (hitch de ~130 ms) | `lod.c` | picos em 3 frames consecutivos ao andar rápido; resolver exige orçamento por frame com corte, não só limite total |
-| LOD2+ | `lod2.c` (protótipo, default OFF) | parado por acordo |
-| Índice de mesas de oclusão / BVH | — | não existe; hoje é 2 raios de oclusão por mob |
+| **Corte vertical de coluna** | `voxel_renderer.c` (passo do DDA) | **avaliado e recusado em 2026-10-08 (host Ryzen 7 2700X)**: o protótipo `lod0_vertical_skip` mede +15–23% de frame em 12 cenas lean com 4760 px de divergência no flat (zero skips disparados — overhead puro; `build/vskip-bench.csv`). O reprofile (`docs/DDA_POST_COLUMN_RANGE_PROFILE.md`) mostra o pool esgotado: 99,3% do ar restante é outband (caudas de 1 célula), só 0,7% é inband desconhecido. Direção registrada: baratear inspeções, não pular mais células; sem medição no Nano nada mais entra |
+| Burst de streaming LOD1 (hitch de ~130 ms) | `lod.c` + `main.c` | desenho atual já orçamenta por frame: 1 unidade/frame ao vivo + até 2 de catch-up andando + `stream_conserve` em raias de atraso + mundo antes do LOD (`game_load_progress`, `main.c:404,471-490`). Medido no host em caminhada de 60 s (`tests/slice_hitch.c`): streaming p50 2,7 ms, p95 8,1 ms, max 27,9 ms numa chamada; frame max é renderer (82 ms), não streaming. Corte por wall-clock (preempção no meio da unidade) estacionado: taxa o hot path e só se justifica com número do Nano |
+| LOD2+ | `lod2.c` (+ `test_lod2`, `test_lod34`) | **ligado em 2026-10-09**: fallback default ON (fatia/prune/ocioso-do-LOD1, derivação rápida pedra/ar/água, +2 ms host na pior cena); LOD3/LOD4 como derivação pura atrás de switch default OFF (medido ~350 ms na `far` por pixels que o fog satura); janela 7x7 como switch + A/B (`docs/WINDOW77_AB_REPORT.md`), default 5x5. Aparelho: NOT VERIFIED |
+| Índice de mesas de oclusão / BVH | — | não existe; hoje é voto de 5 amostras de raio por mob. BVH sobre terreno voxel dinâmico é reescrita do raycaster: sem número do Nano não entra (regra 1 e 5 abaixo) |
+| **Depth buffer por pixel (mob↔mundo)** | — | deliberadamente fora desta fase: a oclusão é amostragem de raios (ver `docs/MOB3D_COST_REPORT.md` §6); depth por pixel só entra se o Nano medir necessidade, nunca por "3D igual Minecraft" |
 
 ## C. Visual — o que ainda se vê errado
 
 | o que é | onde vive | nota |
 |---|---|---|
-| **Geometria desenhada das formas parciais** | `face_uv_box` (`voxel_renderer.c:2055`), chamado em `:4740`; caixas em `src/game/shapes.c` | colisão e mira já são por caixa; **o desenho ainda é o cubo inteiro** — a laje de baixo pinta o topo em y+1, não y+0.5. É o item visual mais citado das auditorias |
-| **Mobs sem textura** | `src/renderer/mob_model.c` | cores chapadas, sem atlas; parece protótipo ao lado do mundo texturizado |
-| Água lavada | `WATER_BLEND` (`voxel_renderer.c`) | 64→48 no lote de água; a era clássica é mais saturada ainda — calibrar contra captura de referência |
-| Névoa de LONGE | `render_dist_presets` | LONG 15→28 e SHORT 9→12 já saíram; falta medir em aparelho |
-| Fog sem textura no LOD1 distante | `lod1_post_fog_cap` | gate existe (`tint_ao_gate`, post-fog cap); falta decidir se vira shipping |
+| **Geometria desenhada das formas parciais** | `face_uv_box` (`voxel_renderer.c:3280`), chamado em `:6278`; caixas em `src/game/shapes.c` | **feito (FASE shapes)**: o raio para na face da caixa (`ray_box_entry`), UV normalizado por caixa; gate `tests/shapes_image_gate.c` na suíte (diferença documentada 4873 px, controle 0 px, +2,8% host). Linha aposentada em 2026-10-08 |
+| **Mobs sem textura** | `src/renderer/mob_model.c` | **feito em 2026-10-08**: hide procedural 8×8 determinístico por parte (2 tons + speckle, preshade por face, fetch+store no fill; olhos/detalhes seguem chapados; `mob_tile_for`); gate de grão em `test_mob_anim` (18 cores vs ≤8 chapado); raster ~15→~35 µs/mob host (`docs/MOB3D_COST_REPORT.md` §2b). Sem atlas, sem save, sem mudança de geometria |
+| Água lavada | `WATER_BLEND` (`voxel_renderer.c`) | 64→48 no lote de água; avaliado em 2026-10-08: sem captura de referência da era no repo, qualquer saturação além disso é chute — estacionado até haver referência pareada + leitura no aparelho |
+| Névoa de LONGE | `render_dist_presets` | LONG 15→28 e SHORT 9→12 já saíram; avaliado em 2026-10-08: só resta medir em aparelho (protocolo em `docs/DEVICE_UX_GATE.md`), nada a codificar no host |
+| Fog sem textura no LOD1 distante | `lod1_post_fog_cap` | **decidido e embarcado**: default ON (`voxel_renderer.c:827`), 0 px em 12 cenas, gate `lod_post_fog_cap` na suíte (`docs/POST_FOG_CAP_REPORT.md`). Linha aposentada em 2026-10-08 |
 
-## D. Áudio — existe, mas é 8 kHz mono sintetizado
+## D. Áudio — existe, mas é 16 kHz mono sintetizado
 
 | o que é | onde vive | nota |
 |---|---|---|
-| **Amostras reais** (passos, quebra, água, explosão, mobs) | `src/platform/rg_nano/audio.c` | hoje é sintetizador mono 8 kHz em `/dev/dsp`, **off por padrão** por falta de amostras de qualidade. Gravar/gerar amostras e subir para 16 kHz é a peça que falta |
-| Som por bloco para pedaços/granido de queda, explosão de creeper, flecha, gado | enum `MINENANO_SOUND_*` (`game.h:1270–1288`) | as 4 classes de som por material já existem (pedra/madeira/areia/grama); faltam os eventos de mob/explosão |
-| Áudio por distância/mudo ao longe | — | não existe |
+| **Amostras reais** (passos, quebra, água, explosão, mobs) | `src/platform/rg_nano/audio.c` | **geração embarcada em 2026-10-09**: tons harmônicos + ruído filtrado determinístico a 16 kHz, 20 vozes (SPLASH/PORTAL/FUSE novos), `.bss` ~46 KiB, fills verificados no host (`test_audio`); amostras **gravadas** seguem pendentes (precisam de gravação) |
+| Som por bloco para pedaços/granido de queda, explosão de creeper, flecha, gado | enum `MINENANO_SOUND_*` (`game.h:1368–1399`) | **feito em 2026-10-08**: `EXPLODE` (creeper), `SHOOT` (arco/esqueleto/dispenser), `MOB_HURT` (corpo-a-corpo + flechada); **2026-10-09**: `SPLASH`, `PORTAL`, `FUSE` (pavio via observer); vocabulário pinado em 20 no `test_audio` |
+| Áudio por distância/mudo ao longe | `game_audio_at` (`game.c`), `minenano_audio_event_vol` (`audio.c`) | **feito em 2026-10-08**: cheio até 8 blocos, queda linear até 24, mudo além; sem mixer, sem panning; cai para chamada cheia sem callback de volume (harness segue silencioso) |
 
 ## E. Mundo e entidades — peças grandes, fora do lote
 
 | o que é | onde vive | nota |
 |---|---|---|
-| **Nether** (portal, dimensão 8:1, Ghast, Zombie Pigmen) | `docs/NETHER_ROADMAP.md` | pendência decidida; §0 já lista os pré-requisitos que existem hoje (obsidiana produzida pelo jogo) |
-| Pathfinding por grafo | `mob_move_with_detour` (`mobs.c:404`) | hoje é **detour guloso** — contorna obstáculo, não resolve labirinto. Testado (`tests/test_mobs.c:445`) |
-| Aparição/desaparecimento por luz e bioma | `mobs.c` | spawn é por horário/hostilidade; não há regra de luz nem de bioma |
+| **Nether** (portal, dimensão 8:1, Ghast, Zombie Pigmen) | `docs/NETHER_ROADMAP.md` + `tests/test_nether.c` | **ligado em 2026-10-09**: rede de 16 links (reutiliza/adota, cauda no save); moldura 4x5 + pederneira acende 2x3; travessia 4 s a 8:1 com plataforma de chegada; geração própria (bedrock/lagos de lava/areia das almas/glowstone/ruínas de fortaleza, versão 110, mesmos arquivos por carimbo); Ghast (0-2 sulphur + 0-1 lágrima) + Pigman com barganha; céu/nevoeiro vermelhos; save com dimensão + retorno + links |
+| Pathfinding por grafo | `mob_move_with_detour` (`mobs.c:404`) | **feito em 2026-10-08**: BFS limitado (grade 21×21, 12 waypoints, sem alloc) para CHASE cego >1,5 s; guloso segue para o resto; teste do bolso-U (engaja, cruza, nunca entra na parede) em `test_mobs` |
+| Aparição/desaparecimento por luz e bioma | `mobs.c` | **feito em 2026-10-08**: hostis exigem luz ≤7 (tochas protegem), animais ≥9 em pasto (sem ocean/deserto/gelo/montanha), queima solar por skylight ≥13; callbacks `MobLightFn`/`MobBiomeFn` (NULL = legado); casos em `test_mobs` |
 | Bebê/mudança de estação | — | fora do escopo Beta 1.7.3 |
-| Queda de bloco como entidade animada | `trigger_sand_gravel_fall` (`game.c:3388`) | areia/cascalho hoje teleportam até o primeiro apoio em um passo; sem animação e sem dano de queda |
+| Queda de bloco como entidade animada | `trigger_sand_gravel_fall` (`game.c:3388`) | **feito em 2026-10-08**: areia/cascalho viram `FallingBlock` (pool de 16, gravidade, desenho mini-cubo com oclusão, pouso ou drop; teleport só com pool cheio); `game_save` assenta antes de escrever; caso em `test_survival_pass` |
 | Fome (Beta 1.8) | `game->food` | **fora do escopo**: o jogo é Beta 1.7.3 e a fome é 1.8 |
 | Multiplayer | — | fora de alcance em 64 MB |
-| Mobs com caixa de colisão por forma parcial | `game_mob_box_free` (`game.c`) | já lê as caixas de `shapes.c`; falta agravidade de mob caindo de altura |
+| Mobs com caixa de colisão por forma parcial | `game_mob_box_free` (`game.c`) | **feito em 2026-10-08 (dano de queda)**: `fall_peak` por mob, mesma graça de 3 blocos do jogador, morte com loot pelo observer; casos em `test_mobs` |
 
 ## F. Ferramenta e infraestrutura
 
@@ -80,10 +81,10 @@ marchando raios pelo ar vazio acima do terreno** no aparelho (10,5–14,9 FPS a
 |---|---|---|
 | Teste no **RG Nano físico** | `docs/DEVICE_UX_GATE.md` | protocolo pronto, **nunca executado**: framebuffer, botões, escrita no SD |
 | Gate de desempenho no aparelho | `tests/device_hardening.c` | não rodou em hardware; gate de custo de mob/drop/inventário aberto |
-| Medição do custo do edit→commit em frame | `docs/FULL_FRAME_PROFILE.md` | o número 94–125 ms foi aposentado; a medição atual é tarefa aberta |
-| CI com suíte Deep | `.github` / `tests/run.sh -Deep` | suíte lenta (270 s de testes paralelos + 260 s de fast); rodar em PR só para fast |
+| Medição do custo do edit→commit em frame | `docs/FULL_FRAME_PROFILE.md` | **medido** (`docs/EDIT_COMMIT_HITCH_REPORT.md`, harness `tests/edit_commit_hitch.c`; revalidado na árvore atual em 2026-10-08: edit ≈ controle, mutação ~0,01 ms): frame de edit custa o normal; o commit é 1 sync dominado pelo SO — sem correção que se qualifique |
+| CI com suíte Deep | `.github` / `tests/run.sh --deep` | **feito em 2026-10-08**: `run.sh` com tiers (default fast; `DEEP=1`/`AUDIT=1` espelhando o ps1) + job Deep no CI (semanal + manual); PR segue só fast |
 | Renderizador com GPU / renderer em SIMD | — | fora de alcance: o alvo é framebuffer direto |
-| `tests/mob3d_bench.c` no dispositivo | `tests/mob3d_bench.c` | o custo de 11–25 µs/mob é host-only; falta o número do Nano |
+| `tests/mob3d_bench.c` no dispositivo | `tests/mob3d_bench.c` | o custo de ~17–23 µs/mob é host-only (Ryzen 7 2700X); falta o número do Nano |
 | Salvv em microSD no aparelho | `save.c`, `region_store.c` | `MINENANO_SAVE_DIR` existe; qual diretório da firmware escreve fica por confirmar |
 
 ---

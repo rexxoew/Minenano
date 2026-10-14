@@ -229,6 +229,14 @@ int lod1_debug_chunk_state(const Lod *lod, int chunk_x, int chunk_z,
 uint8_t lod1_derive_cell(uint32_t seed, uint32_t version, int block_x,
                          int block_y, int block_z);
 
+/* The same derivation with caller-supplied surface heights (worldgen heights
+   at the cell's four (x, z) corners): byte-identical to lod1_derive_cell for
+   the same heights, exposed so LOD2 can hoist the heightfield once per chunk
+   instead of recomputing it per sub-cell. LOD1's own paths are untouched. */
+uint8_t lod1_derive_cell_from_heights(uint32_t seed, uint32_t version,
+                                      int block_x, int block_y, int block_z,
+                                      int h00, int h10, int h01, int h11);
+
 /* Accounting for the memory budget. Counts only allocated cell arrays, so a
  * pruned window reports less than the full 49 chunks (each released chunk is
  * one LOD1_CHUNK_BYTES the process is not holding). */

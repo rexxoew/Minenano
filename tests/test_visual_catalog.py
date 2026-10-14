@@ -100,7 +100,7 @@ def check() -> None:
         assert len(families["font"]["records"]) == 95
         expected_connected = {
             "items": {"coal", "diamond", "redstone_dust", "lapis_lazuli",
-                      "iron_ingot", "gold_ingot", "stick", "flint"},
+                       "iron_ingot", "gold_ingot", "stick", "flint", "apple"},
             "ui": {"panel_dark", "slot", "slot_selected", "button_pressed"},
             "particles": {"stone_chip", "dirt_chip", "wood_chip", "leaf_chip",
                            "sand_grain", "gravel_chip"},

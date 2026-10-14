@@ -1,0 +1,31 @@
+{
+  "run_id": "run_0001-20241002T161517",
+  "recorded": "2024-10-02T16:53:30",
+  "build": "MineNano Auto Debug Version",
+  "build_id": "autodebug-20261013-145417-d22f90f",
+  "source_revision": "d22f90f",
+  "work_tree_at_build": "modified",
+  "platform": "linux",
+  "kernel": "Linux version 4.14.14-funkey (root@LAPTOP-DAVID) (gcc version 10.2.0 (Buildroot 2020.11-341-g1f59bd3b48)) #1 SMP Sun Jan 18 03:17:24 CET 2026 ",
+  "cpu": "ARMv7 Processor rev 5 (v7l)",
+  "ram_total_kib": 56164,
+  "ram_free_kib": 15428,
+  "free_kib_in_output_dir": 14349280,
+  "render_size": "240x240",
+  "seed": 1374496513,
+  "capture_available": true,
+  "run_dir": "/media/sdcard/MINENANO_AUTO_DEBUG/runs/run_0001-20241002T161517",
+  "world_dir": "/media/sdcard/MINENANO_AUTO_DEBUG/runs/run_0001-20241002T161517/world",
+  "fixtures_dir": "/media/sdcard/MINENANO_AUTO_DEBUG/runs/run_0001-20241002T161517/fixtures",
+  "telemetry_resets": 5,
+  "errors": 0,
+  "device_only_not_verified": [
+    "physical frame rate on the RG Nano panel",
+    "process RSS on the device",
+    "panel capture through /dev/fb0",
+    "write-back to the microSD card",
+    "thermal and power behaviour",
+    "automatic termination as the launcher sees it"
+  ],
+  "report": "REPORT.txt"
+}

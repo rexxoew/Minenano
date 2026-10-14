@@ -172,6 +172,37 @@ def paint_sprite(sheet: Sheet, x: int, y: int, name: str, size: int = 16):
         (181,55,44,255),(80,156,69,255),(220,205,158,255),(74,94,133,255)]
     c = colors[n % len(colors)]; dark = tuple(max(0,v-45) for v in c[:3]) + (255,)
     light = tuple(min(255,v+38) for v in c[:3]) + (255,)
+    if name == "stick":
+        # An original diagonal Beta-style twig: dark outline, brown shaft and
+        # a one-pixel top highlight. This replaces the generic 8x8 material
+        # square that made sticks read as plain wood chips.
+        shaft = (139, 90, 43, 255)
+        outline = (74, 49, 25, 255)
+        highlight = (196, 143, 82, 255)
+        sheet.line(x + 3, y + 12, x + 10, y + 5, outline)
+        sheet.line(x + 4, y + 12, x + 11, y + 5, outline)
+        sheet.line(x + 4, y + 11, x + 10, y + 5, shaft)
+        sheet.line(x + 5, y + 10, x + 10, y + 5, highlight)
+        sheet.px(x + 4, y + 12, outline)
+        sheet.px(x + 11, y + 5, outline)
+        return
+    if name == "apple":
+        # An original round Beta-style apple: red body, darker lower shading,
+        # a pale upper-left highlight, brown stem and one green leaf.
+        body = (200, 45, 45, 255)
+        dark = (128, 24, 24, 255)
+        light = (245, 178, 164, 255)
+        stem = (101, 67, 33, 255)
+        leaf = (72, 143, 52, 255)
+        sheet.rect(x + 5, y + 6, 6, 6, body)
+        sheet.rect(x + 5, y + 10, 6, 2, dark)
+        sheet.rect(x + 4, y + 7, 1, 4, dark)
+        sheet.rect(x + 11, y + 7, 1, 4, dark)
+        sheet.rect(x + 5, y + 6, 3, 2, light)
+        sheet.line(x + 8, y + 6, x + 8, y + 4, stem)
+        sheet.px(x + 9, y + 4, leaf)
+        sheet.px(x + 10, y + 5, leaf)
+        return
     if "pick" in name or "axe" in name or "hoe" in name or "shovel" in name or "sword" in name or "rod" in name or name == "bow":
         for i in range(3,13): sheet.px(x+8+(i//5), y+i, dark if i%4==0 else c)
         if "pick" in name or "axe" in name or "hoe" in name:
@@ -370,11 +401,12 @@ def write_catalog(out_dir: Path = OUT):
 
     block_text=(ROOT/"src/game/game.h").read_text(encoding="utf-8")
     block_pairs=re.findall(r"^\s*(BLOCK_[A-Z0-9_]+)\s*=\s*(\d+)",block_text,re.M)
-    block_map={int(value):name.removeprefix("BLOCK_").lower() for name,value in block_pairs}
+    block_map={int(value):name.removeprefix("BLOCK_").lower()
+               for name,value in block_pairs if name != "BLOCK_COUNT"}
     block_map.pop(0, None)  # AIR is the transparent background, not a texture.
-    block_map.pop(101, None)  # BLOCK_COUNT is the sentinel, not a resource.
     block_tiles={i:i for i in block_map if i>=12}
-    block_tiles.update({1:0,2:2,3:3,4:4,5:6,6:7,7:8,8:9,9:10,10:10,11:11,97:110,98:124,99:122,100:125})
+    block_tiles.update({1:0,2:2,3:3,4:4,5:6,6:7,7:8,8:9,9:10,10:10,11:11,97:110,98:124,99:122,100:125,
+                        101:45})  # nether brick wears the bricks tile, see tile_for_block
     block_records=[]
     for block_id,name in sorted(block_map.items()):
         block_records.append({"name":name,"beta_internal_id":block_id,"sheet":"../minenano-atlas.ppm",
@@ -407,7 +439,7 @@ def write_catalog(out_dir: Path = OUT):
     families=[{"name":"blocks","sheet":"../minenano-atlas.ppm","format":"PAM-RGBA","width":128,"height":256,"tile_size":16,"bytes_rgba":131072,"status":"connected_existing_renderer","load_policy":"always_existing_world_atlas","records":block_records}]
     connected = {
         "items": {"coal", "diamond", "redstone_dust", "lapis_lazuli",
-                  "iron_ingot", "gold_ingot", "stick", "flint"},
+                  "iron_ingot", "gold_ingot", "stick", "flint", "apple"},
         "ui": {"panel_dark", "slot", "slot_selected", "button_pressed"},
         "particles": {"stone_chip", "dirt_chip", "wood_chip", "leaf_chip",
                        "sand_grain", "gravel_chip"},

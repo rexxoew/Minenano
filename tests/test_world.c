@@ -20,6 +20,7 @@ static int test_generator(void *context, uint32_t seed, uint32_t version,
     int *calls = (int *)context;
     if (calls) ++*calls;
     (void)seed;
+    (void)chunk_z;
     if (version != 1u) return 7;
     for (int i = 0; i < WORLD_SECTION_BLOCKS; ++i) {
         blocks[i] = 0;
@@ -168,6 +169,76 @@ int main(void) {
         CHECK(first == WORLD_STEP_PENDING && second == WORLD_STEP_PENDING);
         drain(world);
         CHECK(world_window_progress(world) == WORLD_STEP_READY);
+        world_destroy(world);
+    }
+
+    /* --- One-column shifts keep 20 columns in every direction --------- */
+    {
+        StoreFixture store;
+        memset(&store, 0, sizeof(store));
+        int calls = 0;
+        World *world = make_world(&store, &calls);
+        CHECK(world != NULL);
+        world_request_window(world, 27, 27);
+        drain(world);
+        CHECK(world_ready_count(world) == WORLD_CACHE_COLUMNS);
+        /* East (+x): the documented 20-kept case. */
+        world_request_window(world, 28, 27);
+        CHECK(world_ready_count(world) == 20);
+        CHECK(world_chunk_is_ready(world, 27, 27));
+        drain(world);
+        /* West (-x): the same overlap must survive — the old ascending-only
+           slide order destroyed every kept column here (count went to 0),
+           re-streaming the whole window under the walking player. */
+        world_request_window(world, 27, 27);
+        CHECK(world_ready_count(world) == 20);
+        CHECK(world_chunk_is_ready(world, 27, 27));
+        CHECK(world_chunk_is_ready(world, 28, 27));
+        drain(world);
+        /* North (-z) and south (+z) likewise. */
+        world_request_window(world, 27, 26);
+        CHECK(world_ready_count(world) == 20);
+        CHECK(world_chunk_is_ready(world, 27, 27));
+        drain(world);
+        world_request_window(world, 27, 27);
+        CHECK(world_ready_count(world) == 20);
+        drain(world);
+        /* Diagonal (-x,-z): 4x4 overlap keeps 16. */
+        world_request_window(world, 26, 26);
+        CHECK(world_ready_count(world) == 16);
+        CHECK(world_chunk_is_ready(world, 27, 27));
+        drain(world);
+        CHECK(world_ready_count(world) == WORLD_CACHE_COLUMNS);
+        world_destroy(world);
+    }
+
+    /* --- A dirty kept column survives a west shift (no silent edit loss) - */
+    {
+        StoreFixture store;
+        memset(&store, 0, sizeof(store));
+        int calls = 0;
+        World *world = make_world(&store, &calls);
+        CHECK(world != NULL);
+        world_request_window(world, 27, 27);
+        drain(world);
+        CHECK(world_set_block(world, 27 * 16 + 2, 17, 27 * 16 + 8, 3) ==
+              WORLD_ACCESS_OK);
+        CHECK(world_set_meta(world, 27 * 16 + 2, 17, 27 * 16 + 8, 6) ==
+              WORLD_ACCESS_OK);
+        CHECK(world_dirty_count(world) == 1);
+        /* Column (27,27) stays inside the (26,27) window: the shift must
+           carry its RAM edits along (they were silently dropped before the
+           directional slide fix). */
+        world_request_window(world, 26, 27);
+        CHECK(world_dirty_count(world) == 1);
+        CHECK(world_chunk_is_ready(world, 27, 27));
+        drain(world);
+        CHECK(world_dirty_count(world) == 0);
+        uint8_t value = 0, meta = 0;
+        CHECK(world_get_block(world, 27 * 16 + 2, 17, 27 * 16 + 8, &value) ==
+              WORLD_ACCESS_OK && value == 3);
+        CHECK(world_get_meta(world, 27 * 16 + 2, 17, 27 * 16 + 8, &meta) ==
+              WORLD_ACCESS_OK && meta == 6);
         world_destroy(world);
     }
 

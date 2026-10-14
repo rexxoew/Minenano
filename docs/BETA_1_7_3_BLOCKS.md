@@ -79,7 +79,7 @@ que o item está completo no jogo.
 | 43 | Laje dupla | Double Slab | Estado/metadata (pedra, arenito, tábuas ou pedregulho); item de laje dupla não é escolha normal | **P2** — bloco cheio derivado da combinação de duas lajes; metadata define material. |
 | 44 | Laje | Slab | Estado/metadata (pedra, arenito, madeira ou pedregulho); item selecionável | **P2** — meia altura; exige colisão/raycast/render de forma parcial. |
 | 45 | Tijolos | Bricks | Normal; selecionável por item | **P1** — textura cúbica de grande identidade visual. |
-| 46 | TNT | TNT | Normal; selecionável por item | **P2** — pode começar como bloco visual; explosões e propagação são custo/mecânica posteriores. |
+| 46 | TNT | TNT | Normal; selecionável por item | **Feito em 2026-10-09**: receita da era (5 sulphur + 4 areia), pederneira acende pavio de 4 s, explosão esburaca como a do creeper e encadeia TNT vizinho; prova em `tests/test_tnt.c`. |
 | 47 | Estante de livros | Bookshelf | Normal; selecionável por item | **P1** — textura por face: lombadas nas laterais, madeira em cima/baixo. |
 | 48 | Pedregulho musgoso | Mossy Cobblestone / Moss Stone | Normal; selecionável por item/contexto | **P1** — variação cúbica barata. |
 | 49 | Obsidiana | Obsidian | Normal; selecionável por mineração | **P1** — textura cúbica escura e distinta. |

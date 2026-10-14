@@ -1,14 +1,17 @@
 /* Mob 3D cost: full frames with 0/1/4/8/16/24 visible mobs on a flat arena.
  *
- * Reports per case: ms/frame, the delta vs the empty frame (the mob cost:
- * visibility rays + model transform + projection + raster), boxes/faces/
+ * Reports per case: ms/frame, the delta vs the empty frame (mob visibility
+ * rays + model cost, HOST-NOISY: whole-frame deltas swing milliseconds with
+ * machine load, so the delta column is reported, never gated), boxes/faces/
  * pixels per frame from the module counters, and the stage split
  * (transform/project/raster ns per mob) from the runtime profiler.
  *
- * Gates (host): the 8-mob delta stays under 2.0 ms (the phase target is
- * 0.5 ms typical; 2.0 is the tripwire, not the goal), and no mob ever
- * emits more than its boxes x 6 faces (72 for the 11-box pig). No wall-clock assertion tighter
- * than that: CI hosts vary, the report carries the numbers.
+ * Gates (host, deterministic): the 8-mob per-mob stage total stays under
+ * 60 us (the frame delta cannot gate anything: on a loaded host it swings
+ * +-5 ms run to run with identical pixels, while the stage split repeats
+ * to ~1 us), and no mob ever emits more than its boxes x 6 faces (72 for
+ * the 11-box pig). No wall-clock assertion tighter than that: CI hosts
+ * vary, the report carries the numbers.
  */
 #include "fbdev.h"
 #include "game.h"
@@ -93,9 +96,15 @@ int main(int argc, char **argv) {
     for (int c = 0; c < 6; ++c) {
         memset(&game.mobs, 0, sizeof(game.mobs));
         for (int i = 0; i < counts[c]; ++i) {
-            const float x = 10.5f + (float)(i % 6);
-            const float z = 8.5f + (float)(((i / 6) % 4) - 1) * 1.2f +
-                            (float)(i % 2) * 0.3f;
+            /* Grid the bench actually draws: depths 3..8, lateral spread
+               within the 0.68 half-tangent at every depth, so the strict
+               mc == counts*FRAMES gate below measures N visible mobs, not
+               N placed minus frustum culls. (The old grid reached ±2.7
+               lateral at depth 2; that only stayed on screen while the
+               projection bug pulled every mob toward the frame centre.) */
+            const float x = 11.5f + (float)(i % 6);
+            const float z = 8.5f + (float)(((i / 6) % 4) - 1) * 0.8f +
+                            (float)(i % 2) * 0.2f;
             mob_setup(&game.mobs.mobs[i], kinds[i % 3], x, (float)FLOOR,
                       z);
             game.mobs.mobs[i].ai_state = MOB_AI_WANDER;
@@ -136,7 +145,15 @@ int main(int argc, char **argv) {
             CHECK(faces / FRAMES <= counts[c] * 72);
             CHECK(mc == (unsigned long long)counts[c] * FRAMES);
         }
-        if (counts[c] == 8) CHECK(delta < 2.0);
+        /* Stage tripwire at the 8-mob row: per-mob transform + project +
+           raster under 60 us. Deterministic (repeats to ~1 us); the frame
+           delta above is the reporter, not the gate. */
+        if (counts[c] == 8 && mc > 0) {
+            const double stage_us =
+                ((double)xt + (double)pt + (double)rt) / 1000.0 /
+                (double)mc;
+            CHECK(stage_us < 60.0);
+        }
     }
     voxel_renderer_set_ray_budget(0, 0.0f, 0.0f);
     game_free(&game);

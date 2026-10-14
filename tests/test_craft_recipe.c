@@ -98,8 +98,10 @@ int main(void) {
         for (int r = 0; r < MINENANO_CRAFT_RECIPE_COUNT; ++r) {
             const CraftRecipe *recipe = &MINENANO_CRAFT_RECIPES[r];
             CHECK(recipe->name != NULL && recipe->name[0] != '\0');
+            /* Four slots because cake folds milk, sugar, egg and wheat into
+               one recipe; every older row uses three or fewer. */
             CHECK(recipe->ingredient_count >= 1 &&
-                  recipe->ingredient_count <= 3);
+                  recipe->ingredient_count <= 4);
             CHECK(recipe->output_count >= 1);
             CHECK(recipe->output_kind == RECIPE_BLOCK ||
                   recipe->output_kind == RECIPE_TOOL ||
@@ -477,7 +479,7 @@ int main(void) {
     return conservation() + select_opens_browser();
 }
 
-/* --- 12: conservation across all 46 (no loss, no dupe) ------------------
+/* --- 12: conservation across all 80 (no loss, no dupe) ------------------
     Exact stock, one craft through the gameplay path, then every cell of both
     stock arrays must match before-minus-listed-plus-produced. Tool recipes
     land their tool in the pool at full wear. */

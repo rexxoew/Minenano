@@ -141,6 +141,17 @@ static inline float fog_amount(float distance) {
    frames. */
 static int section_skip_enabled = 1;
 
+#ifdef MINENANO_TESTING
+/* Cycle-2 experiment floor override (default 0 = shipping 96 floor). Set only
+   by tests/res_scale_ab.c; the game and the diagnostics battery never call it,
+   and non-test builds do not compile it. */
+static int low_res_floor_enabled = 0;
+
+void voxel_renderer_set_low_res_floor(int enabled) {
+    low_res_floor_enabled = enabled != 0;
+}
+#endif
+
 /* Conditional occupancy cache (FASE conditional occupancy). ADOPTED.
    The detailed walk used to read `view.section_empty[y >> 4]` on every
    iteration. The answer can only change when the cell's section changes, and
@@ -167,17 +178,18 @@ void voxel_renderer_set_lod_enabled(int enabled) {
     lod_enabled = enabled != 0;
 }
 
-/* LOD2 distant fallback (PROTOTYPE, default OFF). When on, a ray whose LOD1
+/* LOD2 distant fallback (shipping, default ON). When on, a ray whose LOD1
    walk ends in a cache gap (BLOCK_UNLOADED: the chunk is outside the LOD1
    window or not resident yet) gets a second chance in LOD2 space before the
-   haze is accepted. Every other LOD1 outcome � terrain hit, fog-cap stop,
-   finite-world miss, budget haze � is returned untouched, so with this flag
+   haze is accepted; past the LOD2 window it continues in pure LOD3/LOD4
+   derivation space. Every other LOD1 outcome — terrain hit, fog-cap stop,
+   finite-world miss, budget haze — is returned untouched, so with this flag
    off the frame is bit-identical to the frozen LOD1 baseline by construction
    (one integer check on the haze path only). LOD2 never runs inside the
    LOD0/LOD1 traversal: it starts its own coarse walk from the camera and
    ignores hits nearer than where LOD1 gave up, so it cannot invent terrain
    the detail levels already walked past. */
-static int lod2_enabled = 0;
+static int lod2_enabled = 1;
 static uint64_t lod2_stat_rays = 0;
 static uint64_t lod2_stat_cells = 0;
 static uint64_t lod2_stat_hits = 0;
@@ -206,11 +218,49 @@ void voxel_renderer_get_lod2_stats(Lod2Stats *out) {
     out->unknowns = lod2_stat_unknowns;
 }
 
-/* LOD2 early handoff (FASE 2 prototype, ADOPTED as the LOD2 path). ON =
+static uint64_t lod34_stat_rays3 = 0;
+static uint64_t lod34_stat_cells3 = 0;
+static uint64_t lod34_stat_hits3 = 0;
+static uint64_t lod34_stat_rays4 = 0;
+static uint64_t lod34_stat_cells4 = 0;
+static uint64_t lod34_stat_hits4 = 0;
+
+void voxel_renderer_reset_lod34_stats(void) {
+    lod34_stat_rays3 = 0;
+    lod34_stat_cells3 = 0;
+    lod34_stat_hits3 = 0;
+    lod34_stat_rays4 = 0;
+    lod34_stat_cells4 = 0;
+    lod34_stat_hits4 = 0;
+}
+
+void voxel_renderer_get_lod34_stats(Lod34Stats *out) {
+    if (!out) return;
+    out->rays3 = lod34_stat_rays3;
+    out->cells3 = lod34_stat_cells3;
+    out->hits3 = lod34_stat_hits3;
+    out->rays4 = lod34_stat_rays4;
+    out->cells4 = lod34_stat_cells4;
+    out->hits4 = lod34_stat_hits4;
+}
+
+/* LOD3/LOD4 sampling: harness-only, default off (see the header for the
+   measured reason). */
+static int lod34_enabled = 0;
+
+void voxel_renderer_set_lod34_enabled(int enabled) {
+    lod34_enabled = enabled != 0;
+}
+
+int voxel_renderer_lod34_enabled(void) {
+    return lod34_enabled;
+}
+
+/* LOD2 early handoff (ADOPTED as the LOD2 path). ON =
    continuation from the LOD1 giveup (0 px vs restart over 12 scenes,
    777k-ray equivalence, 3-28x fewer LOD2 cells). OFF keeps the restart
-   for A/B reruns. lod2_enabled still gates everything (shipping default
-   OFF), so this changes no shipping frame. */
+   for A/B reruns. lod2_enabled still gates everything, so with the
+   fallback off this changes no frame. */
 static int lod2_early_handoff_enabled = 1;
 
 void voxel_renderer_set_lod2_early_handoff(int enabled) {
@@ -281,6 +331,14 @@ static int frame_col_valid = 0;
 static const World *frame_col_world = NULL;
 static int frame_col_cx = 0, frame_col_cz = 0;
 static WorldColumnView frame_col_view;
+
+#ifndef AO_CACHE_CAP
+#define AO_CACHE_CAP 4096
+#endif
+#define AO_CACHE_MASK (AO_CACHE_CAP - 1)
+static uint64_t ao_cache_keys[AO_CACHE_CAP];
+static float ao_cache_vals[AO_CACHE_CAP];
+static unsigned char ao_cache_valid[AO_CACHE_CAP];
 
 /* Water re-cast continuation: ON is the shipping path � the re-cast resumes at
    the water cell the primary cast stopped in instead of re-walking the cells
@@ -900,9 +958,16 @@ int voxel_renderer_width(void) { return render_width; }
 int voxel_renderer_height(void) { return render_height; }
 
 void voxel_renderer_set_size(int width, int height) {
-    if (width < MIN_RENDER) width = MIN_RENDER;
+    int floor = MIN_RENDER;
+#ifdef MINENANO_TESTING
+    /* Cycle-2 experiment: sub-120 AUTO rungs (96/88/80). Test builds only;
+       shipping compiles the branch out and keeps the 96 floor. The harness
+       enables this explicitly; the game and the diagnostics battery never do. */
+    if (low_res_floor_enabled) floor = 80;
+#endif
+    if (width < floor) width = floor;
     if (width > MAX_RENDER) width = MAX_RENDER;
-    if (height < MIN_RENDER) height = MIN_RENDER;
+    if (height < floor) height = floor;
     if (height > MAX_RENDER) height = MAX_RENDER;
     render_width = width;
     render_height = height;
@@ -1350,6 +1415,7 @@ static Color block_color(uint8_t id) {
         case BLOCK_PUMPKIN:
         case BLOCK_JACK_O_LANTERN: return (Color){216, 128, 40};
         case BLOCK_NETHERRACK: return (Color){120, 50, 50};
+        case BLOCK_NETHER_BRICK: return (Color){110, 42, 44};
         case BLOCK_SOUL_SAND: return (Color){100, 75, 60};
         case BLOCK_GLOWSTONE: return (Color){210, 180, 110};
         case BLOCK_NETHER_PORTAL: return (Color){140, 60, 200};
@@ -1428,6 +1494,9 @@ static unsigned tile_for_block(uint8_t id, int axis, int step) {
         case BLOCK_SPRUCE_WOOD:
             return axis == 1 ? (step < 0 ? 123u : 122u) : 122u;
         case BLOCK_SPRUCE_LEAVES: return 125u;
+        /* Nether brick wears the bricks tile: the atlas needs no new art,
+           so no capture moves when fortresses arrive. */
+        case BLOCK_NETHER_BRICK: return 45u;
         /* New stable IDs map to their own original procedural atlas tile. */
         default: return id < BLOCK_COUNT ? (unsigned)id : 3u;
     }
@@ -1462,6 +1531,10 @@ static int atlas_alpha(unsigned tile, int tx, int ty) {
 static unsigned item_tile(uint8_t id, int held_cube) {
     if (id == BLOCK_GRASS)
         return held_cube ? GRASS_SIDE_TILE : GRASS_TOP_TILE;
+    /* Inventory, hand, break and drop icons show a log's bark side rather
+       than its growth-ring top. World faces still use tile_for_block. */
+    if (id == BLOCK_WOOD || id == BLOCK_BIRCH_WOOD || id == BLOCK_SPRUCE_WOOD)
+        return tile_for_block(id, 0, 1);
     return tile_for_block(id, 1, 1);
 }
 
@@ -1712,6 +1785,21 @@ static void draw_text_bar_centered(Fbdev *fb, int y, const char *text,
                   scale);
 }
 
+#ifdef MINENANO_AUTO_DEBUG
+/* One line of the autonomous build's on-panel progress strip
+   (src/game/autodebug.c). Same dark backing bar as every other HUD label, so
+   it stays readable over grass, sand or snow: the RG Nano has no shell, so
+   this is the only way an operator standing at the device can tell a running
+   battery from a hung one. Gated on the diagnostic macro so the shipping
+   renderer keeps exactly its previous symbol table and code. */
+void voxel_renderer_draw_diagnostic_bar(Fbdev *fb, int x, int y,
+                                        const char *text, uint32_t color,
+                                        int scale) {
+    if (!fb || !text || !fb->pixels) return;
+    draw_text_bar(fb, x, y, text, color, scale);
+}
+#endif
+
 static void draw_number(Fbdev *fb, int x, int y, int value, uint32_t color) {
     static const uint8_t glyphs[10][5] = {
         {7,5,5,5,7}, {2,6,2,2,7}, {7,1,7,4,7}, {7,1,7,1,7},
@@ -1924,6 +2012,7 @@ static const char *tier_short_name(uint8_t tier) {
         case PICKAXE_STONE: return "ST";
         case PICKAXE_IRON: return "IR";
         case PICKAXE_DIAMOND: return "DIA";
+        case PICKAXE_GOLD: return "G";
         default: return "--";
     }
 }
@@ -1991,6 +2080,34 @@ static void draw_health(Fbdev *fb, const Game *game) {
     rectangle(fb, left - 2, top - 2, width + 4, HEART_H + 4, 0x0d151d);
     for (int i = 0; i < HEALTH_HEARTS; ++i)
         draw_heart(fb, left + i * (HEART_W + gap), top, value - i * 2);
+    /* Air bubbles while the head is under: ten pips draining with air_timer,
+       so drowning is a readable clock, not a surprise. Drawn only while
+       submerged, so every existing capture is untouched. */
+    if (game->head_in_water) {
+        float air = game->air_timer / DROWNING_AIR_SECONDS;
+        if (air < 0.0f) air = 0.0f;
+        if (air > 1.0f) air = 1.0f;
+        const int left_air = (int)((1.0f - air) * 10.0f + 0.5f);
+        const int bw = HEALTH_HEARTS * 4 - 1;
+        const int bl = (fb->width - bw) / 2;
+        const int bt = top - 7;
+        rectangle(fb, bl - 2, bt - 2, bw + 4, 3 + 4, 0x0d151d);
+        for (int i = 0; i < 10; ++i)
+            rectangle(fb, bl + i * 4, bt, 3, 3,
+                      i < left_air ? 0x9fd4e8 : 0x274b5c);
+    }
+    /* Armor pips while anything is worn: four plates above the hearts, gold
+       when the slot holds a piece, dark when empty. Drawn only with armor
+       equipped, so bare-body captures are untouched. */
+    if (game_armor_defense_total(game) > 0) {
+        const int aw = 4 * 7 - 2;
+        const int al = (fb->width - aw) / 2;
+        const int at = top - (game->head_in_water ? 17 : 10);
+        rectangle(fb, al - 2, at - 2, aw + 4, 5 + 4, 0x0d151d);
+        for (int i = 0; i < 4; ++i)
+            rectangle(fb, al + i * 7, at, 5, 5,
+                      game->armor[i] ? 0xd8a83c : 0x3a4550);
+    }
 }
 
 /* The aiming reticle. It is the one HUD element drawn straight over the world
@@ -2234,6 +2351,36 @@ static void draw_perf_overlay(Fbdev *fb, const Game *game) {
              (double)game->perf_io_max_ms);
     draw_text_bar(fb, 6, 88, line,
                  game->perf_io_max_ms > 33.0f ? TEXT_BAD : TEXT_GOOD, 1);
+    /* Tail of the frame-time distribution over the last 128 frames ("--"
+       until the ring fills), and the streaming queue the holds come from:
+       load work still owed, oldest unfinished assignment in scheduler
+       steps, and parked columns with their cause (RD/WR/GEN) — the answer
+       to "is it still loading, or did it fail?". Both read fixed counters;
+       no allocation, no file reads, no printf per frame beyond these. */
+    if (game->perf_ring_full)
+        snprintf(line, sizeof(line), "P95 %dMS",
+                 (int)(game->perf_p95_ms + 0.5f));
+    else
+        snprintf(line, sizeof(line), "P95 --");
+    draw_text_bar(fb, 6, 102, line, TEXT_GOOD, 1);
+    if (game->world) {
+        WorldTelemetry telem;
+        world_telemetry(game->world, &telem);
+        if (telem.failed > 0) {
+            const char *cause = "-";
+            const WorldStreamError err = world_stream_error(game->world);
+            if (err == WORLD_STREAM_STORAGE_READ_FAILED) cause = "RD";
+            else if (err == WORLD_STREAM_STORAGE_WRITE_FAILED) cause = "WR";
+            else if (err == WORLD_STREAM_GENERATE_FAILED) cause = "GEN";
+            snprintf(line, sizeof(line), "LD %u F%u %s", telem.pending,
+                     telem.failed, cause);
+            draw_text_bar(fb, 6, 116, line, TEXT_BAD, 1);
+        } else {
+            snprintf(line, sizeof(line), "LD %u AGE %u", telem.pending,
+                     telem.oldest_age_steps);
+            draw_text_bar(fb, 6, 116, line, TEXT_GOOD, 1);
+        }
+    }
 }
 
 static void draw_menu(Fbdev *fb, const Game *game) {
@@ -2436,6 +2583,35 @@ static uint8_t material_icon_block(uint8_t item_id) {
         return BLOCK_DIAMOND_BLOCK;
     case ITEM_EGG: return BLOCK_SNOW_BLOCK;
     case ITEM_MILK_BUCKET: return BLOCK_IRON_BLOCK;
+    case ITEM_FLINT_AND_STEEL: return BLOCK_IRON_BLOCK;
+    case ITEM_GOLD_HELMET: case ITEM_GOLD_CHESTPLATE:
+    case ITEM_GOLD_LEGGINGS: case ITEM_GOLD_BOOTS:
+        return BLOCK_GOLD_BLOCK;
+    case ITEM_APPLE: return BLOCK_LEAVES;
+    case ITEM_SEEDS: return BLOCK_TALL_GRASS;
+    case ITEM_WHEAT: return BLOCK_CROPS;
+    case ITEM_BREAD: return BLOCK_SANDSTONE;
+    case ITEM_PORK: return BLOCK_SAND;
+    case ITEM_COOKED_PORK: return BLOCK_WOOD;
+    case ITEM_CLAY_BALL: return BLOCK_CLAY;
+    case ITEM_BRICK: return BLOCK_BRICKS;
+    case ITEM_SNOWBALL: return BLOCK_SNOW_BLOCK;
+    case ITEM_SUGAR: return BLOCK_SAND;
+    case ITEM_PAPER: return BLOCK_WOOL;
+    case ITEM_BOOK: return BLOCK_BOOKSHELF;
+    case ITEM_BOWL: return BLOCK_WOOD;
+    case ITEM_STEW: return BLOCK_PUMPKIN;
+    case ITEM_SLIMEBALL: return BLOCK_LEAVES;
+    case ITEM_ROSE_RED: return BLOCK_ROSE;
+    case ITEM_DANDELION_YELLOW: return BLOCK_DANDELION;
+    case ITEM_CACTUS_GREEN: return BLOCK_CACTUS;
+    case ITEM_BONEMEAL: return BLOCK_SNOW_BLOCK;
+    case ITEM_GOLDEN_APPLE: return BLOCK_GOLD_BLOCK;
+    case ITEM_CHARCOAL: return BLOCK_COAL_ORE;
+    case ITEM_FLINT: return BLOCK_GRAVEL;
+    case ITEM_GHAST_TEAR: return BLOCK_GLOWSTONE;
+    case ITEM_MINECART: return BLOCK_IRON_BLOCK;
+    case ITEM_BOAT: return BLOCK_WOOD;
     default: return BLOCK_STONE;
     }
 }
@@ -2449,8 +2625,65 @@ static unsigned material_catalog_icon(uint8_t item_id) {
     case ITEM_IRON_INGOT: return 29;
     case ITEM_GOLD_INGOT: return 30;
     case ITEM_STICK: return 26;
+    case ITEM_APPLE: return 36;
     case ITEM_FLINT: return 34;
     default: return UINT32_MAX;
+    }
+}
+
+static int sprite_on_segment(int x, int y, int x0, int y0, int x1, int y1) {
+    const int dx = x1 - x0, dy = y1 - y0;
+    if ((x - x0) * dy != (y - y0) * dx) return 0;
+    if ((x < x0 && x < x1) || (x > x0 && x > x1)) return 0;
+    if ((y < y0 && y < y1) || (y > y0 && y > y1)) return 0;
+    return 1;
+}
+
+/* Original 16x16 stick and apple sprites. These intentionally duplicate the
+   visual-catalog shapes so the default shipping path does not depend on the
+   optional item sheet: the renderer otherwise falls back to a whole wood or
+   leaf block for these thin/round items. */
+static uint32_t stick_sprite_pixel(int x, int y) {
+    if (sprite_on_segment(x, y, 5, 10, 10, 5)) return 0xc48f52u;
+    if (sprite_on_segment(x, y, 4, 11, 10, 5)) return 0x8b5a2bu;
+    if (sprite_on_segment(x, y, 3, 12, 10, 5) ||
+        sprite_on_segment(x, y, 4, 12, 11, 5) ||
+        ((x == 4 && y == 12) || (x == 11 && y == 5)))
+        return 0x4a3119u;
+    return 0;
+}
+
+static uint32_t apple_sprite_pixel(int x, int y) {
+    if (x == 8 && y >= 4 && y <= 6) return 0x654321u;
+    if ((x == 9 && y == 4) || (x == 10 && y == 5)) return 0x489834u;
+    if (x >= 5 && x <= 7 && y >= 6 && y <= 7) return 0xf5b2a4u;
+    if (x >= 5 && x <= 10 && y >= 10 && y <= 11) return 0x801818u;
+    if (((x == 4 || x == 11) && y >= 7 && y <= 10)) return 0x801818u;
+    if (x >= 5 && x <= 10 && y >= 6 && y <= 11) return 0xc82d2du;
+    return 0;
+}
+
+static uint32_t material_sprite_pixel(uint8_t item_id, int x, int y) {
+    if (x < 0 || x >= 16 || y < 0 || y >= 16) return 0;
+    if (item_id == ITEM_STICK) return stick_sprite_pixel(x, y);
+    if (item_id == ITEM_APPLE) return apple_sprite_pixel(x, y);
+    return 0;
+}
+
+static void draw_material_sprite(Fbdev *fb, int x, int y, uint8_t item_id,
+                                 int size) {
+    if (size <= 0) return;
+    for (int py = 0; py < size; ++py) {
+        const int dst_y = y + py;
+        if (dst_y < 0 || dst_y >= fb->height) continue;
+        uint32_t *row = &fb->pixels[(size_t)dst_y * fb->width];
+        for (int px = 0; px < size; ++px) {
+            const int dst_x = x + px;
+            if (dst_x < 0 || dst_x >= fb->width) continue;
+            const uint32_t color = material_sprite_pixel(
+                item_id, px * 16 / size, py * 16 / size);
+            if (color != 0) row[dst_x] = color;
+        }
     }
 }
 
@@ -2459,6 +2692,10 @@ static void draw_material_icon(Fbdev *fb, int x, int y, uint8_t item_id) {
     if (tile != UINT32_MAX && visual_ensure_items()) {
         visual_draw_tile(fb, &visual_item_sheet, tile, 16, 16, x, y, 16, 16,
                          0u);
+        return;
+    }
+    if (item_id == ITEM_STICK || item_id == ITEM_APPLE) {
+        draw_material_sprite(fb, x, y, item_id, 16);
         return;
     }
     draw_item_icon(fb, x + 2, y + 2, material_icon_block(item_id));
@@ -2497,6 +2734,10 @@ static void draw_stack_icon(Fbdev *fb, int x, int y, uint8_t kind, uint8_t id) {
         if (tile != UINT32_MAX && visual_ensure_items()) {
             visual_draw_tile(fb, &visual_item_sheet, tile, 16, 16, x, y, 8, 8,
                              0u);
+            return;
+        }
+        if (id == ITEM_STICK || id == ITEM_APPLE) {
+            draw_material_sprite(fb, x, y, id, 8);
             return;
         }
         draw_item_icon(fb, x, y, material_icon_block(id));
@@ -3025,26 +3266,34 @@ static void draw_furnace(Fbdev *fb, const Game *game) {
     }
 }
 
-/* The chest screen: the classic two grids in one panel. The 18 chest slots sit
-   on top, the player's own 36 pool slots underneath, and ONE cursor walks all
-   54 positions (game_chest_view_slots()). The same slot wells, item icons and
-   corner counts the inventory pane uses are drawn here from the same helpers,
-   so the two screens cannot drift apart about how an item looks. */
+/* The chest screen: the classic two grids in one panel. The chest slots sit
+   on top (2 rows single, 4 rows double), the player's own 36 pool slots
+   underneath, and ONE cursor walks all positions (game_chest_view_slots()).
+   Slots come from game_chest_view_slot_at so the screen shows exactly what
+   the cursor can reach. The same slot wells, item icons and corner counts
+   the inventory pane uses are drawn here from the same helpers, so the two
+   screens cannot drift apart about how an item looks. */
 static void draw_chest(Fbdev *fb, const Game *game) {
+    const int is_double = game_chest_is_double(game);
+    const int chest_rows = is_double ? 4 : 2;
     const ChestEntity *chest = game_open_chest(game);
+    (void)chest;
     const int width = fb->width < 240 ? fb->width - 8 : 232;
     const int height = fb->height < 240 ? fb->height - 12 : 228;
     const int left = (fb->width - width) / 2;
     const int top = (fb->height - height) / 2;
     draw_panel(fb, left, top, width, height);
-    draw_text_centered(fb, top + 5, "CHEST", TEXT_DARK, 2);
+    draw_text_centered(fb, top + 5, is_double ? "DOUBLE CHEST" : "CHEST",
+                       TEXT_DARK, 2);
 
     enum { COLS = 9 };
     const int cell_w = (width - 8) / COLS;
-    const int cell_h = 22;
+    /* Eight rows must still leave room for the divider, the detail line and
+       the status line: the double grid runs tighter cells, same icons. */
+    const int cell_h = is_double ? 18 : 22;
     const int grid_x = left + 4;
     const int grid_y = top + 20;
-    const int count = game_chest_view_slots();
+    const int count = game_chest_view_slots(game);
     const int cursor = game->chest_selection < count ? game->chest_selection : 0;
     const int marked = game->inv_source;
 
@@ -3053,11 +3302,7 @@ static void draw_chest(Fbdev *fb, const Game *game) {
         const int row = i / COLS;
         const int x = grid_x + col * cell_w;
         const int y = grid_y + row * cell_h;
-        const InvSlot *slot = NULL;
-        if (i < CHEST_SLOT_COUNT)
-            slot = chest ? &chest->slots[i] : NULL;
-        else
-            slot = &game->slots[i - CHEST_SLOT_COUNT];
+        const InvSlot *slot = game_chest_view_slot_at(game, i);
         draw_slot_well(fb, x, y, cell_w - 2, cell_h - 2, i == cursor);
         if (marked == i)
             rectangle(fb, x + 2, y + cell_h - 4, cell_w - 6, 1, TEXT_GOLD);
@@ -3071,23 +3316,101 @@ static void draw_chest(Fbdev *fb, const Game *game) {
                         TEXT_DARK);
     }
     /* A divider names the two halves: the chest's own rows above it, the
-       player's pool below. Without it, six identical rows read as one grid of
-       54 and the direction of a move is guesswork. */
+       player's pool below. Without it, identical rows read as one grid and
+       the direction of a move is guesswork. */
     {
-        const int divider_y = grid_y + 2 * cell_h - 2;
+        const int divider_y = grid_y + chest_rows * cell_h - 2;
         rectangle(fb, left + 4, divider_y, width - 8, 1, PANEL_EDGE);
         draw_text(fb, left + 6, divider_y + 2, "YOUR ITEMS", TEXT_FAINT, 1);
     }
 
-    const int detail_y = grid_y + 6 * cell_h + 6;
-    const InvSlot *cur = NULL;
-    if (cursor < CHEST_SLOT_COUNT)
-        cur = chest ? &chest->slots[cursor] : NULL;
-    else
-        cur = &game->slots[cursor - CHEST_SLOT_COUNT];
+    const int detail_y = grid_y + (chest_rows + 4) * cell_h + 6;
+    const InvSlot *cur = game_chest_view_slot_at(game, cursor);
     if (cur && cur->count > 0) {
         char name[24];
-        if (cur->kind == RECIPE_TOOL)
+        if (cur->kind == RECIPE_TOOL && TOOL_OUTPUT_KIND(cur->id) == TOOL_SHEARS)
+            snprintf(name, sizeof(name), "SHEARS");
+        else if (cur->kind == RECIPE_TOOL)
+            snprintf(name, sizeof(name), "%s %s",
+                     game_tier_name(TOOL_OUTPUT_TIER(cur->id)),
+                     game_tool_noun(TOOL_OUTPUT_KIND(cur->id)));
+        else if (cur->kind == RECIPE_BLOCK)
+            snprintf(name, sizeof(name), "%s", game_block_name(cur->id));
+        else
+            snprintf(name, sizeof(name), "%s", game_item_name(cur->id));
+        char quantity[16];
+        snprintf(quantity, sizeof(quantity), "X%u", (unsigned)cur->count);
+        draw_text(fb, left + 6, detail_y, name, TEXT_DARK, 2);
+        draw_text(fb, left + width - text_width(quantity, 2) - 6,
+                  detail_y, quantity, TEXT_DARK, 2);
+    } else {
+        draw_text(fb, left + 6, detail_y, "EMPTY SLOT", TEXT_FAINT, 2);
+    }
+    if (game->status_message != STATUS_NONE) {
+        draw_text_centered(fb, top + height - 13,
+                           game_status_text(game->status_message),
+                           game_status_is_bad(game->status_message) ? PANEL_BAD
+                                                                    : PANEL_GOOD,
+                           2);
+    } else {
+        draw_text_centered(fb, top + height - 13,
+                           "A MOVE  L+X HALF  Y DROP  B CLOSE",
+                           TEXT_FAINT, 1);
+    }
+}
+
+/* The dispenser screen: 9 box slots on top in one row, the 36 pool slots
+   underneath, one cursor over all 45 (game_dispenser_view_slots()). Slots
+   come from game_dispenser_view_slot_at so the screen shows exactly what
+   the cursor can reach. */
+static void draw_dispenser(Fbdev *fb, const Game *game) {
+    const int width = fb->width < 240 ? fb->width - 8 : 232;
+    const int height = fb->height < 240 ? fb->height - 12 : 228;
+    const int left = (fb->width - width) / 2;
+    const int top = (fb->height - height) / 2;
+    draw_panel(fb, left, top, width, height);
+    draw_text_centered(fb, top + 5, "DISPENSER", TEXT_DARK, 2);
+
+    enum { COLS = 9 };
+    const int cell_w = (width - 8) / COLS;
+    const int cell_h = 22;
+    const int grid_x = left + 4;
+    const int grid_y = top + 20;
+    const int count = game_dispenser_view_slots(game);
+    const int cursor = game->dispenser_selection < count ? game->dispenser_selection : 0;
+    const int marked = game->inv_source;
+
+    for (int i = 0; i < count; ++i) {
+        const int col = i % COLS;
+        const int row = i / COLS;
+        const int x = grid_x + col * cell_w;
+        const int y = grid_y + row * cell_h;
+        const InvSlot *slot = game_dispenser_view_slot_at(game, i);
+        draw_slot_well(fb, x, y, cell_w - 2, cell_h - 2, i == cursor);
+        if (marked == i)
+            rectangle(fb, x + 2, y + cell_h - 4, cell_w - 6, 1, TEXT_GOLD);
+        if (!slot || slot->count == 0) continue;
+        if (slot->kind == RECIPE_TOOL)
+            draw_tool_icon(fb, x + 3, y + 3, TOOL_OUTPUT_KIND(slot->id));
+        else
+            draw_stack_icon(fb, x + 3, y + 3, slot->kind, slot->id);
+        if (slot->kind != RECIPE_TOOL)
+            draw_number(fb, x + cell_w - 10, y + cell_h - 9, slot->count,
+                        TEXT_DARK);
+    }
+    {
+        const int divider_y = grid_y + cell_h - 2;
+        rectangle(fb, left + 4, divider_y, width - 8, 1, PANEL_EDGE);
+        draw_text(fb, left + 6, divider_y + 2, "YOUR ITEMS", TEXT_FAINT, 1);
+    }
+
+    const int detail_y = grid_y + 5 * cell_h + 6;
+    const InvSlot *cur = game_dispenser_view_slot_at(game, cursor);
+    if (cur && cur->count > 0) {
+        char name[24];
+        if (cur->kind == RECIPE_TOOL && TOOL_OUTPUT_KIND(cur->id) == TOOL_SHEARS)
+            snprintf(name, sizeof(name), "SHEARS");
+        else if (cur->kind == RECIPE_TOOL)
             snprintf(name, sizeof(name), "%s %s",
                      game_tier_name(TOOL_OUTPUT_TIER(cur->id)),
                      game_tool_noun(TOOL_OUTPUT_KIND(cur->id)));
@@ -3326,7 +3649,31 @@ static int ao_probe(const Game *game, const WorldColumnView *view,
     return value != BLOCK_AIR;
 }
 
-static float face_ao(const Game *game, const WorldColumnView *hit_view,
+#ifdef MINENANO_AO_REUSE_AUDIT
+#define AO_AUDIT_MAX_KEYS (1 << 17)
+static uint64_t g_ao_keys[AO_AUDIT_MAX_KEYS];
+static size_t g_ao_n = 0;
+static int cmp_u64_audit(const void *a, const void *b) {
+    uint64_t x = *(const uint64_t *)a, y = *(const uint64_t *)b;
+    return (x > y) - (x < y);
+}
+void minenano_ao_audit_reset(void) { g_ao_n = 0; }
+void minenano_ao_audit_report(void) {
+    static uint64_t tmp[AO_AUDIT_MAX_KEYS];
+    size_t n = g_ao_n;
+    if (n > AO_AUDIT_MAX_KEYS) n = AO_AUDIT_MAX_KEYS;
+    memcpy(tmp, g_ao_keys, n * sizeof(uint64_t));
+    qsort(tmp, n, sizeof(uint64_t), cmp_u64_audit);
+    size_t uniq = 0;
+    for (size_t i = 0; i < n; ++i) {
+        if (i == 0 || tmp[i] != tmp[i-1]) ++uniq;
+    }
+    fprintf(stderr, "AO_AUDIT total=%zu unique=%zu reuse=%.3f\n",
+            n, uniq, n ? 1.0 - (double)uniq / (double)n : 0.0);
+}
+#endif
+
+static float face_ao_uncached(const Game *game, const WorldColumnView *hit_view,
                      int resident, int axis, int step, int bx, int by,
                      int bz) {
     int px = bx, py = by, pz = bz;
@@ -3377,10 +3724,48 @@ static float face_ao(const Game *game, const WorldColumnView *hit_view,
     float ao = 1.0f - 0.07f * (float)n;
     if (axis == 1 && step > 0) ao *= 0.88f; /* Y- faces sit in extra shade */
     if (ao < 0.55f) ao = 0.55f;
+#ifdef MINENANO_AO_REUSE_AUDIT
+    {
+        uint64_t key = (uint64_t)(bx & 0x7ff) |
+                       ((uint64_t)(by & 0x7ff) << 11) |
+                       ((uint64_t)(bz & 0x7ff) << 22) |
+                       ((uint64_t)(axis & 3) << 33) |
+                       ((uint64_t)((step + 2) & 7) << 35);
+        if (g_ao_n < AO_AUDIT_MAX_KEYS)
+            g_ao_keys[g_ao_n++] = key;
+    }
+#endif
     return ao;
 }
 
-/* Voxel DDA over the chunk window. See cast() below. */
+static float face_ao(const Game *game, const WorldColumnView *hit_view,
+                     int resident, int axis, int step, int bx, int by,
+                     int bz) {
+#ifdef MINENANO_AO_CACHE_DISABLED
+    return face_ao_uncached(game, hit_view, resident, axis, step, bx, by, bz);
+#endif
+    uint64_t key = (uint64_t)(bx & 0x7ff) |
+                   ((uint64_t)(by & 0x7ff) << 11) |
+                   ((uint64_t)(bz & 0x7ff) << 22) |
+                   ((uint64_t)(axis & 3) << 33) |
+                   ((uint64_t)((step + 2) & 7) << 35);
+    uint32_t idx = (uint32_t)(key ^ (key >> 32) ^ (key >> 16)) & AO_CACHE_MASK;
+    for (int i = 0; i < 64; ++i) {
+        if (!ao_cache_valid[idx]) break;
+        if (ao_cache_keys[idx] == key) return ao_cache_vals[idx];
+        idx = (idx + 1) & AO_CACHE_MASK;
+    }
+    if (!ao_cache_valid[idx]) {
+        float v = face_ao_uncached(game, hit_view, resident, axis, step, bx, by,
+                                    bz);
+        ao_cache_keys[idx] = key;
+        ao_cache_vals[idx] = v;
+        ao_cache_valid[idx] = 1;
+        return v;
+    }
+    return face_ao_uncached(game, hit_view, resident, axis, step, bx, by, bz);
+}
+
 /* Streaming sentinel: a ray that reaches an unloaded column returns this
    pseudo-block so the pixel shades as fog/haze instead of sampling the
    atlas at a bogus tile. */
@@ -3763,7 +4148,202 @@ static int cast_lod1_impl(const Game *game, float rx, float ry, float rz,
                         hit_bx, hit_by, hit_bz);
 }
 
-/* LOD2 coarse walk (PROTOTYPE): same DDA shape as cast_lod1_impl, one level
+/* LOD3/LOD4 pure continuation: same DDA shape as the LOD2 walks, one or two
+   levels up, sampling pure derivation instead of a cache. A streaming gap
+   never arrives here (the caller reports haze for those — they fill soon);
+   only open range past the LOD2 window does, which no cache will ever hold.
+   Returns 1 on a hit, 0 on a finite-world miss (block=AIR, like the LOD2
+   walks), and -1 when the budget runs out (the caller chains the next level
+   from the recorded end instead of accepting haze yet). travelled and the
+   DDA state are in cell units of the walked level; the hit test, the fog-cap
+   predicate and the water rule mirror the LOD2 walks exactly. */
+typedef uint8_t (*LodPureDeriveFn)(uint32_t seed, uint32_t version, int bx,
+                                   int by, int bz);
+
+static int cast_lod_pure(const Game *game, float rx, float ry, float rz,
+                         int pass_water, float giveup_blocks,
+                         float start_bx, float start_by, float start_bz,
+                         float start_travelled_cells, int rewind,
+                         int cell_size, LodPureDeriveFn derive, int max_steps,
+                         uint64_t *stat_cells, uint64_t *stat_hits,
+                         float *out_end_blocks,
+                         uint8_t *block, int *face_axis, int *face_step,
+                         float *distance, int *hit_bx, int *hit_by,
+                         int *hit_bz) {
+    const float inv_fog = ray_inv_fog;
+    const float cell_f = (float)cell_size;
+    const float ox = game->x / cell_f, oy = game->y / cell_f,
+                oz = game->z / cell_f;
+    int cx = minenano_floorf(start_bx / cell_f);
+    int cy = minenano_floorf(start_by / cell_f);
+    int cz = minenano_floorf(start_bz / cell_f);
+    const int sx = rx < 0.0f ? -1 : 1;
+    const int sy = ry < 0.0f ? -1 : 1;
+    const int sz = rz < 0.0f ? -1 : 1;
+    const float ddx = rx == 0.0f ? 1.0e30f : fabsf(1.0f / rx);
+    const float ddy = ry == 0.0f ? 1.0e30f : fabsf(1.0f / ry);
+    const float ddz = rz == 0.0f ? 1.0e30f : fabsf(1.0f / rz);
+    float tx =
+        rx < 0.0f ? (ox - (float)cx) * ddx : ((float)cx + 1.0f - ox) * ddx;
+    float ty =
+        ry < 0.0f ? (oy - (float)cy) * ddy : ((float)cy + 1.0f - oy) * ddy;
+    float tz =
+        rz < 0.0f ? (oz - (float)cz) * ddz : ((float)cz + 1.0f - oz) * ddz;
+    int entered_axis = 0, entered_step = 1;
+    float travelled = start_travelled_cells;
+    if (rewind) {
+        /* Back up to the start cell's entry plane so the first probe runs
+           the exact giveup test (same argMIN construction as the LOD2 early
+           continuation, one level up). */
+        const float gbx = (float)(cx * cell_size),
+                    gby = (float)(cy * cell_size),
+                    gbz = (float)(cz * cell_size);
+        const float adx = rx < 0.0f ? -rx : rx;
+        const float ady = ry < 0.0f ? -ry : ry;
+        const float adz = rz < 0.0f ? -rz : rz;
+        const float tbx = rx > 0.0f ? (start_bx - gbx) / rx
+                                    : (rx < 0.0f ? (gbx + cell_f - start_bx) /
+                                                       adx
+                                                 : 1.0e30f);
+        const float tby = ry > 0.0f ? (start_by - gby) / ry
+                                    : (ry < 0.0f ? (gby + cell_f - start_by) /
+                                                       ady
+                                                 : 1.0e30f);
+        const float tbz = rz > 0.0f ? (start_bz - gbz) / rz
+                                    : (rz < 0.0f ? (gbz + cell_f - start_bz) /
+                                                       adz
+                                                 : 1.0e30f);
+        if (tbx < tby && tbx < tbz) {
+            entered_axis = 0;
+            entered_step = sx;
+        } else if (tby < tbz) {
+            entered_axis = 1;
+            entered_step = sy;
+        } else {
+            entered_axis = 2;
+            entered_step = sz;
+        }
+        const float tback =
+            entered_axis == 0 ? tbx : (entered_axis == 1 ? tby : tbz);
+        travelled = start_travelled_cells - tback / cell_f;
+    }
+    const int max_cell_x = WORLD_WIDTH / cell_size;
+    const int max_cell_y = WORLD_HEIGHT / cell_size;
+    const int max_cell_z = WORLD_DEPTH / cell_size;
+    const uint32_t seed = game->seed;
+    for (int step = 0; step < max_steps; ++step) {
+        if (ry <= 0.0f) {
+            const float d_blocks = travelled * cell_f;
+            if (d_blocks * inv_fog >= MAX_FOG) {
+                return handoff_haze(d_blocks, entered_axis, entered_step,
+                                    cx * cell_size, cy * cell_size,
+                                    cz * cell_size, block, face_axis,
+                                    face_step, distance, hit_bx, hit_by,
+                                    hit_bz);
+            }
+        }
+        if (cx < 0 || cx >= max_cell_x || cy < 0 || cy >= max_cell_y ||
+            cz < 0 || cz >= max_cell_z) {
+            *face_axis = entered_axis;
+            *face_step = entered_step;
+            *distance = travelled * cell_f;
+            *hit_bx = cx * cell_size;
+            *hit_by = cy * cell_size;
+            *hit_bz = cz * cell_size;
+            *block = BLOCK_AIR;
+            return 0;
+        }
+        ++(*stat_cells);
+        const uint8_t cell = derive(seed, MINENANO_WORLDGEN_VERSION,
+                                    cx * cell_size, cy * cell_size,
+                                    cz * cell_size);
+        if (cell != BLOCK_AIR && !(pass_water && block_is_water(cell))) {
+            const float d_blocks = travelled * cell_f;
+            if (d_blocks + 0.001f >= giveup_blocks) {
+                ++(*stat_hits);
+                *block = cell;
+                *face_axis = entered_axis;
+                *face_step = entered_step;
+                *distance = d_blocks;
+                *hit_bx = cx * cell_size;
+                *hit_by = cy * cell_size;
+                *hit_bz = cz * cell_size;
+                return 1;
+            }
+        }
+        /* Fresh per-cell evaluation (no tx += ddx accumulation): tx is a
+           pure function of (cell, origin, direction), so continuation and
+           restart agree bit-for-bit by construction. */
+        if (tx < ty && tx < tz) {
+            travelled = tx;
+            cx += sx;
+            entered_axis = 0;
+            entered_step = sx;
+        } else if (ty < tz) {
+            travelled = ty;
+            cy += sy;
+            entered_axis = 1;
+            entered_step = sy;
+        } else {
+            travelled = tz;
+            cz += sz;
+            entered_axis = 2;
+            entered_step = sz;
+        }
+        tx = rx < 0.0f ? (ox - (float)cx) * ddx
+                       : ((float)cx + 1.0f - ox) * ddx;
+        ty = ry < 0.0f ? (oy - (float)cy) * ddy
+                       : ((float)cy + 1.0f - oy) * ddy;
+        tz = rz < 0.0f ? (oz - (float)cz) * ddz
+                       : ((float)cz + 1.0f - oz) * ddz;
+    }
+    if (out_end_blocks) *out_end_blocks = travelled * cell_f;
+    return -1;
+}
+
+/* Chains LOD3 then LOD4 from an LOD2 window exit. The LOD3 walk rewinds to
+   the giveup cell's entry (exact); the LOD4 walk continues from wherever
+   LOD3 ran out of budget (no rewind — it starts hundreds of blocks out,
+   where the giveup test is vacuous). A finite-world miss propagates as a
+   miss; only a double budget exhaust accepts the haze. */
+static int cast_lod34_pure(const Game *game, float rx, float ry, float rz,
+                           int pass_water, float giveup_blocks,
+                           uint8_t *block, int *face_axis, int *face_step,
+                           float *distance, int *hit_bx, int *hit_by,
+                           int *hit_bz) {
+    ++lod34_stat_rays3;
+    const float px = game->x + rx * giveup_blocks;
+    const float py = game->y + ry * giveup_blocks;
+    const float pz = game->z + rz * giveup_blocks;
+    float end_blocks = giveup_blocks;
+    const int r3 = cast_lod_pure(
+        game, rx, ry, rz, pass_water, giveup_blocks, px, py, pz,
+        giveup_blocks / (float)LOD3_CELL, 1, LOD3_CELL, lod3_derive_cell,
+        LOD3_MAX_STEPS, &lod34_stat_cells3, &lod34_stat_hits3, &end_blocks,
+        block, face_axis, face_step, distance, hit_bx, hit_by, hit_bz);
+    if (r3 != -1) return r3;
+    ++lod34_stat_rays4;
+    const int r4 = cast_lod_pure(
+        game, rx, ry, rz, pass_water, giveup_blocks,
+        game->x + rx * end_blocks, game->y + ry * end_blocks,
+        game->z + rz * end_blocks, end_blocks / (float)LOD4_CELL, 0,
+        LOD4_CELL, lod4_derive_cell, LOD4_MAX_STEPS, &lod34_stat_cells4,
+        &lod34_stat_hits4, NULL, block, face_axis, face_step, distance,
+        hit_bx, hit_by, hit_bz);
+    if (r4 != -1) return r4;
+    /* Double budget exhaust: the haze, at the recorded end point. */
+    const float ex = game->x + rx * end_blocks;
+    const float ey = game->y + ry * end_blocks;
+    const float ez = game->z + rz * end_blocks;
+    return handoff_haze(end_blocks, 0, 1,
+                        minenano_floorf(ex / (float)LOD4_CELL) * LOD4_CELL,
+                        minenano_floorf(ey / (float)LOD4_CELL) * LOD4_CELL,
+                        minenano_floorf(ez / (float)LOD4_CELL) * LOD4_CELL,
+                        block, face_axis, face_step, distance, hit_bx, hit_by,
+                        hit_bz);
+}
+
+/* LOD2 coarse walk (shipping): same DDA shape as cast_lod1_impl, one level
    up � 4-block cells, 2 stacked 16^3-cell occupancy sections, same fog-cap
    predicate (level/descending only; climbing rays sample sky on UNLOADED and
    must never be capped). Reads cached LOD2 bytes only: generation (which may
@@ -3824,16 +4404,35 @@ static int cast_lod2_impl(const Game *game, float rx, float ry, float rz,
         const uint8_t cell = lod2_probe(lod2, cx, cy, cz, &section_empty);
         if (cell == LOD2_UNKNOWN) {
             ++lod2_stat_unknowns;
-            *block = BLOCK_UNLOADED;
-            *face_axis = entered_axis;
-            *face_step = entered_step;
-            *distance = travelled * lod2_cell_f;
-            *hit_bx = cx * LOD2_CELL;
-            *hit_by = cy * LOD2_CELL;
-            *hit_bz = cz * LOD2_CELL;
-            return 1;
-        }
-        if (cell != BLOCK_AIR && !(pass_water && block_is_water(cell))) {
+            /* Nearer than the LOD1 giveup, a finer level already answered:
+               the centre chunks the prune suppresses read UNKNOWN here, and
+               stopping would invent a haze wall inside resolved range. Walk
+               through exactly like a near hit below. */
+            if (travelled * lod2_cell_f + 0.001f < min_blocks) {
+                /* fall through to the step below */
+            } else {
+                /* Past the cache window the ray may continue in pure
+                   LOD3/LOD4 derivation space (harness-only, default off — a
+                   streaming gap inside the window still reports haze, it
+                   fills soon). min_blocks is the LOD1 giveup: the
+                   continuation never returns nearer than that. */
+                if (lod34_enabled && !lod2_cell_in_window(lod2, cx, cz)) {
+                    return cast_lod34_pure(game, rx, ry, rz, pass_water,
+                                           min_blocks, block, face_axis,
+                                           face_step, distance, hit_bx, hit_by,
+                                           hit_bz);
+                }
+                *block = BLOCK_UNLOADED;
+                *face_axis = entered_axis;
+                *face_step = entered_step;
+                *distance = travelled * lod2_cell_f;
+                *hit_bx = cx * LOD2_CELL;
+                *hit_by = cy * LOD2_CELL;
+                *hit_bz = cz * LOD2_CELL;
+                return 1;
+            }
+        } else if (cell != BLOCK_AIR &&
+                   !(pass_water && block_is_water(cell))) {
             const float d_blocks = travelled * lod2_cell_f;
             if (d_blocks + 0.001f < min_blocks) {
                 /* Inside the range LOD1 already resolved: walk through. */
@@ -4059,16 +4658,32 @@ static int cast_lod2_early(const Game *game, float rx, float ry, float rz,
         const uint8_t cell = lod2_probe(lod2, cx, cy, cz, &section_empty);
         if (cell == LOD2_UNKNOWN) {
             ++lod2_stat_unknowns;
-            *block = BLOCK_UNLOADED;
-            *face_axis = entered_axis;
-            *face_step = entered_step;
-            *distance = travelled * lod2_cell_f;
-            *hit_bx = cx * LOD2_CELL;
-            *hit_by = cy * LOD2_CELL;
-            *hit_bz = cz * LOD2_CELL;
-            return 1;
-        }
-        if (cell != BLOCK_AIR && !(pass_water && block_is_water(cell))) {
+            /* Nearer than the giveup, a finer level already answered (the
+               rewind can back the first probe marginally inside): walk
+               through exactly like the restart walk does. */
+            if (travelled * lod2_cell_f + 0.001f < giveup_blocks) {
+                /* fall through to the step below */
+            } else {
+                /* Past the cache window the ray may continue in pure
+                   LOD3/LOD4 derivation space (harness-only, default off —
+                   see the restart walk); a streaming gap reports haze. */
+                if (lod34_enabled && !lod2_cell_in_window(lod2, cx, cz)) {
+                    return cast_lod34_pure(game, rx, ry, rz, pass_water,
+                                           giveup_blocks, block, face_axis,
+                                           face_step, distance, hit_bx, hit_by,
+                                           hit_bz);
+                }
+                *block = BLOCK_UNLOADED;
+                *face_axis = entered_axis;
+                *face_step = entered_step;
+                *distance = travelled * lod2_cell_f;
+                *hit_bx = cx * LOD2_CELL;
+                *hit_by = cy * LOD2_CELL;
+                *hit_bz = cz * LOD2_CELL;
+                return 1;
+            }
+        } else if (cell != BLOCK_AIR &&
+                   !(pass_water && block_is_water(cell))) {
             /* Same test as the restart (which the rewind makes exact):
                entered within 0.001 blocks of the giveup point hits,
                deeper entries were already walked through. */
@@ -6074,8 +6689,15 @@ static uint32_t shade_hit(const Game *game, const VoxelSkyFrame *sky,
     if (resident) {
         LOD_STAT_RAY(sh_resident);
         LOD_STAT_RAY(sh_ao);
+#ifdef MINENANO_EXP_NO_AO
+        /* CYCLE-4 CEILING PROBE (temporary, device measurement only, never
+           shipping): AO factor forced to 1. The 4 ao_probes per hit do not
+           run; the column resolve above, the light level below, tint and
+           texture all run unchanged. Crevices read flat by design. */
+#else
         light *= face_ao(game, &hit_view, resident, face_axis, face_step,
                          hit_bx, hit_by, hit_bz);
+#endif
     } else {
         LOD_STAT_RAY(sh_distant);
     }
@@ -6095,9 +6717,17 @@ static uint32_t shade_hit(const Game *game, const VoxelSkyFrame *sky,
        night); the block term is the torch's own glow, independent of the
        time of day. Whichever source is stronger wins, so a torch-lit wall
        at midnight reads lit instead of drowning in the night ambient. */
-    const int face_level = face_light_level(game, &hit_view, resident,
-                                            face_axis, face_step, hit_bx,
-                                            hit_by, hit_bz);
+    const int face_level =
+#ifdef MINENANO_EXP_FLAT_LIGHT
+        /* CYCLE-4 CEILING PROBE (temporary, device measurement only, never
+           shipping): fixed full skylight, zero block light. The light-array
+           read / world_get_light fallback does not run; AO above still runs.
+           Torch glow is gone by design. */
+        ((15 << WORLD_LIGHT_SKY_SHIFT) | 0);
+#else
+        face_light_level(game, &hit_view, resident, face_axis, face_step,
+                         hit_bx, hit_by, hit_bz);
+#endif
     float block_warm = 0.0f;
     if (face_level >= 0) {
         const int sky_lv = (face_level & (int)WORLD_LIGHT_SKY_MASK) >>
@@ -6392,6 +7022,10 @@ static void draw_break_particles(uint32_t *target, int w, int h,
     const float up_z = -cos_y * sin_p * 0.68f;
     const float half_w = (float)w * 0.5f;
     const float half_h = (float)h * 0.5f;
+    /* px per unit of the rt/up basis below — that basis carries the 0.68, so
+       the tangent is divided out twice (see MOB_FOV_TAN in mob_model.c). */
+    const float focal_w = half_w / (0.68f * 0.68f);
+    const float focal_h = half_h / (0.68f * 0.68f);
 
     for (int i = 0; i < BREAK_PARTICLE_LIMIT; ++i) {
         const BreakParticle *const p = &game->break_particles[i];
@@ -6404,9 +7038,13 @@ static void draw_break_particles(uint32_t *target, int w, int h,
         if (depth <= 0.05f || depth > ray_fog_distance) continue;
         const float right = dx * rt_x + dz * rt_z;
         const float up = dx * up_x + dy * up_y + dz * up_z;
-        /* Project at the same focal scale as the world ray grid. */
-        const int sx = (int)(half_w + (right / depth) * half_w);
-        const int sy = (int)(half_h - (up / depth) * half_h);
+        /* Project at the same focal scale as the world ray grid. rt/up carry
+           the 0.68 already, so the tangent comes out twice: half_w/0.68 alone
+           drew the debris at 0.46 of its true size and pulled it toward the
+           frame centre, so chips flew from a point that is not the block being
+           mined — the same defect mob_model.c had. */
+        const int sx = (int)(half_w + (right / depth) * focal_w);
+        const int sy = (int)(half_h - (up / depth) * focal_h);
         if (sx < 0 || sx >= w || sy < 0 || sy >= h) continue;
 
         /* One visibility ray: hide the fragment when solid geometry is hit
@@ -6511,8 +7149,8 @@ static void draw_break_particles(uint32_t *target, int w, int h,
    so a zombie fills the screen up close and shrinks into the haze far away.
    Shading is flat era-style per-face brightness over the kind's base colours
    (no lighting pass): pigs read pink, sheep off-white, zombies swamp green.
-   At most 2*MOB_LIMIT rays, and only for mobs inside the fog distance.
-   Mob-vs-world occlusion uses the two rays below; depth *within* a mob is a
+    At most 5*MOB_LIMIT rays, and only for mobs inside the fog distance.
+    Mob-vs-world occlusion uses the five samples below; depth *within* a mob is a
    local painter sort inside mob_model_draw, never a global depth buffer. */
 static void draw_mobs(uint32_t *target, int w, int h, const Game *game) {
     const float cos_p = cosf(game->pitch);
@@ -6559,20 +7197,49 @@ static void draw_mobs(uint32_t *target, int w, int h, const Game *game) {
     for (int oi = 0; oi < ordered_count; ++oi) {
         const Mob *const m = ordered[oi];
         /* Feet-anchored projection lives inside mob_model_draw; here only
-           the world-occlusion verdict: two visibility rays, feet and head.
-           A body sticking out above a low wall stays visible through the
-           head ray (a feet-only ray hid the whole mob); a mob fully behind
-           terrain fails both. This is the five-case rule from the audit:
-           behind one block or a wall hides, under terrain hides, inside a
-           cave shows through air, and a partially occluded mob shows because
-           one ray passes. */
+           the world-occlusion verdict: a vote over five body samples (feet,
+           mid and head at the centre, plus one at each shoulder). A body
+           sticking out above a low wall stays visible through the samples
+           that clear it; a mob fully behind terrain fails all five. This is
+           the five-case rule from the audit: behind one block or a wall
+           hides, under terrain hides, inside a cave shows through air, and
+           a partially occluded mob shows because one sample passes. */
+        /* Visibility is a vote over five body samples, not one column: the
+           feet, the mid and the head at the mob's centre, plus one at each
+           shoulder. The centre pair alone hid a mob whose head was behind a
+           corner while its body stood in the open, and a wide body (a spider
+           is 1.4 blocks across) needs the shoulder samples to be judged at
+           all. Any sample that passes draws the mob, so a body peeking over
+           a low wall still shows — the trade the audit chose, and the honest
+           one without a depth buffer. What it costs is the old failure mode
+           in reverse: a mob half behind a wall draws whole, which is why the
+           model is anchored where it stands (see MOB_FOV_TAN) rather than
+           being allowed to drift onto the wall's pixels. */
+        float minx, miny, minz, maxx, maxy, maxz;
+        mob_model_bounds(m->kind, &minx, &miny, &minz, &maxx, &maxy, &maxz);
+        /* Named for what it is, never `half_w`: that name is the frame's half
+           width a few lines above, and shadowing it here handed MobCam a
+           half-pixel-wide camera (the model then rasterized 0 pixels and the
+           mobs vanished outright). */
+        const float body_half_w = (maxx - minx) * 0.5f;
+        const float ldx = cosf(m->yaw) * body_half_w;
+        const float ldz = -sinf(m->yaw) * body_half_w;
+        /* Height is a fraction of the body, never a fixed offset: a chicken
+           is 0.7 blocks tall and a zombie 1.8, and a fixed +-0.1 around the
+           middle samples the same narrow band on both, which hid the head of
+           a mob peeking over a wall. The feet and head samples sit on the
+           body's own extremes, the way the two-ray rule always did. */
+        static const float FRAC[3] = {0.06f, 0.5f, 0.94f};
+        static const float SIDE[5] = {0.0f, 0.0f, 0.0f, -1.0f, 1.0f};
         int visible = 0;
-        for (int s = 0; s < 2 && !visible; ++s) {
+        for (int s = 0; s < 5 && !visible; ++s) {
             const float sy =
-                s == 0 ? m->y + 0.1f : m->y + m->height - 0.1f;
-            const float sdx = m->x - game->x;
+                m->y + FRAC[s < 3 ? s : 1] * m->height;
+            const float sx = m->x + SIDE[s] * ldx;
+            const float sz = m->z + SIDE[s] * ldz;
+            const float sdx = sx - game->x;
             const float sdy = sy - game->y;
-            const float sdz = m->z - game->z;
+            const float sdz = sz - game->z;
             const float sdist = sqrtf(sdx * sdx + sdy * sdy + sdz * sdz);
             if (!(sdist > 0.001f)) {
                 visible = 1;
@@ -6648,11 +7315,18 @@ static void draw_arrows(uint32_t *target, int w, int h, const Game *game) {
             half_h - ((dx * up_x + dy * up_y + dz * up_z) / depth) * half_h;
         const int size = depth < 6.0f ? 3 : 2;
         /* An egg is a pale speck, not a shaft: same projection, different
-           paint, so a thrown egg cannot be mistaken for an arrow in flight. */
-        const uint32_t shaft_col = a->projectile == PROJECTILE_EGG ? egg_body
-                                                                   : shaft;
-        const uint32_t head_col = a->projectile == PROJECTILE_EGG ? egg_shade
-                                                                  : head;
+           paint, so a thrown egg cannot be mistaken for an arrow in flight.
+           Snowballs read the same white; a fireball is a burning coal:
+           orange face, yellow heart. */
+        const int is_egg = a->projectile == PROJECTILE_EGG ||
+                           a->projectile == PROJECTILE_SNOWBALL;
+        const int is_fire = a->projectile == PROJECTILE_FIREBALL;
+        const uint32_t shaft_col = is_fire ? 0xff7a1au
+                                   : is_egg ? egg_body
+                                            : shaft;
+        const uint32_t head_col = is_fire ? 0xffd23eu
+                                  : is_egg ? egg_shade
+                                           : head;
         const int x0 = (int)px - size / 2;
         const int y0 = (int)py - size / 2;
         for (int yy = 0; yy < size; ++yy) {
@@ -6665,6 +7339,59 @@ static void draw_arrows(uint32_t *target, int w, int h, const Game *game) {
                 row[sx] = (yy == 0 && xx == 0) ? head_col : shaft_col;
             }
         }
+    }
+}
+
+/* Falling sand and gravel: one shaded mini-cube per live faller, projected
+   through the same camera basis as the mobs (focal-correct, not the
+   half-size the arrows use) and hidden behind geometry by a single cast.
+   Size is the block's apparent size (focal/depth), clamped to readability:
+   a fall reads as a tumbling block at any distance, and landing snaps it
+   into the world grid it came from. */
+static void draw_held_cube(uint32_t *target, int w, int h, int x, int y,
+                           int size, uint8_t id);
+static void draw_falling_blocks(uint32_t *target, int w, int h,
+                                const Game *game) {
+    const float cos_p = cosf(game->pitch);
+    const float sin_p = sinf(game->pitch);
+    const float sin_y = sinf(game->yaw);
+    const float cos_y = cosf(game->yaw);
+    const float fw_x = sin_y * cos_p, fw_y = sin_p, fw_z = cos_y * cos_p;
+    const float rt_x = cos_y * 0.68f, rt_z = -sin_y * 0.68f;
+    const float up_x = -sin_y * sin_p * 0.68f, up_y = cos_p * 0.68f,
+                up_z = -cos_y * sin_p * 0.68f;
+    const float half_w = (float)w * 0.5f;
+    const float half_h = (float)h * 0.5f;
+    const float focal_w = half_w / (0.68f * 0.68f);
+    const float focal_h = half_h / (0.68f * 0.68f);
+    for (int i = 0; i < FALLING_LIMIT; ++i) {
+        const FallingBlock *const f = &game->falling[i];
+        if (!f->alive) continue;
+        const float dx = f->x - game->x;
+        const float dy = f->y - game->y;
+        const float dz = f->z - game->z;
+        const float depth = dx * fw_x + dy * fw_y + dz * fw_z;
+        if (depth <= 0.4f || depth > ray_fog_distance) continue;
+        const float dist = sqrtf(dx * dx + dy * dy + dz * dz);
+        uint8_t occluder;
+        int axis = 0, step = 0, bx = 0, by = 0, bz = 0;
+        float hit_distance = 0.0f;
+        if (dist > 0.001f &&
+            cast(game, dx / dist, dy / dist, dz / dist, 1, NULL, &occluder,
+                 &axis, &step, &hit_distance, &bx, &by, &bz) &&
+            hit_distance < dist - 0.25f)
+            continue;
+        const float right = dx * rt_x + dz * rt_z;
+        const float up = dx * up_x + dy * up_y + dz * up_z;
+        const int cx =
+            (int)(half_w + (right / depth) * focal_w);
+        const int cy =
+            (int)(half_h - (up / depth) * focal_h);
+        int size = (int)(focal_w / depth);
+        if (size < 3) size = 3;
+        if (size > 64) size = 64;
+        draw_held_cube(target, w, h, cx - size / 2, cy - size / 2, size,
+                       f->id);
     }
 }
 
@@ -6701,10 +7428,13 @@ static void draw_item_entities(uint32_t *target, int w, int h,
         unsigned tile = UINT32_MAX;
         if (it->kind == RECIPE_MATERIAL) {
             tile = material_catalog_icon(it->id);
-            if (tile == UINT32_MAX || !visual_ensure_items())
-                look_id = material_icon_block(it->id);
-            else
+            if (tile != UINT32_MAX && visual_ensure_items()) {
                 look_id = 0xffu;   /* catalog path below */
+            } else if (it->id == ITEM_STICK || it->id == ITEM_APPLE) {
+                look_id = 0xfcu;
+            } else {
+                look_id = material_icon_block(it->id);
+            }
         } else if (it->kind == RECIPE_TOOL) {
             /* A dropped tool reads as the tool it is: the atlas sprite
                where one exists, the provisional glyph otherwise. No block
@@ -6756,19 +7486,17 @@ static void draw_item_entities(uint32_t *target, int w, int h,
                 const int px = sx - size / 2 + ox;
                 if (px < 0 || px >= w) continue;
                 uint32_t color;
-                if (look_id == 0xffu) {
-                    uint32_t rgba = UINT32_MAX;
-                    uint32_t probe =
-                        game->seed ^ (uint32_t)(i * 0x9e3779b1u);
-                    int tx = 0, ty = 0;
-                    for (int attempt = 0; attempt < 16 && rgba == UINT32_MAX;
-                         ++attempt) {
-                        tx = (int)((probe >> 8) & 15u);
-                        ty = (int)((probe >> 12) & 15u);
-                        rgba = visual_pixel(&visual_item_sheet, tile, 16, 16,
-                                            tx, ty, 0u);
-                        probe = probe * 1664525u + 1013904223u;
-                    }
+                if (look_id == 0xfcu) {
+                    color = material_sprite_pixel(it->id, ox * 16 / size,
+                                                  oy * 16 / size);
+                    if (color == 0) continue;
+                } else if (look_id == 0xffu) {
+                    /* Preserve the catalog sprite geometry instead of sampling
+                       random texels: the drop is the same icon, scaled. */
+                    const int tx = ox * 16 / size;
+                    const int ty = oy * 16 / size;
+                    const uint32_t rgba = visual_pixel(&visual_item_sheet, tile,
+                                                       16, 16, tx, ty, 0u);
                     if (rgba == UINT32_MAX) continue;
                     color = ((uint32_t)(uint8_t)(rgba >> 16) << 16) |
                             ((uint32_t)(uint8_t)(rgba >> 8) << 8) |
@@ -6801,6 +7529,89 @@ static void draw_item_entities(uint32_t *target, int w, int h,
                     if (atlas_alpha(tile, tx, ty) < 128) continue;
                     color = pack(tinted_texel(look_id, tile, tx, ty));
                 }
+                target[(size_t)py * w + px] = color;
+            }
+        }
+    }
+}
+
+/* Vehicle hulls: one billboard glyph per live cart or boat, projected
+   through the same camera basis as drops and hidden by the same single
+   cast. Carts read as a dark tub on wheels, boats as a brown hull; both
+   are procedural 8x8 like the tool glyphs (the atlas has no free tile and
+   the catalog is optional), scaled to the range the drops use. */
+static uint32_t vehicle_glyph_pixel(uint8_t kind, int px, int py) {
+    if (kind == VEHICLE_CART) {
+        /* Tub: pale rim on row 1, dark body rows 2-5, wheels at row 6. */
+        if (py == 1 && px >= 1 && px <= 6) return 0x8a8f96u;
+        if (py >= 2 && py <= 5 && px >= 1 && px <= 6) {
+            if (px == 1 || px == 6) return 0x3c4046u;
+            return 0x565b62u;
+        }
+        if (py == 6 && (px == 1 || px == 2 || px == 5 || px == 6))
+            return 0x222428u;
+        return 0;
+    }
+    /* Hull: brown shell rows 3-6, rim on row 2. */
+    if (py == 2 && px >= 1 && px <= 6) return 0x8a6238u;
+    if (py >= 3 && py <= 6 && px >= 1 && px <= 6) {
+        if (px == 1 || px == 6) return 0x5a3d22u;
+        return 0x75532eu;
+    }
+    return 0;
+}
+
+static void draw_vehicles(uint32_t *target, int w, int h, const Game *game) {
+    const float cos_p = cosf(game->pitch);
+    const float sin_p = sinf(game->pitch);
+    const float sin_y = sinf(game->yaw);
+    const float cos_y = cosf(game->yaw);
+    const float fw_x = sin_y * cos_p;
+    const float fw_y = sin_p;
+    const float fw_z = cos_y * cos_p;
+    const float rt_x = cos_y * 0.68f;
+    const float rt_z = -sin_y * 0.68f;
+    const float up_x = -sin_y * sin_p * 0.68f;
+    const float up_y = cos_p * 0.68f;
+    const float up_z = -cos_y * sin_p * 0.68f;
+    const float half_w = (float)w * 0.5f;
+    const float half_h = (float)h * 0.5f;
+    for (int i = 0; i < VEHICLE_LIMIT; ++i) {
+        const Vehicle *v = &game->vehicles[i];
+        if (!v->alive) continue;
+        const float dx = v->x - game->x;
+        const float dy = v->y + 0.5f - game->y;
+        const float dz = v->z - game->z;
+        const float depth = dx * fw_x + dy * fw_y + dz * fw_z;
+        if (depth <= 0.5f || depth > ray_fog_distance) continue;
+        const float right = dx * rt_x + dz * rt_z;
+        const float up = dx * up_x + dy * up_y + dz * up_z;
+        const int sx = (int)(half_w + (right / depth) * half_w);
+        const int sy = (int)(half_h - (up / depth) * half_h);
+        const int size = depth < 6.0f ? 8 : depth < 12.0f ? 6 : 4;
+        if (sx < -size || sx >= w + size || sy < -size || sy >= h + size)
+            continue;
+        const float inv_depth = 1.0f / depth;
+        const float rx = dx * inv_depth;
+        const float ry = dy * inv_depth;
+        const float rz = dz * inv_depth;
+        uint8_t occluder;
+        int axis = 0, step = 0;
+        float distance = 0.0f;
+        int bx = 0, by = 0, bz = 0;
+        if (cast(game, rx, ry, rz, 1, NULL, &occluder, &axis, &step, &distance,
+                 &bx, &by, &bz) &&
+            distance < depth - 0.3f)
+            continue;
+        for (int oy = 0; oy < size; ++oy) {
+            const int py = sy - size / 2 + oy;
+            if (py < 0 || py >= h) continue;
+            for (int ox = 0; ox < size; ++ox) {
+                const int px = sx - size / 2 + ox;
+                if (px < 0 || px >= w) continue;
+                const uint32_t color = vehicle_glyph_pixel(
+                    v->kind, ox * 8 / size, oy * 8 / size);
+                if (color == 0) continue;
                 target[(size_t)py * w + px] = color;
             }
         }
@@ -7010,8 +7821,16 @@ static void draw_held_item(uint32_t *target, int w, int h, int dw, int dh,
     /* One swing pulse pushes the hand down and forward, then eases back. */
     const int swing_x = (int)(game->held_swing * 12.0f) * w / dw;
     const int swing_y = (int)(game->held_swing * 9.0f) * h / dh;
-    const int x = w - size - HELD_ITEM_MARGIN_X * w / dw + bob_x - swing_x;
-    const int y = h - size - HELD_ITEM_MARGIN_Y * h / dh + bob_y + swing_y;
+    /* While hardness is being worked the hand chops with the progress: a
+       deeper crack drives a deeper stroke, so the held block visibly works
+       the rock. Zero whenever nothing is mined, so idle captures match. */
+    const float chop = (game->target_x >= 0) ? game->mining_progress : 0.0f;
+    const int chop_x = (int)(chop * 6.0f) * w / dw;
+    const int chop_y = (int)(chop * 8.0f) * h / dh;
+    const int x = w - size - HELD_ITEM_MARGIN_X * w / dw + bob_x - swing_x -
+                  chop_x;
+    const int y = h - size - HELD_ITEM_MARGIN_Y * h / dh + bob_y + swing_y +
+                  chop_y;
     /* Equipped tool sprite instead of the cube when a tool is held. Shears
        have no sprite (SEM tesoura) and keep the cube fallback. */
     if (game->tool_kind != TOOL_NONE && game->pickaxe_durability > 0) {
@@ -7081,7 +7900,8 @@ static void present_scaled(Fbdev *fb, int w, int h) {
    `tgt_x` is the targeted block's X (-1 when none), which colours the reticle. */
 static void draw_hud(Fbdev *fb, const Game *game, int16_t tgt_x) {
     if (!game->paused && !game->inventory_open && !game->furnace_open &&
-        !game->chest_open && !game->crafting_open) {
+        !game->chest_open && !game->crafting_open &&
+        !game->dispenser_open) {
         const uint32_t reticle_color = tgt_x >= 0 ? TEXT_GOLD : TEXT_WHITE;
         draw_reticle(fb, reticle_color);
         /* Every HUD label sits on a dark bar: at 240x240 the sky and terrain
@@ -7120,6 +7940,8 @@ static void draw_hud(Fbdev *fb, const Game *game, int16_t tgt_x) {
         draw_chest(fb, game);
     } else if (game->furnace_open) {
         draw_furnace(fb, game);
+    } else if (game->dispenser_open) {
+        draw_dispenser(fb, game);
     } else if (game->crafting_open) {
         draw_crafting(fb, game);
     } else if (game->inventory_open) {
@@ -7157,6 +7979,7 @@ void voxel_renderer_draw(Fbdev *fb, const Game *game) {
         return;
     }
     const int w = render_width, h = render_height;
+    memset(ao_cache_valid, 0, sizeof(ao_cache_valid));
     apply_render_dist(game->settings.render_dist);
     /* Prime the camera-column cache for this frame: one resolve serves the
        initial column of every ray (primary and water re-cast alike). */
@@ -7178,6 +8001,7 @@ void voxel_renderer_draw(Fbdev *fb, const Game *game) {
     uint32_t *const target = native ? fb->pixels : render_buffer;
     VoxelSkyFrame sky;
     voxel_sky_set_overcast(game->weather == WEATHER_CLEAR ? 0.0f : 1.0f);
+    voxel_sky_set_nether(game->dimension == -1);
     voxel_sky_prepare(game->day_phase, &sky);
     if (visual_catalog_enabled && visual_ensure_environment())
         voxel_sky_set_catalog_environment(visual_environment_sheet.pixels,
@@ -7493,10 +8317,19 @@ void voxel_renderer_draw(Fbdev *fb, const Game *game) {
        is never hidden by the loot under it. */
     if (hud_enabled) draw_arrows(target, w, h, game);
 
+    /* Falling blocks ride above the arrows: a collapse in flight is never
+       hidden by what it is about to land on. */
+    if (hud_enabled) draw_falling_blocks(target, w, h, game);
+
+    /* Vehicles ride above the debris: a hull is bigger than anything under
+       it, and an empty pool costs one loop of skips. */
+    if (hud_enabled) draw_vehicles(target, w, h, game);
+
     /* The first-person view model sits above the world and the debris but
        below the panels, so an open menu never shows a hand behind it. */
     if (hud_enabled && !game->paused && !game->inventory_open &&
-        !game->furnace_open && !game->chest_open && !game->crafting_open)
+        !game->furnace_open && !game->chest_open && !game->crafting_open &&
+        !game->dispenser_open)
         draw_held_item(target, w, h, fb->width, fb->height, game);
 
     if (!native) present_scaled(fb, w, h);

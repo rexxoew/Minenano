@@ -1,0 +1,14 @@
+MINENANO AUTO DEBUG VERSION - SHORT SUMMARY
+run        : run_0002-20241002T173624
+finished   : 2024-10-02T17:48:37 (UNTRUSTED wall clock)
+FUNCTIONAL : PASS
+PERFORMANCE: WARNING (profile AUTO)
+OVERALL    : PASS
+scenarios  : 13 pass / 0 fail / 13 total
+startup_ms : 23831.9
+frames     : 12455
+events     : 43 (fixtures 12, unexpected 0, expected 3)
+res        : profile AUTO output 240x240 internal 120..240 changes 31
+screenshots: 19
+output     : /media/sdcard/MINENANO_AUTO_DEBUG/runs/run_0002-20241002T173624
+details    : REPORT.txt

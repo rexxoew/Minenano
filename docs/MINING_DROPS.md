@@ -13,28 +13,38 @@ ela possa recuperar seu drop.
 | Iron ore | Picareta de pedra | 1 bloco de minério |
 | Gold ore | Picareta de ferro | 1 bloco de minério |
 | Lapis ore | Picareta de pedra | 4–8 lapis lazuli |
-| Redstone ore aceso/apagado | Picareta de ferro | 4–5 redstone dust |
+| Redstone ore aceso/apagado | Picareta de ferro | 4–5 redstone dust; quebra 5x mesmo com a ferramenta certa |
 | Diamond ore | Picareta de ferro | 1 diamond |
 | Obsidian | Picareta de diamante | 1 obsidian |
 | Grass block | Mão | 1 dirt |
 | Gravel | Mão | 90% gravel, 10% flint |
-| Leaves | Mão | 1 sapling em 1/16 das quebras; caso contrário, nenhum item |
+| Leaves (carvalho) | Mão | 1 sapling em 1/16; maçã 1/24 só do carvalho; tesoura corta a folha |
 | Glass | Mão | Nenhum item |
+| Clay | Mão | 4 clay balls (viram tijolo no forno) |
+| Snow layer | Mão | 1 snowball |
+| Snow block | Mão | 4 snowballs |
+| Ice | Mão | Derrete em água, sem drop |
+| Cobweb | Espada | 1 string; à mão, nada |
+| Tall grass | Mão | 1 semente em 1/8; senão, nada |
+| Dead bush | Mão | 0–2 sticks |
 
 Os drops probabilísticos são determinísticos por mundo, posição e estado do
 mundo para manter o jogo reproduzível e evitar estado de RNG adicional no save.
 O inventário cheio ainda impede uma quebra que exigiria guardar um drop; blocos
 sem drop podem ser removidos mesmo sem espaço.
 
+Ferramentas de ouro (12x, 33 usos) completam os cinco tiers; pá acelera
+soul sand (não arenito, que é de picareta).
+
 ## Lacunas
 
-A mineração ainda é instantânea com repetição do gatilho, sem tempos Beta por
-material/ferramenta. Picaretas têm durabilidade e elegibilidade de drop, mas
-machados, pás, enxadas, espadas, tesouras e seus bônus ainda faltam. Redstone
-não reproduz a quebra anomalamente lenta da Beta. Gravel e leaves não são
+A mineração é progressiva (`dureza × 1,5 / velocidade` com a ferramenta
+certa, `×5` sem ela, overlay de 10 cracks), mas sem variação de ritmo por
+golpe além do tick de cavar. Gravel e leaves não são
 entidades de item no chão; seus resultados entram diretamente no inventário.
-Flint está armazenado e visível como material, mas flint-and-steel e crafting
-de ignição ainda não existem.
+Flint está armazenado e visível como material, e flint-and-steel existe como
+item (1 silex + 1 ferro): acende fogo no bloco mirado e portais do Nether,
+e detona TNT com pavio de 4 s (prova em `tests/test_tnt.c`).
 
 ## Referências históricas e confiança
 

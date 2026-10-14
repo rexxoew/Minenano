@@ -9,6 +9,8 @@
  */
 #include "game.h"
 #include "mobs.h"
+#include "shapes.h"
+#include "world.h"
 #include "worldgen.h"
 
 #include <math.h>
@@ -98,6 +100,24 @@ static int slot_of_item(const Game *game, uint8_t kind, uint8_t id) {
     return -1;
 }
 
+/* Sound recorder: game_set_audio routes every fired event here, so behavior
+   tests assert the shot/hit actually sang (NULL everywhere else keeps the
+   suite silent). The mask records every voice in the window: background
+   ambience (rain patter, mob idle calls) may sing too, so membership — not
+   last-wins — is the assertion. */
+static int heard_sound = -1;
+static unsigned heard_mask = 0;
+
+static void hear_sound(int sound) {
+    heard_sound = sound;
+    if (sound >= 0 && sound < 32) heard_mask |= 1u << (unsigned)sound;
+}
+
+static void hear_reset(void) {
+    heard_sound = -1;
+    heard_mask = 0;
+}
+
 static void face_block(Game *game, int x, int y, int z) {
     const float dx = (float)x + 0.5f - game->x;
     const float dy = (float)y + 0.5f - game->y;
@@ -115,6 +135,13 @@ static uint8_t block_at(Game *game, int x, int y, int z) {
 }
 
 /* --- 1. Sand and gravel obey gravity when their support is removed ---- */
+static int falling_alive(Game *game) {
+    int n = 0;
+    for (int i = 0; i < FALLING_LIMIT; ++i)
+        if (game->falling[i].alive) ++n;
+    return n;
+}
+
 static int test_gravity(Game *game) {
     const int x = arena_px + 2, z = arena_pz + 2;
     (void)game_set_block(game, x, arena_feet, z, BLOCK_SAND);
@@ -123,17 +150,42 @@ static int test_gravity(Game *game) {
     CHECK(block_at(game, x, arena_feet, z) == BLOCK_SAND);
     CHECK(block_at(game, x, arena_feet + 2, z) == BLOCK_GRAVEL);
 
-    /* Removing the bottom of the column: the cells above lose their support
-       and settle onto the stone floor, and nothing is left floating. */
+    /* Removing the bottom of the column: the cells above become falling
+       entities on the spot (their cells read air immediately — the fall is
+       motion now, not a teleport), then settle onto the stone floor with
+       nothing left floating and no entities left behind. */
     (void)game_set_block(game, x, arena_feet, z, BLOCK_AIR);
-    CHECK(block_at(game, x, arena_feet, z) != BLOCK_AIR);
-    CHECK(block_at(game, x, arena_feet + 1, z) != BLOCK_AIR);
+    CHECK(block_at(game, x, arena_feet + 1, z) == BLOCK_AIR);
+    CHECK(block_at(game, x, arena_feet + 2, z) == BLOCK_AIR);
+    CHECK(falling_alive(game) == 2);
+    advance(game, 2.0f);
+    CHECK(falling_alive(game) == 0);
+    CHECK(block_at(game, x, arena_feet, z) == BLOCK_SAND);
+    CHECK(block_at(game, x, arena_feet + 1, z) == BLOCK_GRAVEL);
     CHECK(block_at(game, x, arena_feet + 2, z) == BLOCK_AIR);
 
-    /* Placing sand into mid-air drops it on the same press. */
+    /* Placing sand into mid-air starts a fall on the same press: the cell
+       stays air while the cube is in flight, then lands on the floor. */
+    memset(game->slots, 0, sizeof(game->slots));
+    CHECK(game_inv_add(game, RECIPE_BLOCK, BLOCK_SAND, 4) == 0);
+    game->selected_block = BLOCK_SAND;
     face_block(game, x, arena_feet + 1, z);
     advance(game, 0.3f);
+    press(game, INPUT_PLACE);
+    CHECK(falling_alive(game) == 1);
     CHECK(block_at(game, x, arena_feet + 2, z) == BLOCK_AIR);
+    advance(game, 2.0f);
+    CHECK(falling_alive(game) == 0);
+    CHECK(block_at(game, x, arena_feet + 2, z) == BLOCK_AIR);
+    {
+        /* The placed cube landed on the floor beside the column. */
+        int landed = 0;
+        landed += block_at(game, x + 1, arena_feet, z) == BLOCK_SAND;
+        landed += block_at(game, x - 1, arena_feet, z) == BLOCK_SAND;
+        landed += block_at(game, x, arena_feet, z + 1) == BLOCK_SAND;
+        landed += block_at(game, x, arena_feet, z - 1) == BLOCK_SAND;
+        CHECK(landed == 1);
+    }
     return 0;
 }
 
@@ -210,22 +262,59 @@ static int test_bed(Game *game) {
     return 0;
 }
 
+/* --- 3b. Fall death without a bed: world-spawn respawn, window follows - */
+static int test_fall_death_respawn(Game *game) {
+    /* The no-bed path (test_bed covers the bed anchor): lethal damage lands
+       exactly like a 45-block fall does, through game_damage. */
+    game->has_bed_spawn = 0;
+    game->health = MAX_PLAYER_HEALTH;
+    game_damage(game, MAX_PLAYER_HEALTH);
+    CHECK(game->health == MAX_PLAYER_HEALTH);
+    CHECK(game->status_message == STATUS_RESPAWNED);
+    /* The destination streams like a load first: physics frozen meanwhile,
+       so the body never simulates against an incomplete window. */
+    CHECK(!game->world_ready);
+    drain_window(game);
+    CHECK(game->world_ready == 1);
+    /* Pose valid: grounded, supported, standing in a ready chunk. */
+    CHECK(game->grounded);
+    {
+        const int pcx = minenano_floorf(game->x) >> 4;
+        const int pcz = minenano_floorf(game->z) >> 4;
+        CHECK(world_chunk_is_ready(game->world, pcx, pcz));
+    }
+    /* No wedge afterwards: frames run, window stays up, nobody bleeds. */
+    for (int f = 0; f < 60; ++f) {
+        game_update(game, 0, 0, 0.02f);
+        if (game_load_progress(game) == WORLD_STEP_ERROR) break;
+    }
+    CHECK(game->world_ready == 1);
+    CHECK(game->health == MAX_PLAYER_HEALTH);
+    CHECK(game->grounded);
+    return 0;
+}
+
 /* --- 4. Armor is worn from the pool and absorbs damage ---------------- */
+static int test_armor_wear(Game *game);
 static int test_armor(Game *game) {
     memset(game->slots, 0, sizeof(game->slots));
     memset(game->armor, 0, sizeof(game->armor));
+    memset(game->armor_durability, 0, sizeof(game->armor_durability));
     CHECK(game_inv_add(game, RECIPE_MATERIAL, ITEM_IRON_CHESTPLATE, 1) == 0);
     CHECK(game->slots[0].kind == RECIPE_MATERIAL);
     CHECK(game->slots[0].id == ITEM_IRON_CHESTPLATE);
     CHECK(game_inv_use(game, 0) == 1);
     CHECK(game->armor[1] == ITEM_IRON_CHESTPLATE);
+    CHECK(game->armor_durability[1] == 240);
     CHECK(game_armor_defense_total(game) == 6);
     CHECK(game_inv_count(game, RECIPE_MATERIAL, ITEM_IRON_CHESTPLATE) == 0);
 
-    /* 6 defense points turn a 10-point hit into 10 - (10*6)/25 = 8. */
+    /* 6 defense points turn a 10-point hit into 10 - (10*6)/25 = 8, and the
+       hit wears the piece by one. */
     game->health = MAX_PLAYER_HEALTH;
     game_damage(game, 10);
     CHECK(game->health == MAX_PLAYER_HEALTH - 8);
+    CHECK(game->armor_durability[1] == 239);
 
     /* Swapping in a helmet fills the head slot and returns the old piece. */
     CHECK(game_inv_add(game, RECIPE_MATERIAL, ITEM_IRON_HELMET, 1) == 0);
@@ -240,6 +329,90 @@ static int test_armor(Game *game) {
     CHECK(game_inv_use(game, helmet_slot) == 1);
     CHECK(game->armor[0] == ITEM_IRON_HELMET);
     CHECK(game->armor[1] == ITEM_IRON_CHESTPLATE);
+    return test_armor_wear(game);
+}
+
+/* --- 4b. Armor wears out and the swap keeps the remainder ----------- */
+static int test_armor_wear(Game *game) {
+    memset(game->slots, 0, sizeof(game->slots));
+    memset(game->armor, 0, sizeof(game->armor));
+    memset(game->armor_durability, 0, sizeof(game->armor_durability));
+    game->game_mode = GAME_MODE_SURVIVAL;
+    CHECK(game_inv_add(game, RECIPE_MATERIAL, ITEM_LEATHER_BOOTS, 1) == 0);
+    CHECK(game_inv_use(game, 0) == 1);
+    CHECK(game->armor[3] == ITEM_LEATHER_BOOTS);
+    CHECK(game->armor_durability[3] == 65);
+
+    /* Grind it down to 2 hits left: each damaging hit wears by one. */
+    for (int i = 0; i < 63; ++i) {
+        game->health = MAX_PLAYER_HEALTH;
+        game_damage(game, 5);
+        CHECK(game->armor[3] == ITEM_LEATHER_BOOTS);
+    }
+    CHECK(game->armor_durability[3] == 2);
+
+    /* Swapping in a fresh pair parks the worn one in the pool with its
+       remainder, not repaired and not merged. */
+    CHECK(game_inv_add(game, RECIPE_MATERIAL, ITEM_LEATHER_BOOTS, 1) == 0);
+    int fresh = -1;
+    for (int i = 0; i < INV_SLOT_LIMIT; ++i)
+        if (game->slots[i].kind == RECIPE_MATERIAL &&
+            game->slots[i].id == ITEM_LEATHER_BOOTS &&
+            game->slots[i].durability == 0) {
+            fresh = i;
+            break;
+        }
+    CHECK(fresh >= 0);
+    CHECK(game_inv_use(game, fresh) == 1);
+    CHECK(game->armor_durability[3] == 65);
+    int worn_slot = -1;
+    for (int i = 0; i < INV_SLOT_LIMIT; ++i)
+        if (game->slots[i].kind == RECIPE_MATERIAL &&
+            game->slots[i].id == ITEM_LEATHER_BOOTS &&
+            game->slots[i].count > 0) {
+            worn_slot = i;
+            break;
+        }
+    CHECK(worn_slot >= 0);
+    CHECK(game->slots[worn_slot].durability == 2);
+
+    /* Re-equipping the worn pair restores its 2 hits, and two more hits
+       break it off with the toast (defense drops with it). */
+    CHECK(game_inv_use(game, worn_slot) == 1);
+    CHECK(game->armor_durability[3] == 2);
+    game->health = MAX_PLAYER_HEALTH;
+    game_damage(game, 5);
+    CHECK(game->armor[3] == ITEM_LEATHER_BOOTS);
+    CHECK(game->armor_durability[3] == 1);
+    game->health = MAX_PLAYER_HEALTH;
+    game_damage(game, 5);
+    CHECK(game->armor[3] == 0);
+    CHECK(game->armor_durability[3] == 0);
+    CHECK(game_armor_defense_total(game) == 0);
+    CHECK(game->status_message == STATUS_ARMOR_BROKE);
+
+    /* Wear persists through a save/load round-trip. */
+    CHECK(game_inv_add(game, RECIPE_MATERIAL, ITEM_IRON_HELMET, 1) == 0);
+    int hs = -1;
+    for (int i = 0; i < INV_SLOT_LIMIT; ++i)
+        if (game->slots[i].kind == RECIPE_MATERIAL &&
+            game->slots[i].id == ITEM_IRON_HELMET) {
+            hs = i;
+            break;
+        }
+    CHECK(hs >= 0);
+    CHECK(game_inv_use(game, hs) == 1);
+    game->health = MAX_PLAYER_HEALTH;
+    game_damage(game, 5);
+    game_damage(game, 5);
+    CHECK(game->armor_durability[0] == 163);
+    CHECK(game_save(game));
+    game_free(game);
+    new_game(game, 1u);
+    CHECK(game_load(game));
+    drain_window(game);
+    CHECK(game->armor[0] == ITEM_IRON_HELMET);
+    CHECK(game->armor_durability[0] == 163);
     return 0;
 }
 
@@ -309,7 +482,11 @@ static int test_bow(Game *game) {
 
     (void)game_inv_add(game, RECIPE_MATERIAL, ITEM_ARROW, 8);
     advance(game, 0.4f);
+    game_set_audio(hear_sound);
+    hear_reset();
     press(game, INPUT_PLACE);
+    CHECK((heard_mask & (1u << (unsigned)MINENANO_SOUND_SHOOT)) != 0);
+    game_set_audio(NULL);
     int live = 0;
     for (int i = 0; i < ARROW_LIMIT; ++i)
         if (game->arrows[i].alive) ++live;
@@ -332,6 +509,16 @@ static int test_bow(Game *game) {
             ++dropped;
     CHECK(dropped >= 1);
     (void)z0;
+
+    /* Walk-over pickup: the magnet (3 blocks) drags the stuck shaft in and
+       the quiver is whole again — a shot the wall stops costs nothing when
+       collected. */
+    advance(game, 4.0f);
+    CHECK(game_inv_count(game, RECIPE_MATERIAL, ITEM_ARROW) == 8);
+    for (int i = 0; i < ITEM_ENTITY_LIMIT; ++i)
+        CHECK(!(game->items[i].alive &&
+                game->items[i].kind == RECIPE_MATERIAL &&
+                game->items[i].id == ITEM_ARROW));
     return 0;
 }
 
@@ -378,6 +565,19 @@ static int test_cow_milk(Game *game) {
     advance(game, 0.3f);
     press(game, INPUT_PLACE);
     CHECK(game->status_message == STATUS_NOTHING_TO_BUILD_ON);
+
+    /* A swing at the cow connects: the hit sings (melee range, full voice)
+       and the animal bolts. */
+    mobs_init(&game->mobs, 0);
+    mob_setup(&game->mobs.mobs[0], MOB_KIND_COW, (float)cx + 0.5f,
+              (float)arena_feet, (float)cz + 0.5f);
+    face_block(game, cx, arena_feet, cz);
+    advance(game, 0.3f);
+    game_set_audio(hear_sound);
+    hear_reset();
+    press(game, INPUT_BREAK);
+    CHECK((heard_mask & (1u << (unsigned)MINENANO_SOUND_MOB_HURT)) != 0);
+    game_set_audio(NULL);
     return 0;
 }
 
@@ -425,6 +625,48 @@ static int test_egg(Game *game) {
         CHECK(!(game->items[i].alive &&
                 game->items[i].kind == RECIPE_MATERIAL &&
                 game->items[i].id == ITEM_ARROW));
+    return 0;
+}
+
+/* --- 9b. Flint and steel lights the aimed cell ----------------------- */
+static int test_flint(Game *game) {
+    const int x = arena_px + 1, z = arena_pz - 2;
+    memset(game->slots, 0, sizeof(game->slots));
+    CHECK(game_inv_add(game, RECIPE_MATERIAL, ITEM_FLINT_AND_STEEL, 2) == 0);
+    CHECK(game_hotbar_bind(game, 0,
+                           slot_of_item(game, RECIPE_MATERIAL,
+                                        ITEM_FLINT_AND_STEEL)) == 1);
+    (void)game_set_block(game, x, arena_feet, z, BLOCK_STONE);
+    face_block(game, x, arena_feet, z);
+    advance(game, 0.3f);
+    press(game, INPUT_PLACE);
+    CHECK(game->status_message == STATUS_FIRE_LIT);
+    /* One spark spent, and exactly one of the six neighbours burns. */
+    CHECK(game_inv_count(game, RECIPE_MATERIAL, ITEM_FLINT_AND_STEEL) == 1);
+    int burning = 0;
+    static const int DX[6] = {1, -1, 0, 0, 0, 0};
+    static const int DY[6] = {0, 0, 1, -1, 0, 0};
+    static const int DZ[6] = {0, 0, 0, 0, 1, -1};
+    int fx = x, fy = arena_feet, fz = z;
+    for (int n = 0; n < 6; ++n) {
+        if (game_block(game, x + DX[n], arena_feet + DY[n], z + DZ[n]) ==
+            BLOCK_FIRE) {
+            ++burning;
+            fx = x + DX[n];
+            fy = arena_feet + DY[n];
+            fz = z + DZ[n];
+        }
+    }
+    CHECK(burning == 1);
+
+    /* Aiming at the sky refuses without spending the last steel. */
+    game->pitch = 1.3f;
+    advance(game, 0.3f);
+    press(game, INPUT_PLACE);
+    CHECK(game->status_message == STATUS_CANNOT_PLACE);
+    CHECK(game_inv_count(game, RECIPE_MATERIAL, ITEM_FLINT_AND_STEEL) == 1);
+    (void)game_set_block(game, fx, fy, fz, BLOCK_AIR);
+    game->pitch = 0.0f;
     return 0;
 }
 
@@ -519,6 +761,54 @@ static int test_world_sim(Game *game) {
     }
     CHECK(inverted);
 
+    /* --- Repeater: a delay, not a source ------------------------------ */
+    /* Clear the NOT fixture above (its powered wires would hold any input
+       high), then lay lever -> repeater -> wire in a row. */
+    for (int dx = -6; dx <= 6; ++dx)
+        for (int dz = -6; dz <= 6; ++dz)
+            for (int dy = 0; dy <= 1; ++dy) {
+                (void)game_set_block(game, px + dx, top + dy, pz + dz,
+                                     BLOCK_AIR);
+                (void)game_set_meta(game, px + dx, top + dy, pz + dz, 0);
+            }
+    (void)game_set_block(game, px - 3, top, pz, BLOCK_LEVER);
+    (void)game_set_meta(game, px - 3, top, pz, 1);
+    (void)game_set_block(game, px - 2, top, pz, BLOCK_REDSTONE_REPEATER_OFF);
+    (void)game_set_meta(game, px - 2, top, pz, 0);
+    (void)game_set_block(game, px - 1, top, pz, BLOCK_REDSTONE_WIRE);
+    (void)game_set_meta(game, px - 1, top, pz, 0);
+    CHECK(block_at(game, px - 2, top, pz) == BLOCK_REDSTONE_REPEATER_OFF);
+    /* One batch is not enough: the output lags the input (delay proof). */
+    advance(game, 0.1f);
+    CHECK(block_at(game, px - 2, top, pz) == BLOCK_REDSTONE_REPEATER_OFF);
+    /* After a few batches the repeater follows high and powers its wire. */
+    advance(game, 0.6f);
+    CHECK(block_at(game, px - 2, top, pz) == BLOCK_REDSTONE_REPEATER_ON);
+    {
+        uint8_t meta = 0;
+        CHECK(world_get_meta(game->world, px - 1, top, pz, &meta) ==
+              WORLD_ACCESS_OK);
+        /* Powered means a level above zero, not bit 0: the repeater drives
+           15, so this wire settles at 14. */
+        CHECK((meta & 0xFu) != 0);
+    }
+    /* Falling edge lags the same way, and the circuit does not latch: once
+       the lever drops, the middle wire is held by the repeater alone and
+       stops counting as input. */
+    (void)game_set_meta(game, px - 3, top, pz, 0);
+    advance(game, 0.1f);
+    CHECK(block_at(game, px - 2, top, pz) == BLOCK_REDSTONE_REPEATER_ON);
+    advance(game, 0.6f);
+    CHECK(block_at(game, px - 2, top, pz) == BLOCK_REDSTONE_REPEATER_OFF);
+    {
+        uint8_t meta = 0;
+        CHECK(world_get_meta(game->world, px - 1, top, pz, &meta) ==
+              WORLD_ACCESS_OK);
+        CHECK((meta & 0xFu) == 0);
+    }
+    advance(game, 0.6f);
+    CHECK(block_at(game, px - 2, top, pz) == BLOCK_REDSTONE_REPEATER_OFF);
+
     /* --- Grass spreads back over a dug lawn, dirt beside grass --------- */
     for (int dx = -16; dx <= 16; ++dx) {
         for (int dz = -16; dz <= 16; ++dz) {
@@ -541,7 +831,352 @@ static int test_world_sim(Game *game) {
     return 0;
 }
 
+/* --- 9c. Doors swing by hand (wood) and by wire (both) -------------- */
+static uint8_t door_meta(Game *game, int x, int y, int z) {
+    uint8_t meta = 0xff;
+    if (world_get_meta(game->world, x, y, z, &meta) != WORLD_ACCESS_OK)
+        return 0xff;
+    return meta;
+}
+
+static int test_door(Game *game) {
+    const int x = arena_px - 1, z = arena_pz - 1;
+    /* A facing-0 wood door: lower meta 0, upper UPPER. */
+    (void)game_set_block(game, x, arena_feet, z, BLOCK_WOOD_DOOR);
+    (void)game_set_meta(game, x, arena_feet, z, 0);
+    (void)game_set_block(game, x, arena_feet + 1, z, BLOCK_WOOD_DOOR);
+    (void)game_set_meta(game, x, arena_feet + 1, z, SHAPE_META_DOOR_UPPER);
+    face_block(game, x, arena_feet, z);
+    advance(game, 0.3f);
+
+    /* Hand toggle opens both halves, and again closes them. */
+    press(game, INPUT_CRAFT);
+    CHECK((door_meta(game, x, arena_feet, z) & SHAPE_META_DOOR_OPEN) != 0);
+    CHECK((door_meta(game, x, arena_feet + 1, z) & SHAPE_META_DOOR_OPEN) != 0);
+    press(game, INPUT_CRAFT);
+    CHECK((door_meta(game, x, arena_feet, z) & SHAPE_META_DOOR_OPEN) == 0);
+    CHECK((door_meta(game, x, arena_feet + 1, z) & SHAPE_META_DOOR_OPEN) == 0);
+
+    /* An iron door ignores the hand. */
+    (void)game_set_block(game, x, arena_feet, z, BLOCK_IRON_DOOR);
+    (void)game_set_meta(game, x, arena_feet, z, 0);
+    (void)game_set_block(game, x, arena_feet + 1, z, BLOCK_IRON_DOOR);
+    (void)game_set_meta(game, x, arena_feet + 1, z, SHAPE_META_DOOR_UPPER);
+    face_block(game, x, arena_feet, z);
+    advance(game, 0.3f);
+    press(game, INPUT_CRAFT);
+    CHECK((door_meta(game, x, arena_feet, z) & SHAPE_META_DOOR_OPEN) == 0);
+
+    /* Wire opens iron: a live lever beside the lower half. */
+    (void)game_set_block(game, x + 1, arena_feet, z, BLOCK_LEVER);
+    (void)game_set_meta(game, x + 1, arena_feet, z, 1);
+    advance(game, 0.3f);
+    CHECK((door_meta(game, x, arena_feet, z) & SHAPE_META_DOOR_OPEN) != 0);
+    CHECK((door_meta(game, x, arena_feet + 1, z) & SHAPE_META_DOOR_OPEN) != 0);
+
+    /* Unpowering closes what stands — doors track the power state, so a
+       wired-open door shuts when the wire goes dead. */
+    (void)game_set_meta(game, x + 1, arena_feet, z, 0);
+    advance(game, 0.3f);
+    CHECK((door_meta(game, x, arena_feet, z) & SHAPE_META_DOOR_OPEN) == 0);
+    CHECK((door_meta(game, x, arena_feet + 1, z) & SHAPE_META_DOOR_OPEN) == 0);
+
+    /* Same pair as wood: while powered, the wire owns the state — a hand
+       close is reopened by the next sweep, so the settled state is open
+       whichever order the press and the batch ran in. */
+    (void)game_set_block(game, x, arena_feet, z, BLOCK_WOOD_DOOR);
+    (void)game_set_meta(game, x, arena_feet, z, 0);
+    (void)game_set_block(game, x, arena_feet + 1, z, BLOCK_WOOD_DOOR);
+    (void)game_set_meta(game, x, arena_feet + 1, z, SHAPE_META_DOOR_UPPER);
+    (void)game_set_meta(game, x + 1, arena_feet, z, 1);
+    advance(game, 0.3f);
+    CHECK((door_meta(game, x, arena_feet, z) & SHAPE_META_DOOR_OPEN) != 0);
+    face_block(game, x, arena_feet, z);
+    advance(game, 0.1f);
+    press(game, INPUT_CRAFT);
+    advance(game, 0.3f);
+    CHECK((door_meta(game, x, arena_feet, z) & SHAPE_META_DOOR_OPEN) != 0);
+    (void)game_set_meta(game, x + 1, arena_feet, z, 0);
+    (void)game_set_block(game, x + 1, arena_feet, z, BLOCK_AIR);
+    return 0;
+}
+
+/* --- 9d. Pistons push one block on power, pull back when sticky ------ */
+static int test_piston(Game *game) {
+    const int x = arena_px - 1, z = arena_pz + 1, y = arena_feet;
+    /* Facing +x (meta 1), dirt ahead, live lever behind. */
+    (void)game_set_block(game, x, y, z, BLOCK_PISTON);
+    (void)game_set_meta(game, x, y, z, 1);
+    (void)game_set_block(game, x + 1, y, z, BLOCK_DIRT);
+    (void)game_set_meta(game, x + 1, y, z, 0);
+    (void)game_set_block(game, x - 1, y, z, BLOCK_LEVER);
+    (void)game_set_meta(game, x - 1, y, z, 1);
+    advance(game, 0.3f);
+    CHECK(game_block(game, x + 1, y, z) == BLOCK_PISTON_HEAD);
+    CHECK(game_block(game, x + 2, y, z) == BLOCK_DIRT);
+    {
+        uint8_t meta = 0xff;
+        CHECK(world_get_meta(game->world, x, y, z, &meta) ==
+              WORLD_ACCESS_OK);
+        CHECK((meta & 0x4u) != 0);
+    }
+
+    /* Silence retracts; a plain piston leaves the block where it stands. */
+    (void)game_set_meta(game, x - 1, y, z, 0);
+    advance(game, 0.3f);
+    CHECK(game_block(game, x + 1, y, z) == BLOCK_AIR);
+    CHECK(game_block(game, x + 2, y, z) == BLOCK_DIRT);
+
+    /* Sticky drags it back. */
+    (void)game_set_block(game, x, y, z, BLOCK_STICKY_PISTON);
+    (void)game_set_meta(game, x, y, z, 1);
+    (void)game_set_block(game, x + 1, y, z, BLOCK_AIR);
+    (void)game_set_meta(game, x + 1, y, z, 0);
+    (void)game_set_meta(game, x - 1, y, z, 1);
+    advance(game, 0.3f);
+    CHECK(game_block(game, x + 1, y, z) == BLOCK_PISTON_HEAD);
+    CHECK(game_block(game, x + 2, y, z) == BLOCK_DIRT);
+    (void)game_set_meta(game, x - 1, y, z, 0);
+    advance(game, 0.3f);
+    CHECK(game_block(game, x + 1, y, z) == BLOCK_DIRT);
+    CHECK(game_block(game, x + 2, y, z) == BLOCK_AIR);
+
+    /* Obsidian ahead refuses the whole extension. */
+    (void)game_set_block(game, x, y, z, BLOCK_PISTON);
+    (void)game_set_meta(game, x, y, z, 1);
+    (void)game_set_block(game, x + 1, y, z, BLOCK_OBSIDIAN);
+    (void)game_set_meta(game, x + 1, y, z, 0);
+    (void)game_set_meta(game, x - 1, y, z, 1);
+    advance(game, 0.3f);
+    CHECK(game_block(game, x + 1, y, z) == BLOCK_OBSIDIAN);
+    {
+        uint8_t meta = 0xff;
+        CHECK(world_get_meta(game->world, x, y, z, &meta) ==
+              WORLD_ACCESS_OK);
+        CHECK((meta & 0x4u) == 0);
+    }
+
+    /* Mining an extended base takes the arm with it. */
+    (void)game_set_block(game, x + 1, y, z, BLOCK_AIR);
+    (void)game_set_meta(game, x + 1, y, z, 0);
+    advance(game, 0.3f);
+    CHECK(game_block(game, x + 1, y, z) == BLOCK_PISTON_HEAD);
+    face_block(game, x, y, z);
+    int frames = 0;
+    while (game_block(game, x, y, z) != BLOCK_AIR && frames < 300) {
+        game_update(game, INPUT_BREAK, INPUT_BREAK, 0.05f);
+        ++frames;
+    }
+    CHECK(game_block(game, x, y, z) == BLOCK_AIR);
+    CHECK(game_block(game, x + 1, y, z) == BLOCK_AIR);
+    (void)game_set_meta(game, x - 1, y, z, 0);
+    (void)game_set_block(game, x - 1, y, z, BLOCK_AIR);
+    return 0;
+}
+
+/* --- 9e. Dispensers store, pour and shoot on the rising edge --------- */
+static int dispenser_slot_count(Game *game, int x, int y, int z) {
+    int n = -1;
+    for (uint8_t i = 0; i < game->dispenser_count; ++i)
+        if (game->dispensers[i].x == x && game->dispensers[i].y == y &&
+            game->dispensers[i].z == z) {
+            n = 0;
+            for (int s = 0; s < DISPENSER_SLOT_COUNT; ++s)
+                n += game->dispensers[i].slots[s].count;
+        }
+    return n;
+}
+
+static int test_dispenser(Game *game) {
+    const int x = arena_px + 1, z = arena_pz + 1, y = arena_feet;
+    memset(game->slots, 0, sizeof(game->slots));
+    memset(game->arrows, 0, sizeof(game->arrows));
+    CHECK(game_inv_add(game, RECIPE_MATERIAL, ITEM_ARROW, 3) == 0);
+    CHECK(game_inv_add(game, RECIPE_BLOCK, BLOCK_DIRT, 2) == 0);
+    /* Facing +x (meta 1), lever behind, mouth (x+1) clear air. The lever
+       stays out of the aim column: on top it eats the ray and the press
+       flips it instead of opening. */
+    (void)game_set_block(game, x, y, z, BLOCK_DISPENSER);
+    (void)game_set_meta(game, x, y, z, 1);
+    (void)game_set_block(game, x - 1, y, z, BLOCK_LEVER);
+    (void)game_set_meta(game, x - 1, y, z, 0);
+    face_block(game, x, y, z);
+    advance(game, 0.3f);
+    press(game, INPUT_CRAFT);
+    CHECK(game->dispenser_open != 0);
+    CHECK(game_dispenser_view_slots(game) ==
+          DISPENSER_SLOT_COUNT + INV_SLOT_LIMIT);
+
+    /* Pool slot 0 (arrows) is view index 9: mark, up to box slot 0. */
+    press(game, INPUT_BACK);
+    CHECK(game->dispenser_selection == DISPENSER_SLOT_COUNT);
+    press(game, INPUT_MENU_CONFIRM);
+    press(game, INPUT_FORWARD);
+    CHECK(game->dispenser_selection == 0);
+    press(game, INPUT_MENU_CONFIRM);
+    CHECK(game_inv_count(game, RECIPE_MATERIAL, ITEM_ARROW) == 0);
+    /* Pool dirt (slot 1, view 10) into box slot 1. */
+    press(game, INPUT_BACK);
+    press(game, INPUT_STRAFE_RIGHT);
+    CHECK(game->dispenser_selection == DISPENSER_SLOT_COUNT + 1);
+    press(game, INPUT_MENU_CONFIRM);
+    press(game, INPUT_FORWARD);
+    CHECK(game->dispenser_selection == 1);
+    press(game, INPUT_MENU_CONFIRM);
+    CHECK(game_inv_count(game, RECIPE_BLOCK, BLOCK_DIRT) == 0);
+    CHECK(dispenser_slot_count(game, x, y, z) == 5);
+    press(game, INPUT_INVENTORY);
+    CHECK(game->dispenser_open == 0);
+
+    /* Rising edge: one arrow leaves, still exactly one mouth fire. */
+    (void)game_set_meta(game, x - 1, y, z, 1);
+    game_set_audio(hear_sound);
+    hear_reset();
+    advance(game, 0.15f);
+    CHECK((heard_mask & (1u << (unsigned)MINENANO_SOUND_SHOOT)) != 0);
+    game_set_audio(NULL);
+    CHECK(dispenser_slot_count(game, x, y, z) == 4);
+    int flying = 0;
+    for (int i = 0; i < ARROW_LIMIT; ++i)
+        if (game->arrows[i].alive &&
+            game->arrows[i].projectile == PROJECTILE_ARROW)
+            ++flying;
+    CHECK(flying == 1);
+    /* Held power does not refire. */
+    memset(game->arrows, 0, sizeof(game->arrows));
+    advance(game, 0.6f);
+    CHECK(dispenser_slot_count(game, x, y, z) == 4);
+    /* A new edge fires again. */
+    (void)game_set_meta(game, x - 1, y, z, 0);
+    advance(game, 0.3f);
+    (void)game_set_meta(game, x - 1, y, z, 1);
+    advance(game, 0.15f);
+    CHECK(dispenser_slot_count(game, x, y, z) == 3);
+
+    /* Arrows spent: the next edge drops dirt as an item entity. */
+    (void)game_set_meta(game, x - 1, y, z, 0);
+    advance(game, 0.3f);
+    (void)game_set_meta(game, x - 1, y, z, 1);
+    advance(game, 0.15f);
+    CHECK(dispenser_slot_count(game, x, y, z) == 2);
+    (void)game_set_meta(game, x - 1, y, z, 0);
+    advance(game, 0.3f);
+    (void)game_set_meta(game, x - 1, y, z, 1);
+    advance(game, 0.15f);
+    CHECK(dispenser_slot_count(game, x, y, z) == 0);
+    int dirt_drops = 0;
+    for (int i = 0; i < ITEM_ENTITY_LIMIT; ++i)
+        if (game->items[i].alive &&
+            game->items[i].kind == RECIPE_BLOCK &&
+            game->items[i].id == BLOCK_DIRT)
+            ++dirt_drops;
+    CHECK(dirt_drops >= 1);
+
+    /* A full bucket pours ahead and parks the pail back inside. */
+    memset(game->slots, 0, sizeof(game->slots));
+    CHECK(game_inv_add(game, RECIPE_MATERIAL, ITEM_WATER_BUCKET, 1) == 0);
+    face_block(game, x, y, z);
+    advance(game, 0.3f);
+    press(game, INPUT_CRAFT);
+    CHECK(game->dispenser_open != 0);
+    press(game, INPUT_BACK);
+    press(game, INPUT_MENU_CONFIRM);
+    press(game, INPUT_FORWARD);
+    press(game, INPUT_MENU_CONFIRM);
+    press(game, INPUT_INVENTORY);
+    (void)game_set_block(game, x + 1, y, z, BLOCK_AIR);
+    (void)game_set_meta(game, x - 1, y, z, 0);
+    advance(game, 0.3f);
+    (void)game_set_meta(game, x - 1, y, z, 1);
+    advance(game, 0.15f);
+    CHECK(game_block(game, x + 1, y, z) == BLOCK_WATER);
+    CHECK(game_inv_count(game, RECIPE_MATERIAL, ITEM_BUCKET) == 0);
+    {
+        int pails = 0;
+        for (uint8_t i = 0; i < game->dispenser_count; ++i)
+            for (int s = 0; s < DISPENSER_SLOT_COUNT; ++s)
+                if (game->dispensers[i].slots[s].kind == RECIPE_MATERIAL &&
+                    game->dispensers[i].slots[s].id == ITEM_BUCKET)
+                    pails += game->dispensers[i].slots[s].count;
+        CHECK(pails == 1);
+    }
+
+    /* Contents survive a save/load inside the box. */
+    CHECK(game_save(game));
+    game_free(game);
+    new_game(game, 1u);
+    CHECK(game_load(game));
+    drain_window(game);
+    CHECK(dispenser_slot_count(game, x, y, z) == 1);
+
+    /* Mining the box spills its pail as an entity and drops the record. */
+    face_block(game, x, y, z);
+    int frames = 0;
+    while (game_block(game, x, y, z) != BLOCK_AIR && frames < 400) {
+        game_update(game, INPUT_BREAK, INPUT_BREAK, 0.05f);
+        ++frames;
+    }
+    CHECK(game_block(game, x, y, z) == BLOCK_AIR);
+    CHECK(game->dispenser_count == 0);
+    {
+        int pails = 0;
+        for (int i = 0; i < ITEM_ENTITY_LIMIT; ++i)
+            if (game->items[i].alive &&
+                game->items[i].kind == RECIPE_MATERIAL &&
+                game->items[i].id == ITEM_BUCKET)
+                ++pails;
+        CHECK(pails >= 1);
+    }
+    return 0;
+}
+
+/* --- 9f. A lava bucket smelts and leaves its pail -------------------- */
+static int test_furnace_lava(Game *game) {
+    const int x = arena_px + 1, z = arena_pz - 1, y = arena_feet;
+    memset(game->slots, 0, sizeof(game->slots));
+    /* Earlier cases leave drops and arrows lying about; the pail counts
+       below must be this furnace's own. */
+    memset(game->items, 0, sizeof(game->items));
+    memset(game->arrows, 0, sizeof(game->arrows));
+    CHECK(game_inv_add(game, RECIPE_BLOCK, BLOCK_IRON_ORE, 1) == 0);
+    CHECK(game_inv_add(game, RECIPE_MATERIAL, ITEM_LAVA_BUCKET, 1) == 0);
+    (void)game_set_block(game, x, y, z, BLOCK_FURNACE);
+    (void)game_set_meta(game, x, y, z, 0);
+    face_block(game, x, y, z);
+    advance(game, 0.3f);
+    press(game, INPUT_CRAFT);
+    CHECK(game->furnace_open != 0);
+    /* Slot 0 pulls the ore, slot 1 the lava bucket. */
+    press(game, INPUT_MENU_CONFIRM);
+    press(game, INPUT_BACK);
+    press(game, INPUT_MENU_CONFIRM);
+    press(game, INPUT_MENU_CANCEL);
+    CHECK(game->furnace_open == 0);
+    CHECK(game_inv_count(game, RECIPE_BLOCK, BLOCK_IRON_ORE) == 0);
+    CHECK(game_inv_count(game, RECIPE_MATERIAL, ITEM_LAVA_BUCKET) == 0);
+    /* One smelt takes 200 cook ticks (~10 s of frames). */
+    advance(game, 12.0f);
+    CHECK(game_inv_count(game, RECIPE_MATERIAL, ITEM_BUCKET) == 1);
+    /* Collect the output through the pane. */
+    face_block(game, x, y, z);
+    advance(game, 0.3f);
+    press(game, INPUT_CRAFT);
+    CHECK(game->furnace_open != 0);
+    press(game, INPUT_BACK);
+    press(game, INPUT_BACK);
+    press(game, INPUT_MENU_CONFIRM);
+    CHECK(game_inv_count(game, RECIPE_MATERIAL, ITEM_IRON_INGOT) == 1);
+    press(game, INPUT_MENU_CANCEL);
+    return 0;
+}
+
 /* --- 10. Chest storage round-trips through the combined view --------- */
+static int test_double_chest(Game *game);
+static int test_flint(Game *game);
+static int test_door(Game *game);
+static int test_piston(Game *game);
+static int test_dispenser(Game *game);
+static int test_furnace_lava(Game *game);
 static int test_chest(Game *game) {
     const int x = arena_px - 2, z = arena_pz - 2;
     memset(game->slots, 0, sizeof(game->slots));
@@ -552,7 +1187,7 @@ static int test_chest(Game *game) {
     press(game, INPUT_CRAFT);
     CHECK(game->chest_open != 0);
     CHECK(game_open_chest(game) != NULL);
-    CHECK(game_chest_view_slots() == CHEST_SLOT_COUNT + INV_SLOT_LIMIT);
+    CHECK(game_chest_view_slots(game) == CHEST_SLOT_COUNT + INV_SLOT_LIMIT);
 
     /* Walk the cursor from chest slot 0 down to pool slot 0 (index 18), mark
        it, walk back up, and place: the whole stack crosses the two grids. */
@@ -618,6 +1253,90 @@ static int test_chest(Game *game) {
         CHECK(chest->slots[0].count == 5);
         CHECK(chest->slots[0].id == BLOCK_DIRT);
     }
+    return test_double_chest(game);
+}
+
+/* --- 10b. Double chest: two adjacent blocks open one 36-slot grid ----- */
+static int test_double_chest(Game *game) {
+    const int x = arena_px + 2, z = arena_pz + 2;
+    memset(game->slots, 0, sizeof(game->slots));
+    CHECK(game_inv_add(game, RECIPE_BLOCK, BLOCK_DIRT, 5) == 0);
+    CHECK(game_inv_add(game, RECIPE_BLOCK, BLOCK_COBBLESTONE, 7) == 0);
+    (void)game_set_block(game, x, arena_feet, z, BLOCK_CHEST);
+    (void)game_set_block(game, x + 1, arena_feet, z, BLOCK_CHEST);
+    face_block(game, x, arena_feet, z);
+    advance(game, 0.3f);
+    press(game, INPUT_CRAFT);
+    CHECK(game->chest_open != 0);
+    CHECK(game_open_chest(game) != NULL);
+    CHECK(game_chest_is_double(game) != 0);
+    CHECK(game_open_chest_second(game) != NULL);
+    CHECK(game_chest_view_slots(game) ==
+          DOUBLE_CHEST_SLOT_COUNT + INV_SLOT_LIMIT);
+
+    /* Pool slot 0 sits at index 36 now. Mark it, walk up to second-half
+       slot 0 (index 18), place: the dirt lands in the neighbour's record. */
+    for (int i = 0; i < 4; ++i) press(game, INPUT_BACK);
+    CHECK(game->chest_selection == DOUBLE_CHEST_SLOT_COUNT);
+    press(game, INPUT_MENU_CONFIRM);
+    CHECK(game->inv_source == DOUBLE_CHEST_SLOT_COUNT);
+    for (int i = 0; i < 2; ++i) press(game, INPUT_FORWARD);
+    CHECK(game->chest_selection == CHEST_SLOT_COUNT);
+    press(game, INPUT_MENU_CONFIRM);
+    {
+        const ChestEntity *second =
+            game_get_chest_at(game, x + 1, arena_feet, z);
+        CHECK(second != NULL);
+        CHECK(second->slots[0].count == 5);
+        CHECK(second->slots[0].id == BLOCK_DIRT);
+        const ChestEntity *first = game_get_chest_at(game, x, arena_feet, z);
+        CHECK(first != NULL && first->slots[0].count == 0);
+    }
+
+    /* Move within the chest: mark half-two slot 0, carry to half-one
+       slot 1. */
+    press(game, INPUT_MENU_CONFIRM);
+    CHECK(game->inv_source == CHEST_SLOT_COUNT);
+    press(game, INPUT_FORWARD);
+    press(game, INPUT_FORWARD);
+    press(game, INPUT_STRAFE_RIGHT);
+    CHECK(game->chest_selection == 1);
+    press(game, INPUT_MENU_CONFIRM);
+    CHECK(game->inv_source == INV_SOURCE_NONE);
+    {
+        const ChestEntity *first = game_get_chest_at(game, x, arena_feet, z);
+        const ChestEntity *second =
+            game_get_chest_at(game, x + 1, arena_feet, z);
+        CHECK(first != NULL && first->slots[1].count == 5);
+        CHECK(second != NULL && second->slots[0].count == 0);
+    }
+
+    /* Close and reopen: both halves persist, still paired. */
+    press(game, INPUT_INVENTORY);
+    CHECK(game->chest_open == 0);
+    face_block(game, x + 1, arena_feet, z);
+    press(game, INPUT_CRAFT);
+    CHECK(game->chest_open != 0);
+    CHECK(game_chest_is_double(game) != 0);
+    {
+        const ChestEntity *first = game_get_chest_at(game, x, arena_feet, z);
+        CHECK(first != NULL && first->slots[1].count == 5);
+    }
+
+    /* Breaking one half keeps the other's items: remove the neighbour
+       block, reopen the survivor as a single chest. */
+    press(game, INPUT_INVENTORY);
+    (void)game_set_block(game, x + 1, arena_feet, z, BLOCK_AIR);
+    face_block(game, x, arena_feet, z);
+    press(game, INPUT_CRAFT);
+    CHECK(game->chest_open != 0);
+    CHECK(game_chest_is_double(game) == 0);
+    CHECK(game_chest_view_slots(game) == CHEST_SLOT_COUNT + INV_SLOT_LIMIT);
+    {
+        const ChestEntity *first = game_get_chest_at(game, x, arena_feet, z);
+        CHECK(first != NULL && first->slots[1].count == 5);
+    }
+    press(game, INPUT_INVENTORY);
     return 0;
 }
 
@@ -632,6 +1351,8 @@ int main(void) {
     build_arena(&game);
     if (test_bed(&game)) return 1;
     build_arena(&game);
+    if (test_fall_death_respawn(&game)) return 1;
+    build_arena(&game);
     if (test_armor(&game)) return 1;
     build_arena(&game);
     if (test_bucket(&game)) return 1;
@@ -643,6 +1364,16 @@ int main(void) {
     if (test_egg(&game)) return 1;
     build_arena(&game);
     if (test_chest(&game)) return 1;
+    build_arena(&game);
+    if (test_flint(&game)) return 1;
+    build_arena(&game);
+    if (test_door(&game)) return 1;
+    build_arena(&game);
+    if (test_piston(&game)) return 1;
+    build_arena(&game);
+    if (test_dispenser(&game)) return 1;
+    build_arena(&game);
+    if (test_furnace_lava(&game)) return 1;
     /* Last: it rewrites the ground out to +-16 columns and leaves water, fire
        and wire lying about, so nothing after it may read the arena. */
     build_arena(&game);

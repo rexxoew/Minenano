@@ -105,14 +105,18 @@ static double mob_sim_ms(int count, int iterations, int walled, int with_los) {
     MobPool pool;
     fill_pool(&pool, count);
     const MobObserver observer = {sampling_los, NULL, NULL, NULL,
+                                 NULL, NULL, NULL, NULL,
                                  NULL, NULL, NULL, NULL};
     const MobSolidFn solid = walled ? wall_solid : flat_solid;
+    /* mobs_update takes the terrain bundle, not a bare solid callback. */
+    const MobTerrain terrain = {solid, NULL, NULL, NULL,
+                                NULL, NULL, NULL, NULL};
     const MobObserver *obs = with_los ? &observer : NULL;
     double best = 1.0e30;
     for (int batch = 0; batch < BATCHES; ++batch) {
         const double t0 = now_ms();
         for (int i = 0; i < iterations; ++i) {
-            (void)mobs_update(&pool, 0.05f, 0.0f, 1.0f, 0.0f, 1, solid, NULL,
+            (void)mobs_update(&pool, 0.05f, 0.0f, 1.0f, 0.0f, 1, &terrain,
                               obs);
             if (mobs_count(&pool) != count) fill_pool(&pool, count);
         }

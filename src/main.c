@@ -1,9 +1,17 @@
 #include "audio.h"
 #include "fbdev.h"
 #include "game.h"
+#include "adapt_resolution.h"
 #include "input_events.h"
 #include "input_map.h"
 #include "voxel_renderer.h"
+
+#ifdef MINENANO_AUTO_DEBUG
+/* The autonomous diagnostics build (MineNano Auto Debug Version) replaces the
+   interactive loop with the battery in src/game/autodebug.c. Only this
+   executable is built with the macro; the shipping OPK never is. */
+#include "autodebug.h"
+#endif
 
 #include <errno.h>
 #include <fcntl.h>
@@ -29,14 +37,9 @@ _Static_assert(MAX_INPUTS == RG_NANO_MAX_INPUTS,
    frame. The normal path reaches READY in a few hundred steps; the cap only
    exists so a storage error or a corrupt window cannot spin forever. */
 #define LOAD_DRAIN_STEP_LIMIT 300000
-/* Adaptive resolution: the ladder goes from sharpest to lightest and is only
-   used when the player selects RENDER SIZE: AUTO. */
-#define ADAPT_UP_SECONDS 0.032
-#define ADAPT_DOWN_SECONDS 0.017
-#define ADAPT_INTERVAL 30
-#define ADAPT_REFERENCE_FPS (1.0 / 30.0)
-static const int adapt_ladder[] = {240, 200, 176, 160, 144, 120};
-#define ADAPT_STEPS ((int)(sizeof(adapt_ladder) / sizeof(adapt_ladder[0])))
+/* Adaptive resolution lives in src/game/adapt_resolution.h: the ladder, the
+   thresholds and the stepping helper are shared with the diagnostics battery
+   so AUTO measures the same policy the player approved. */
 
 _Static_assert(KEY_MAX == RG_NANO_INPUT_KEY_MAX,
                "mapper key array must cover Linux KEY_MAX");
@@ -194,29 +197,23 @@ static void apply_render_size(const Game *game) {
     }
 }
 
-/* Cross-frame state for the RENDER_AUTO ladder. `index` walks adapt_ladder;
-   `total`/`samples` average the render cost over ADAPT_INTERVAL frames. */
-typedef struct {
-    int index;
-    double total;
-    int samples;
-} AdaptState;
-
 /* Averages the last ADAPT_INTERVAL frames and steps the ladder one rung when
-   the average crosses the (frame-budget-scaled) thresholds. */
+   the average crosses the (frame-budget-scaled) thresholds. Shared policy:
+   see src/game/adapt_resolution.h. */
 static void update_adaptive_resolution(AdaptState *adapt, double render_seconds,
                                        double up_seconds, double down_seconds) {
-    adapt->total += render_seconds;
-    ++adapt->samples;
-    if (adapt->samples < ADAPT_INTERVAL) return;
-    const double average = adapt->total / (double)adapt->samples;
-    if (average > up_seconds && adapt->index < ADAPT_STEPS - 1)
-        ++adapt->index;
-    else if (average < down_seconds && adapt->index > 0)
-        --adapt->index;
-    voxel_renderer_set_size(adapt_ladder[adapt->index], adapt_ladder[adapt->index]);
-    adapt->total = 0.0;
-    adapt->samples = 0;
+    int old_size = 0, new_size = 0;
+    double average_ms = 0.0;
+    const char *reason = NULL;
+    const int stepped = adapt_update(adapt, render_seconds, up_seconds,
+                                     down_seconds, &old_size, &new_size,
+                                     &average_ms, &reason);
+    (void)stepped;
+    (void)old_size;
+    (void)average_ms;
+    (void)reason;
+    voxel_renderer_set_size(adapt_ladder_size(adapt->index),
+                            adapt_ladder_size(adapt->index));
 }
 
 /* Render cost of the previous frame, read at the top of the next one for the
@@ -234,10 +231,7 @@ static void render_and_pace(Fbdev *fb, Game *game, AdaptState *adapt,
     } else {
         /* Coming back from a fixed size: resync the ladder with whatever is
            active so AUTO adapts from there instead of snapping. */
-        while (adapt->index < ADAPT_STEPS - 1 &&
-               adapt_ladder[adapt->index] > voxel_renderer_width()) ++adapt->index;
-        while (adapt->index > 0 &&
-               adapt_ladder[adapt->index] < voxel_renderer_width()) --adapt->index;
+        adapt_resync(adapt, voxel_renderer_width());
     }
 
     const double render_start = now_seconds();
@@ -259,6 +253,21 @@ static void render_and_pace(Fbdev *fb, Game *game, AdaptState *adapt,
 int main(int argc, char **argv) {
     const char *program = self_path(argc > 0 ? argv[0] : NULL);
     game_set_program_path(program);
+#ifdef MINENANO_AUTO_DEBUG
+    /* Before anything resolves a save directory: the sandbox has to own the
+       persistence root from the first call, or the battery would read the
+       player's world. Everything below therefore runs sandboxed, including
+       minenano.cfg, which is why a diagnostic run starts on defaults. */
+    struct AutoDebug autodebug;
+    memset(&autodebug, 0, sizeof(autodebug));
+    int autodebug_ready = 0;
+    /* Launched from the OPK the battery always runs, as the launcher expects.
+       MINENANO_AUTO_DEBUG_OFF=1 is the escape hatch for a human who started
+       the diagnostic entry by mistake; unset (the device default) means run. */
+    const char *autodebug_off = getenv("MINENANO_AUTO_DEBUG_OFF");
+    if (!(autodebug_off && autodebug_off[0] && strcmp(autodebug_off, "0") != 0))
+        autodebug_ready = autodebug_prepare(&autodebug, program);
+#endif
     if (!load_atlas(argv[0])) {
         (void)fprintf(stderr, "minenano: could not load %s\n", ATLAS_NAME);
         return 1;
@@ -295,6 +304,23 @@ int main(int argc, char **argv) {
     voxel_renderer_draw_boot(&fb, "MINENANO", "PREPARING WORLD");
     fbdev_present(&fb);
 
+#ifdef MINENANO_AUTO_DEBUG
+    if (!autodebug_ready) {
+        /* No persistent, writable storage was proven. The battery writes
+           nothing at all in that case rather than risk touching a real save,
+           so the run stops here with the reason on the panel: the device has
+           no shell to read stderr from. */
+        voxel_renderer_draw_boot(&fb, "AUTO DEBUG",
+                                 autodebug_failure_text(&autodebug));
+        fbdev_present(&fb);
+        sleep_seconds(6.0);
+        fbdev_close(&fb);
+        minenano_audio_shutdown();
+        voxel_renderer_shutdown();
+        return 2;
+    }
+#endif
+
     int input_fds[MAX_INPUTS];
     const int input_count = open_inputs(input_fds);
     if (input_count == 0) {
@@ -322,10 +348,11 @@ int main(int argc, char **argv) {
        links this file at all. */
     minenano_audio_init();
     game_set_audio(minenano_audio_event);
-    /* LOD2 is a prototype the renderer leaves off by default, and nothing else
-       turns it on. Ask the renderer rather than assuming: with it off, creating
-       the cache made the frame loop stream a cache no ray reads, at 65,536
-       worldgen derivations per chunk and once per simulation substep. */
+    game_set_audio_vol(minenano_audio_event_vol);
+    /* LOD2 is the renderer's distant fallback (default on): create its cache
+       exactly when the renderer samples it, so the frame loop never streams
+       a cache no ray reads. game_step_lod streams it on LOD1's idle time
+       only, one bounded slice per call. */
     (void)game_set_lod2_enabled(&game, voxel_renderer_lod2_enabled());
     /* The startup menu owns the first input: Continue (only when a valid MNR2
        manifest exists), New World, Game Mode, Settings and Quit. Nothing is
@@ -344,8 +371,15 @@ int main(int argc, char **argv) {
     }
     apply_render_size(&game);
     AdaptState adapt = {0};
-    while (adapt.index < ADAPT_STEPS - 1 &&
-           adapt_ladder[adapt.index] > voxel_renderer_width()) ++adapt.index;
+    adapt_init(&adapt, voxel_renderer_width());
+
+#ifdef MINENANO_AUTO_DEBUG
+    if (!autodebug_begin(&autodebug, &game)) {
+        (void)fprintf(stderr, "minenano: autodebug refused to start\n");
+        fbdev_close(&fb);
+        return 2;
+    }
+#endif
 
     RgNanoInputState input;
     rg_nano_input_init(&input);
@@ -362,10 +396,8 @@ int main(int argc, char **argv) {
     /* Keep 30 FPS behavior at the existing 32/17 ms thresholds. For 60 FPS,
        scale the same hysteresis to its shorter frame budget. Uncapped mode
        retains the existing 30 FPS reference so AUTO does not thrash upward. */
-    double adapt_scale = frame_budget > 0.0
-                             ? frame_budget / ADAPT_REFERENCE_FPS : 1.0;
-    double adapt_up_seconds = ADAPT_UP_SECONDS * adapt_scale;
-    double adapt_down_seconds = ADAPT_DOWN_SECONDS * adapt_scale;
+    double adapt_up_seconds = adapt_up_for_budget(frame_budget);
+    double adapt_down_seconds = adapt_down_for_budget(frame_budget);
 
     signal(SIGTERM, handle_terminate);
     signal(SIGINT, handle_terminate);
@@ -373,6 +405,11 @@ int main(int argc, char **argv) {
 
     while (!done) {
         if (terminate_requested) {
+#ifdef MINENANO_AUTO_DEBUG
+            /* The launcher can stop the process at any time; close the report
+               as INCOMPLETE instead of losing it. */
+            if (autodebug.active) autodebug_abort_external(&autodebug, &game);
+#endif
             (void)game_save(&game);
             done = 1;
         }
@@ -429,6 +466,30 @@ int main(int argc, char **argv) {
         if (frame_dt > 0.25f) frame_dt = 0.25f;
         consume_events(poll_fds, input_fds, input_count, &input, frame_dt, &held,
                        &pressed);
+#ifdef MINENANO_AUTO_DEBUG
+        /* Autonomous path: the battery owns the frame from here. Physical
+           input is not required and is otherwise ignored, except for the exit
+           gesture, which stays wired so a human at the device can stop a run
+           without pulling the battery — aborting still writes the partial
+           report first. */
+        if (autodebug.active) {
+            if (pressed & INPUT_EXIT) {
+                autodebug_abort_external(&autodebug, &game);
+                done = 1;
+            }
+            const double autodebug_start = now_seconds();
+            const int autodebug_done =
+                autodebug_frame(&autodebug, &game, &fb, frame_dt);
+            fbdev_present(&fb);
+            /* The battery draws the frame itself; only the pacing is left, so
+               the device does not spin at 100% for the whole battery. */
+            prev_render_seconds = now_seconds() - autodebug_start;
+            if (autodebug_done) done = 1;
+            if (frame_budget > 0.0)
+                sleep_seconds(frame_budget - (now_seconds() - frame_start));
+            continue;
+        }
+#endif
         if (pressed & INPUT_EXIT) done = 1;
 
         /* Fixed-step simulation: a heavy frame loses frames, never physics.
@@ -504,10 +565,8 @@ int main(int argc, char **argv) {
         if (fps_mode != game.settings.fps_limit) {
             fps_mode = game.settings.fps_limit;
             frame_budget = (double)game_frame_seconds(fps_mode);
-            adapt_scale = frame_budget > 0.0
-                              ? frame_budget / ADAPT_REFERENCE_FPS : 1.0;
-            adapt_up_seconds = ADAPT_UP_SECONDS * adapt_scale;
-            adapt_down_seconds = ADAPT_DOWN_SECONDS * adapt_scale;
+            adapt_up_seconds = adapt_up_for_budget(frame_budget);
+            adapt_down_seconds = adapt_down_for_budget(frame_budget);
             adapt.total = 0.0;
             adapt.samples = 0;
         }

@@ -3,14 +3,17 @@
 #include "shapes.h"
 #include "world_sim.h"
 #include "worldgen.h"
-
 #include <math.h>
 #include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
-#if defined(__linux__)
+#ifdef _WIN32
+#define WIN32_LEAN_AND_MEAN
+#define NOMINMAX
+#include <windows.h>
+#else
 #include <unistd.h>   /* sysconf(_SC_PAGESIZE) for the performance overlay */
 #endif
 
@@ -56,7 +59,8 @@ const uint8_t MINENANO_BLOCK_LIST[] = {
     BLOCK_SNOW_LAYER, BLOCK_ICE, BLOCK_SNOW_BLOCK, BLOCK_CACTUS, BLOCK_CLAY,
     BLOCK_SUGAR_CANE, BLOCK_JUKEBOX, BLOCK_FENCE, BLOCK_PUMPKIN,
     BLOCK_NETHERRACK, BLOCK_SOUL_SAND, BLOCK_GLOWSTONE, BLOCK_JACK_O_LANTERN,
-    BLOCK_CAKE, BLOCK_REDSTONE_REPEATER_OFF, BLOCK_TRAPDOOR
+    BLOCK_CAKE, BLOCK_REDSTONE_REPEATER_OFF, BLOCK_TRAPDOOR,
+    BLOCK_NETHER_BRICK
 };
 const int MINENANO_BLOCK_COUNT =
     (int)(sizeof(MINENANO_BLOCK_LIST) / sizeof(MINENANO_BLOCK_LIST[0]));
@@ -223,7 +227,139 @@ const CraftRecipe MINENANO_CRAFT_RECIPES[] = {
      {"IRON LEGS", RECIPE_MATERIAL, ITEM_IRON_LEGGINGS, 1, 1,
       {RM(ITEM_IRON_INGOT, 7)}, {1,1,1, 1,0,1, 1,0,1}},
      {"IRON BOOTS", RECIPE_MATERIAL, ITEM_IRON_BOOTS, 1, 1,
-      {RM(ITEM_IRON_INGOT, 4)}, {0,0,0, 1,0,1, 1,0,1}}
+      {RM(ITEM_IRON_INGOT, 4)}, {0,0,0, 1,0,1, 1,0,1}},
+     /* Flint and steel: one flint beside one ingot, the era's shapeless pair
+        drawn in the top row. Appended last, never inserted. */
+     {"FLINT STEEL", RECIPE_MATERIAL, ITEM_FLINT_AND_STEEL, 1, 2,
+      {RM(ITEM_FLINT, 1), RM(ITEM_IRON_INGOT, 1)}, {1,2,0, 0,0,0, 0,0,0}},
+     /* --- Beta survival completion (appended last, never inserted) ---------
+        Two rules picked this batch. Every ingredient is something the world
+        already yields: leather from cows, diamonds from deep ore, redstone dust
+        from redstone ore, a bow from the string/feather chain, pumpkins from
+        the surface. Every output is a behaviour the program already
+        implements — the leather and diamond pieces carry the same defense and
+        durability tables the iron pieces do, the dispenser has its firing
+        behaviour, the repeater its delay, the detector rail its shape, the
+        jack o'lantern its light — so nothing here is an inert new block.
+        Patterns are the era's, checked against the published Beta recipes:
+        helmet 111/101, leggings 111/101/101, boots 101/101 (the same shapes
+        the iron pieces already use), the detector rail as the rail's iron
+        H with the plate and the dust down the middle column (6 + 1 + 1), the
+        repeater's stone row under torch-dust-torch, the dispenser's cobble
+        ring around bow and dust, and the pumpkin over the torch. */
+     {"LEATHER HELMET", RECIPE_MATERIAL, ITEM_LEATHER_HELMET, 1, 1,
+      {RM(ITEM_LEATHER, 5)}, {1,1,1, 1,0,1, 0,0,0}},
+     {"LEATHER LEGS", RECIPE_MATERIAL, ITEM_LEATHER_LEGGINGS, 1, 1,
+      {RM(ITEM_LEATHER, 7)}, {1,1,1, 1,0,1, 1,0,1}},
+     {"LEATHER BOOTS", RECIPE_MATERIAL, ITEM_LEATHER_BOOTS, 1, 1,
+      {RM(ITEM_LEATHER, 4)}, {0,0,0, 1,0,1, 1,0,1}},
+     {"DIAMOND HELMET", RECIPE_MATERIAL, ITEM_DIAMOND_HELMET, 1, 1,
+      {RM(ITEM_DIAMOND, 5)}, {1,1,1, 1,0,1, 0,0,0}},
+     {"DIAMOND LEGS", RECIPE_MATERIAL, ITEM_DIAMOND_LEGGINGS, 1, 1,
+      {RM(ITEM_DIAMOND, 7)}, {1,1,1, 1,0,1, 1,0,1}},
+     {"DIAMOND BOOTS", RECIPE_MATERIAL, ITEM_DIAMOND_BOOTS, 1, 1,
+      {RM(ITEM_DIAMOND, 4)}, {0,0,0, 1,0,1, 1,0,1}},
+     {"DISPENSER", RECIPE_BLOCK, BLOCK_DISPENSER, 1, 3,
+      {RB(BLOCK_COBBLESTONE, 7), RM(ITEM_BOW, 1), RM(ITEM_REDSTONE_DUST, 1)},
+      {1,1,1, 1,2,1, 1,3,1}},
+     {"REDSTONE REPEATER", RECIPE_BLOCK, BLOCK_REDSTONE_REPEATER_OFF, 1, 3,
+      {RB(BLOCK_STONE, 3), RB(BLOCK_REDSTONE_TORCH_ON, 2),
+       RM(ITEM_REDSTONE_DUST, 1)},
+      {0,0,0, 2,3,2, 1,1,1}},
+     {"DETECTOR RAIL x6", RECIPE_BLOCK, BLOCK_DETECTOR_RAIL, 6, 3,
+      {RM(ITEM_IRON_INGOT, 6), RB(BLOCK_STONE_PRESSURE_PLATE, 1),
+       RM(ITEM_REDSTONE_DUST, 1)},
+      {1,0,1, 1,2,1, 1,3,1}},
+     {"JACK O LANTERN", RECIPE_BLOCK, BLOCK_JACK_O_LANTERN, 1, 2,
+      {RB(BLOCK_PUMPKIN, 1), RB(BLOCK_TORCH, 1)}, {0,1,0, 0,2,0, 0,0,0}},
+     /* --- Gold armor and TNT (appended last, never inserted) ---------------
+        Gold closes the four Beta armor materials: the pieces carry the era's
+        defense (2/5/3/1) and durability (77/112/105/91), between leather and
+        iron the way the era had it. TNT brings the block that had been
+        placeable-but-inert since the catalog landed: flint and steel lights it
+        now, the fuse runs four seconds and the blast tears like the creeper's.
+        The recipe is the era's checkerboard (5 sulphur + 4 sand), the first of
+        the two orientations the recipe pages print. */
+     {"GOLD HELMET", RECIPE_MATERIAL, ITEM_GOLD_HELMET, 1, 1,
+      {RM(ITEM_GOLD_INGOT, 5)}, {1,1,1, 1,0,1, 0,0,0}},
+     {"GOLD CHEST", RECIPE_MATERIAL, ITEM_GOLD_CHESTPLATE, 1, 1,
+      {RM(ITEM_GOLD_INGOT, 8)}, {1,0,1, 1,1,1, 1,1,1}},
+     {"GOLD LEGS", RECIPE_MATERIAL, ITEM_GOLD_LEGGINGS, 1, 1,
+      {RM(ITEM_GOLD_INGOT, 7)}, {1,1,1, 1,0,1, 1,0,1}},
+     {"GOLD BOOTS", RECIPE_MATERIAL, ITEM_GOLD_BOOTS, 1, 1,
+      {RM(ITEM_GOLD_INGOT, 4)}, {0,0,0, 1,0,1, 1,0,1}},
+     {"TNT", RECIPE_BLOCK, BLOCK_TNT, 1, 2,
+      {RM(ITEM_SULPHUR, 5), RB(BLOCK_SAND, 4)}, {1,2,1, 2,1,2, 1,2,1}},
+     /* --- Gold tools and the Beta food/material chain (appended last) -----
+        Gold tools are the era's fast, frail tier (12x, 33 uses). The rest
+        closes obtainability gaps the audit named: brick and snow blocks from
+        their drops, paper/sugar/book/bowl/stew/cake/golden apple from farm
+        and mine, flower and bone dyes, and wool from string. Cake is the one
+        four-ingredient recipe in the catalog; the cost pane already clips
+        ingredient lines safely, so the fourth line fits. */
+     {"GOLD PICKAXE", RECIPE_TOOL, TOOL_OUTPUT(TOOL_PICKAXE, PICKAXE_GOLD), 1, 2,
+      {RM(ITEM_GOLD_INGOT, 3), RM(ITEM_STICK, 2)}, {1,1,1, 0,2,0, 0,2,0}},
+     {"GOLD AXE", RECIPE_TOOL, TOOL_OUTPUT(TOOL_AXE, PICKAXE_GOLD), 1, 2,
+      {RM(ITEM_GOLD_INGOT, 3), RM(ITEM_STICK, 2)}, {1,1,0, 1,2,0, 0,2,0}},
+     {"GOLD SHOVEL", RECIPE_TOOL, TOOL_OUTPUT(TOOL_SHOVEL, PICKAXE_GOLD), 1, 2,
+      {RM(ITEM_GOLD_INGOT, 1), RM(ITEM_STICK, 2)}, {0,1,0, 0,2,0, 0,2,0}},
+     {"GOLD SWORD", RECIPE_TOOL, TOOL_OUTPUT(TOOL_SWORD, PICKAXE_GOLD), 1, 2,
+      {RM(ITEM_GOLD_INGOT, 2), RM(ITEM_STICK, 1)}, {0,1,0, 0,1,0, 0,2,0}},
+     {"GOLD HOE", RECIPE_TOOL, TOOL_OUTPUT(TOOL_HOE, PICKAXE_GOLD), 1, 2,
+      {RM(ITEM_GOLD_INGOT, 2), RM(ITEM_STICK, 2)}, {1,1,0, 0,2,0, 0,2,0}},
+     {"BRICK BLOCK", RECIPE_BLOCK, BLOCK_BRICKS, 1, 1,
+      {RM(ITEM_BRICK, 4)}, {1,1,0, 1,1,0, 0,0,0}},
+     {"SNOW BLOCK", RECIPE_BLOCK, BLOCK_SNOW_BLOCK, 1, 1,
+      {RM(ITEM_SNOWBALL, 4)}, {1,1,0, 1,1,0, 0,0,0}},
+     {"PAPER x3", RECIPE_MATERIAL, ITEM_PAPER, 3, 1,
+      {RB(BLOCK_SUGAR_CANE, 3)}, {1,1,1, 0,0,0, 0,0,0}},
+     {"SUGAR", RECIPE_MATERIAL, ITEM_SUGAR, 1, 1,
+      {RB(BLOCK_SUGAR_CANE, 1)}, {1,0,0, 0,0,0, 0,0,0}},
+     {"BOOK", RECIPE_MATERIAL, ITEM_BOOK, 1, 2,
+      {RM(ITEM_PAPER, 3), RM(ITEM_LEATHER, 1)}, {0,0,0, 1,1,1, 0,2,0}},
+     {"BOWL", RECIPE_MATERIAL, ITEM_BOWL, 1, 1,
+      {RB(BLOCK_PLANKS, 3)}, {0,0,0, 1,0,1, 0,1,0}},
+     {"STEW", RECIPE_MATERIAL, ITEM_STEW, 1, 3,
+      {RM(ITEM_BOWL, 1), RB(BLOCK_BROWN_MUSHROOM, 1),
+       RB(BLOCK_RED_MUSHROOM, 1)},
+      {0,0,0, 1,2,3, 0,0,0}},
+     {"CAKE", RECIPE_BLOCK, BLOCK_CAKE, 1, 4,
+      {RM(ITEM_MILK_BUCKET, 3), RM(ITEM_SUGAR, 2), RM(ITEM_EGG, 1),
+       RM(ITEM_WHEAT, 3)},
+      {1,1,1, 2,3,2, 4,4,4}},
+     {"GOLDEN APPLE", RECIPE_MATERIAL, ITEM_GOLDEN_APPLE, 1, 2,
+      {RM(ITEM_APPLE, 1), RB(BLOCK_GOLD_BLOCK, 8)},
+      {2,2,2, 2,1,2, 2,2,2}},
+     {"ROSE RED", RECIPE_MATERIAL, ITEM_ROSE_RED, 1, 1,
+      {RB(BLOCK_ROSE, 1)}, {0,1,0, 0,0,0, 0,0,0}},
+     {"DANDELION YELLOW", RECIPE_MATERIAL, ITEM_DANDELION_YELLOW, 1, 1,
+      {RB(BLOCK_DANDELION, 1)}, {0,1,0, 0,0,0, 0,0,0}},
+     {"BONEMEAL x3", RECIPE_MATERIAL, ITEM_BONEMEAL, 3, 1,
+      {RM(ITEM_BONE, 1)}, {0,1,0, 0,0,0, 0,0,0}},
+     {"WOOL", RECIPE_BLOCK, BLOCK_WOOL, 1, 1,
+      {RM(ITEM_STRING, 4)}, {1,1,0, 1,1,0, 0,0,0}},
+     {"BOOKSHELF", RECIPE_BLOCK, BLOCK_BOOKSHELF, 1, 2,
+      {RB(BLOCK_PLANKS, 6), RM(ITEM_BOOK, 3)}, {1,1,1, 2,2,2, 1,1,1}},
+     /* Species timber planes into the one plank id: the era kept a stack
+        per species, but every plank here is the same block, so birch and
+        spruce join oak at the bench instead of rotting in the pool. */
+     {"BIRCH PLANKS x4", RECIPE_BLOCK, BLOCK_PLANKS, 4, 1,
+      {RB(BLOCK_BIRCH_WOOD, 1)}, {1,0,0, 0,0,0, 0,0,0}},
+     {"SPRUCE PLANKS x4", RECIPE_BLOCK, BLOCK_PLANKS, 4, 1,
+      {RB(BLOCK_SPRUCE_WOOD, 1)}, {1,0,0, 0,0,0, 0,0,0}},
+     /* Pistons were placeable but never obtainable: the era's bench joins
+        them now, and slimeballs finally have a job — the sticky variant. */
+     {"PISTON", RECIPE_BLOCK, BLOCK_PISTON, 1, 4,
+      {RB(BLOCK_PLANKS, 3), RB(BLOCK_COBBLESTONE, 4),
+       RM(ITEM_IRON_INGOT, 1), RM(ITEM_REDSTONE_DUST, 1)},
+      {1,1,1, 3,2,3, 3,4,3}},
+     {"STICKY PISTON", RECIPE_BLOCK, BLOCK_STICKY_PISTON, 1, 2,
+      {RB(BLOCK_PISTON, 1), RM(ITEM_SLIMEBALL, 1)}, {1,0,0, 0,2,0, 0,0,0}},
+     /* Rideables: a cart wants five ingots in a U, a boat five planks. */
+     {"MINECART", RECIPE_MATERIAL, ITEM_MINECART, 1, 1,
+      {RM(ITEM_IRON_INGOT, 5)}, {1,0,1, 1,1,1, 0,0,0}},
+     {"BOAT", RECIPE_MATERIAL, ITEM_BOAT, 1, 1,
+      {RB(BLOCK_PLANKS, 5)}, {1,0,1, 1,1,1, 0,0,0}}
 };
 const int MINENANO_CRAFT_RECIPE_COUNT =
     (int)(sizeof(MINENANO_CRAFT_RECIPES) / sizeof(MINENANO_CRAFT_RECIPES[0]));
@@ -249,6 +385,12 @@ _Static_assert(MINENANO_CRAFT_RECIPES[CRAFT_RECIPE_DIAMOND_PICK].output_id ==
 _Static_assert(MINENANO_CRAFT_RECIPES[CRAFT_RECIPE_IRON_BLOCK].output_id ==
                    BLOCK_IRON_BLOCK,
                "CRAFT_RECIPE_IRON_BLOCK is not the iron-block row");
+_Static_assert(MINENANO_CRAFT_RECIPES[CRAFT_RECIPE_DETECTOR_RAIL].output_id ==
+                   BLOCK_DETECTOR_RAIL,
+               "CRAFT_RECIPE_DETECTOR_RAIL is not the detector-rail row");
+_Static_assert(MINENANO_CRAFT_RECIPES[CRAFT_RECIPE_LEATHER_HELMET].output_id ==
+                   ITEM_LEATHER_HELMET,
+               "CRAFT_RECIPE_LEATHER_HELMET is not the leather-helmet row");
 _Static_assert(MINENANO_CRAFT_RECIPES[CRAFT_RECIPE_DIAMOND_BLOCK].output_id ==
                    BLOCK_DIAMOND_BLOCK,
                "CRAFT_RECIPE_DIAMOND_BLOCK is not the diamond-block row");
@@ -614,7 +756,8 @@ static const BlockInfo block_info[BLOCK_COUNT] = {
     [BLOCK_BIRCH_WOOD] = {"BIRCH WOOD", 17, BLOCK_FLAG_SOLID | BLOCK_FLAG_PLACEABLE},
     [BLOCK_BIRCH_LEAVES] = {"BIRCH LEAVES", 18, BLOCK_FLAG_SOLID | BLOCK_FLAG_PLACEABLE},
     [BLOCK_SPRUCE_WOOD] = {"SPRUCE WOOD", 17, BLOCK_FLAG_SOLID | BLOCK_FLAG_PLACEABLE},
-    [BLOCK_SPRUCE_LEAVES] = {"SPRUCE LEAVES", 18, BLOCK_FLAG_SOLID | BLOCK_FLAG_PLACEABLE}
+    [BLOCK_SPRUCE_LEAVES] = {"SPRUCE LEAVES", 18, BLOCK_FLAG_SOLID | BLOCK_FLAG_PLACEABLE},
+    [BLOCK_NETHER_BRICK] = {"NETHER BRICK", 112, BLOCK_FLAG_SOLID | BLOCK_FLAG_PLACEABLE}
 };
 
 int game_block_beta_id(uint8_t id) {
@@ -695,6 +838,7 @@ float game_block_hardness(uint8_t id) {
     case BLOCK_COBBLESTONE:
     case BLOCK_MOSSY_COBBLESTONE:
     case BLOCK_BRICKS:
+    case BLOCK_NETHER_BRICK:
     case BLOCK_SANDSTONE:
     case BLOCK_SNOW_BLOCK:
     case BLOCK_NETHERRACK:
@@ -737,6 +881,7 @@ int tool_durability_for(uint8_t tool_kind, uint8_t tier) {
         case PICKAXE_STONE: return PICKAXE_STONE_DURABILITY;
         case PICKAXE_IRON: return PICKAXE_IRON_DURABILITY;
         case PICKAXE_DIAMOND: return PICKAXE_DIAMOND_DURABILITY;
+        case PICKAXE_GOLD: return PICKAXE_GOLD_DURABILITY;
         default: return 0;
     }
 }
@@ -759,6 +904,10 @@ const char *game_tier_name(uint8_t tier) {
         case PICKAXE_STONE: return "STONE";
         case PICKAXE_IRON: return "IRON";
         case PICKAXE_DIAMOND: return "DIAMOND";
+        /* Shears share the number but never reach a tier label: every tier
+           label site checks TOOL_SHEARS first (see game_craft_variant_label
+           and the inventory panes). */
+        case PICKAXE_GOLD: return "GOLD";
         default: return "";
     }
 }
@@ -797,9 +946,9 @@ static uint8_t mining_best_tool(uint8_t block) {
         case BLOCK_DIRT:
         case BLOCK_GRASS:
         case BLOCK_SAND:
-        case BLOCK_SANDSTONE:
         case BLOCK_GRAVEL:
         case BLOCK_CLAY:
+        case BLOCK_SOUL_SAND:
         case BLOCK_FARMLAND:
         case BLOCK_SNOW_LAYER:
         case BLOCK_SNOW_BLOCK:
@@ -824,6 +973,10 @@ float game_mining_seconds(const Game *game, uint8_t id) {
        required tool tier. */
     if (game && game->game_mode == GAME_MODE_CREATIVE) return 0.0f;
     if (hardness == 0.0f) return 0.0f;
+    /* Redstone ore breaks anomalously slowly in the era even with the right
+       pickaxe: no speed table applies to it. */
+    if (id == BLOCK_REDSTONE_ORE || id == BLOCK_LIT_REDSTONE_ORE)
+        return hardness * 5.0f;
     const int equipped =
         game->tool_kind != TOOL_NONE && game->pickaxe_tier != PICKAXE_NONE;
     const int required = mining_required_tier(id);
@@ -834,7 +987,7 @@ float game_mining_seconds(const Game *game, uint8_t id) {
         if (!equipped || game->tool_kind != TOOL_PICKAXE)
             return hardness * 5.0f;
         static const float pick_speed[PICKAXE_TIER_COUNT] = {
-            1.0f, 2.0f, 4.0f, 6.0f, 8.0f};
+            1.0f, 2.0f, 4.0f, 6.0f, 8.0f, 12.0f};
         return hardness * 1.5f / pick_speed[game->pickaxe_tier];
     }
     if (equipped) {
@@ -845,7 +998,7 @@ float game_mining_seconds(const Game *game, uint8_t id) {
         if (game->pickaxe_tier < PICKAXE_TIER_COUNT &&
             mining_best_tool(id) == game->tool_kind) {
             static const float tool_speed[PICKAXE_TIER_COUNT] = {
-                1.0f, 2.0f, 4.0f, 6.0f, 8.0f};
+                1.0f, 2.0f, 4.0f, 6.0f, 8.0f, 12.0f};
             return hardness * 1.5f / tool_speed[game->pickaxe_tier];
         }
     }
@@ -873,7 +1026,11 @@ static const char *const item_names[] = {
     "L.HELMET", "L.CHEST", "L.LEGS", "L.BOOTS",
     "I.HELMET", "I.CHEST", "I.LEGS", "I.BOOTS",
     "D.HELMET", "D.CHEST", "D.LEGS", "D.BOOTS",
-    "EGG", "MILK BKT"
+    "EGG", "MILK BKT", "FLINT STEEL", "GHAST TEAR",
+    "G.HELMET", "G.CHEST", "G.LEGS", "G.BOOTS",
+    "COOKED PK", "CLAY BALL", "BRICK", "SNOWBALL", "SUGAR", "PAPER", "BOOK",
+    "BOWL", "STEW", "SLIMEBALL", "ROSE RED", "DAND YLW", "CACTUS GRN",
+    "BONEMEAL", "GOLD APPLE", "CHARCOAL", "MINECART", "BOAT"
 };
 _Static_assert(sizeof(item_names) / sizeof(item_names[0]) == ITEM_COUNT,
                "item_names must name every ITEM_* in declaration order");
@@ -894,27 +1051,42 @@ const char *game_item_name(uint8_t item_id) {
    tests/test_furnace_labels.c pins every id and the no-catch-all property. */
 const char *game_furnace_slot_label(int slot, uint8_t id) {
     switch (slot) {
-        case 0:   /* INPUT: the block ids furnace_input_valid() accepts. */
+        case 0:   /* INPUT: the ids furnace_input_valid() accepts: blocks by
+                     name, materials by name (pork and clay arrive as items). */
             switch (id) {
                 case BLOCK_IRON_ORE:
                 case BLOCK_GOLD_ORE:
                 case BLOCK_SAND:
                 case BLOCK_COBBLESTONE:
+                case BLOCK_CACTUS:
+                case BLOCK_WOOD:
                     return game_block_name(id);
                 default:
-                    return "";
+                    break;
             }
+            if (id == ITEM_PORK) return game_item_name(ITEM_PORK);
+            if (id == ITEM_CLAY_BALL) return game_item_name(ITEM_CLAY_BALL);
+            return "";
         case 1:   /* FUEL: the ids furnace_fuel_ticks() pays for. That function
                      tests BLOCK_PLANKS before ITEM_STICK and the two share the
                      value 6, so the fuel slot's 6 is planks; the label follows
                      the logic that actually consumed the fuel. */
             if (id == ITEM_COAL) return game_item_name(ITEM_COAL);
+            if (id == ITEM_CHARCOAL) return game_item_name(ITEM_CHARCOAL);
+            if (id == ITEM_LAVA_BUCKET)
+                return game_item_name(ITEM_LAVA_BUCKET);
             if (id == BLOCK_PLANKS) return game_block_name(BLOCK_PLANKS);
             if (id == BLOCK_WOOD) return game_block_name(BLOCK_WOOD);
             return "";
         case 2:   /* OUTPUT: the ids the smelt switch in furnace_tick produces. */
             if (id == ITEM_IRON_INGOT) return game_item_name(ITEM_IRON_INGOT);
             if (id == ITEM_GOLD_INGOT) return game_item_name(ITEM_GOLD_INGOT);
+            if (id == ITEM_COOKED_PORK)
+                return game_item_name(ITEM_COOKED_PORK);
+            if (id == ITEM_BRICK) return game_item_name(ITEM_BRICK);
+            if (id == ITEM_CHARCOAL) return game_item_name(ITEM_CHARCOAL);
+            if (id == ITEM_CACTUS_GREEN)
+                return game_item_name(ITEM_CACTUS_GREEN);
             if (id == BLOCK_GLASS || id == BLOCK_STONE)
                 return game_block_name(id);
             return "";
@@ -937,7 +1109,8 @@ static const char *const status_texts[] = {
     "TOOL BROKE", "BED SPAWN SET", "SLEEPING", "NOT NIGHT YET",
     "BUCKET FILLED", "BUCKET POURED", "ARROW FIRED", "NO ARROWS",
     "CANNOT THROW", "DRANK",
-    "ARMOR EQUIPPED", "NOT ARMOR", "CHEST FULL", "SWITCHED"
+    "ARMOR EQUIPPED", "NOT ARMOR", "ARMOR BROKE", "CHEST FULL", "SWITCHED",
+    "FIRE LIT", "PORTAL LIT", "BARTERED", "TNT LIT"
 };
 _Static_assert(sizeof(status_texts) / sizeof(status_texts[0]) == STATUS_COUNT,
                "status_texts must name every STATUS_* in declaration order");
@@ -967,6 +1140,7 @@ int game_status_is_bad(uint8_t message) {
         case STATUS_NOT_NIGHT:
         case STATUS_NO_ARROWS:
         case STATUS_NOT_ARMOR:
+        case STATUS_ARMOR_BROKE:
         case STATUS_CHEST_FULL:
             return 1;
         default:
@@ -1404,6 +1578,250 @@ static void remove_door_pair(Game *game, int x, int y, int z) {
     (void)game_set_meta(game, x, other, z, 0);
 }
 
+/* Door halves: resolves either aimed half to the lower cell. Returns the
+   door block id, or 0 when the cell is not a door. */
+static uint8_t door_lower_at(Game *game, int x, int y, int z, int *lx, int *ly,
+                             int *lz) {
+    const uint8_t id = game_block(game, x, y, z);
+    if (shape_kind(id) != SHAPE_KIND_DOOR) return 0;
+    uint8_t meta = 0;
+    if (game->world &&
+        world_get_meta(game->world, x, y, z, &meta) == WORLD_ACCESS_OK &&
+        (meta & SHAPE_META_DOOR_UPPER)) {
+        if (y - 1 < 0) return 0;
+        if (shape_kind(game_block(game, x, y - 1, z)) != SHAPE_KIND_DOOR)
+            return 0;
+        *lx = x;
+        *ly = y - 1;
+        *lz = z;
+        return game_block(game, x, y - 1, z);
+    }
+    *lx = x;
+    *ly = y;
+    *lz = z;
+    return id;
+}
+
+/* Sets the OPEN bit on both halves, preserving facing and upper marks. */
+static void door_set_open(Game *game, int lx, int ly, int lz, int open) {
+    for (int half = 0; half < 2; ++half) {
+        const int y = ly + half;
+        if (y < 0 || y >= WORLD_HEIGHT) continue;
+        if (shape_kind(game_block(game, lx, y, lz)) != SHAPE_KIND_DOOR)
+            continue;
+        uint8_t meta = 0;
+        if (game->world &&
+            world_get_meta(game->world, lx, y, lz, &meta) != WORLD_ACCESS_OK)
+            continue;
+        const uint8_t next =
+            open ? (uint8_t)(meta | SHAPE_META_DOOR_OPEN)
+                 : (uint8_t)(meta & (uint8_t)~SHAPE_META_DOOR_OPEN);
+        if (next != meta) {
+            (void)game_set_meta(game, lx, y, lz, next);
+            game->changed_blocks++;
+        }
+    }
+    game_mark_persistent_change(game);
+}
+
+/* Signal level 0-15 at a cell: always-on sources and toggled inputs drive
+   15, wire carries the level the sweep maintains in its low four bits, and
+   a pressed plate drives 15. Exported because the deferred redstone rule
+   (world_sim.c) attenuates through it; game_cell_is_powered is level > 0
+   for the binary devices (doors, pistons, dispensers). */
+static int game_vehicle_on_cell(const Game *game, int x, int y, int z);
+int game_cell_power_level(const Game *game, int x, int y, int z) {
+    if (!game) return 0;
+    const uint8_t id = game_block(game, x, y, z);
+    if (id == BLOCK_REDSTONE_TORCH_ON || id == BLOCK_REDSTONE_REPEATER_ON)
+        return 15;
+    /* Detector rails read their cart live: a hull standing on the cell
+       drives 15, so no sweep state and nothing to persist. */
+    if (id == BLOCK_DETECTOR_RAIL)
+        return game_vehicle_on_cell(game, x, y, z) ? 15 : 0;
+    if (id == BLOCK_LEVER || id == BLOCK_STONE_BUTTON ||
+        id == BLOCK_REDSTONE_WIRE || id == BLOCK_WOOD_PRESSURE_PLATE ||
+        id == BLOCK_STONE_PRESSURE_PLATE) {
+        uint8_t meta = 0;
+        if (!game->world ||
+            world_get_meta(game->world, x, y, z, &meta) != WORLD_ACCESS_OK)
+            return 0;
+        if (id == BLOCK_REDSTONE_WIRE) return meta & 0xFu;
+        return (meta & 0x1u) != 0 ? 15 : 0;
+    }
+    return 0;
+}
+
+/* 1 when the cell is currently delivering power: an always-on source, a
+   toggled lever/button, a pressed plate, or a wire carrying any level.
+   Exported because the deferred redstone rule (world_sim.c) and the door
+   edge share the one definition of "powered". */
+int game_cell_is_powered(const Game *game, int x, int y, int z) {
+    return game_cell_power_level(game, x, y, z) > 0;
+}
+
+/* Redstone edge for doors, owned here because the OPEN bit helpers are
+   static: a powered door opens and an unpowered one closes (either half's
+   neighbours count), the era's rule for both wood and iron — wire does what
+   the hand cannot on iron. */
+void game_door_power_update(Game *game, int x, int y, int z) {
+    if (!game || !game->world) return;
+    int lx = x, ly = y, lz = z;
+    if (door_lower_at(game, x, y, z, &lx, &ly, &lz) == 0) return;
+    if (ly != y) return; /* upper half: the lower cell runs the pair once */
+    static const int nd[6][3] = {{1, 0, 0}, {-1, 0, 0}, {0, 0, 1},
+                                 {0, 0, -1}, {0, 1, 0}, {0, -1, 0}};
+    int powered = 0;
+    for (int half = 0; half < 2 && !powered; ++half) {
+        const int cy = ly + half;
+        if (cy < 0 || cy >= WORLD_HEIGHT) continue;
+        for (int d = 0; d < 6 && !powered; ++d)
+            powered = game_cell_is_powered(game, lx + nd[d][0], cy + nd[d][1],
+                                           lz + nd[d][2]);
+    }
+    uint8_t meta = 0;
+    if (world_get_meta(game->world, lx, ly, lz, &meta) != WORLD_ACCESS_OK)
+        return;
+    const int open = (meta & SHAPE_META_DOOR_OPEN) != 0;
+    if (powered && !open) door_set_open(game, lx, ly, lz, 1);
+    else if (!powered && open) door_set_open(game, lx, ly, lz, 0);
+}
+
+/* Piston arm protocol, in the base meta: bits 0..1 face (0:-z, 1:+x, 2:+z,
+   3:-x, the placement_facing order), bit 0x4 marks the arm out. */
+#define PISTON_META_EXTENDED 0x4u
+
+static void piston_face_dir(int facing, int *dx, int *dz) {
+    *dx = facing == 1 ? 1 : (facing == 3 ? -1 : 0);
+    *dz = facing == 2 ? 1 : (facing == 0 ? -1 : 0);
+}
+
+/* What an arm may shove one cell: solid single-cell blocks only. Tile
+   entities (chest, furnace, dispenser), two-cell doors and beds, the
+   unbreakables and anything not solid stay put — and so does the path when
+   it is not air. One block, never a chain. */
+static int piston_pushable(uint8_t id) {
+    if (!game_block_is_solid(id)) return 0;
+    switch (id) {
+    case BLOCK_BEDROCK:
+    case BLOCK_OBSIDIAN:
+    case BLOCK_CHEST:
+    case BLOCK_FURNACE:
+    case BLOCK_LIT_FURNACE:
+    case BLOCK_DISPENSER:
+    case BLOCK_PISTON:
+    case BLOCK_STICKY_PISTON:
+    case BLOCK_PISTON_HEAD:
+    case BLOCK_MOVING_BLOCK:
+    case BLOCK_LOCKED_CHEST:
+    case BLOCK_BED:
+    case BLOCK_WOOD_DOOR:
+    case BLOCK_IRON_DOOR:
+        return 0;
+    default:
+        return 1;
+    }
+}
+
+/* Breaking an extended base takes its arm with it (the head is unbreakable
+   on its own, so the arm can never strand). */
+static void remove_piston_head(Game *game, int x, int y, int z) {
+    const uint8_t id = game_block(game, x, y, z);
+    if (id != BLOCK_PISTON && id != BLOCK_STICKY_PISTON) return;
+    uint8_t meta = 0;
+    if (!game->world ||
+        world_get_meta(game->world, x, y, z, &meta) != WORLD_ACCESS_OK)
+        return;
+    if ((meta & PISTON_META_EXTENDED) == 0) return;
+    int dx = 0, dz = 0;
+    piston_face_dir((int)(meta & 0x3u), &dx, &dz);
+    if (game_block(game, x + dx, y, z + dz) == BLOCK_PISTON_HEAD) {
+        (void)game_set_block(game, x + dx, y, z + dz, BLOCK_AIR);
+        (void)game_set_meta(game, x + dx, y, z + dz, 0);
+    }
+}
+
+/* Redstone edge for pistons: power extends the arm (shoving one pushable
+   block when the path is air), silence retracts it (sticky drags the block
+   back). Called by the redstone sweep; the tick marks the frame dirty. */
+void game_piston_power_update(Game *game, int x, int y, int z) {
+    if (!game || !game->world) return;
+    const uint8_t id = game_block(game, x, y, z);
+    if (id != BLOCK_PISTON && id != BLOCK_STICKY_PISTON) return;
+    const int sticky = id == BLOCK_STICKY_PISTON;
+    uint8_t meta = 0;
+    if (world_get_meta(game->world, x, y, z, &meta) != WORLD_ACCESS_OK)
+        return;
+    int dx = 0, dz = 0;
+    piston_face_dir((int)(meta & 0x3u), &dx, &dz);
+    const int extended = (meta & PISTON_META_EXTENDED) != 0;
+    static const int nd[6][3] = {{1, 0, 0}, {-1, 0, 0}, {0, 0, 1},
+                                 {0, 0, -1}, {0, 1, 0}, {0, -1, 0}};
+    int powered = 0;
+    for (int d = 0; d < 6 && !powered; ++d)
+        powered = game_cell_is_powered(game, x + nd[d][0], y + nd[d][1],
+                                       z + nd[d][2]);
+    if (powered == extended) return;
+    const int hx = x + dx, hz = z + dz;
+    if (hx < 0 || hx >= WORLD_WIDTH || hz < 0 || hz >= WORLD_DEPTH) return;
+    if (powered) {
+        const uint8_t head = game_block(game, hx, y, hz);
+        if (head != BLOCK_AIR) {
+            uint8_t head_meta = 0;
+            if (!piston_pushable(head)) return;
+            const int px = hx + dx, pz = hz + dz;
+            if (px < 0 || px >= WORLD_WIDTH || pz < 0 || pz >= WORLD_DEPTH)
+                return;
+            if (game_block(game, px, y, pz) != BLOCK_AIR) return;
+            if (world_get_meta(game->world, hx, y, hz, &head_meta) !=
+                WORLD_ACCESS_OK)
+                head_meta = 0;
+            if (game_set_block(game, px, y, pz, head) != WORLD_ACCESS_OK)
+                return;
+            (void)game_set_meta(game, px, y, pz, head_meta);
+        }
+        if (game_set_block(game, hx, y, hz, BLOCK_PISTON_HEAD) !=
+            WORLD_ACCESS_OK)
+            return;
+        (void)game_set_meta(game, hx, y, hz, 0);
+        (void)game_set_meta(game, x, y, z, (uint8_t)(meta | PISTON_META_EXTENDED));
+    } else {
+        (void)game_set_meta(game, x, y, z, (uint8_t)(meta & (uint8_t)~PISTON_META_EXTENDED));
+        if (game_block(game, hx, y, hz) == BLOCK_PISTON_HEAD) {
+            (void)game_set_block(game, hx, y, hz, BLOCK_AIR);
+            (void)game_set_meta(game, hx, y, hz, 0);
+            if (sticky) {
+                const int px = hx + dx, pz = hz + dz;
+                if (px >= 0 && px < WORLD_WIDTH && pz >= 0 &&
+                    pz < WORLD_DEPTH) {
+                    const uint8_t pulled = game_block(game, px, y, pz);
+                    if (piston_pushable(pulled)) {
+                        uint8_t pulled_meta = 0;
+                        if (world_get_meta(game->world, px, y, pz,
+                                           &pulled_meta) != WORLD_ACCESS_OK)
+                            pulled_meta = 0;
+                        if (game_set_block(game, hx, y, hz, pulled) ==
+                            WORLD_ACCESS_OK) {
+                            (void)game_set_meta(game, hx, y, hz, pulled_meta);
+                            (void)game_set_block(game, px, y, pz, BLOCK_AIR);
+                            (void)game_set_meta(game, px, y, pz, 0);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    game->changed_blocks++;
+    game_mark_persistent_change(game);
+}
+
+/* Dispenser storage lives further below (beside the chest pane); the break
+   path above needs it first, so the three helpers are prototyped here. */
+static DispenserEntity *dispenser_at(Game *game, int x, int y, int z,
+                                     int create);
+static void dispenser_remove(Game *game, int x, int y, int z);
+static void dispenser_spill(Game *game, const DispenserEntity *d);
+
 static void item_entities_update(Game *game, float dt) {
     const float px = game->x;
     const float py = game->y - PLAYER_EYE_HEIGHT + 0.5f;
@@ -1510,6 +1928,20 @@ void game_damage(Game *game, int amount) {
             if (reduced < 1) reduced = 1;
             amount = reduced;
         }
+        /* Every damaging hit wears every worn piece by one; at zero the
+           piece breaks off (defense drops with it, before the flash, so a
+           hit that breaks the last piece still shows). */
+        for (int i = 0; i < 4; ++i) {
+            if (game->armor[i] == 0 || game->armor_durability[i] == 0)
+                continue;
+            if (game->armor_durability[i] > 1) {
+                game->armor_durability[i]--;
+            } else {
+                game->armor_durability[i] = 0;
+                game->armor[i] = 0;
+                game_notify(game, STATUS_ARMOR_BROKE);
+            }
+        }
     }
     if (game->health > amount) game->health = (uint8_t)(game->health - amount);
     else game->health = 0;
@@ -1539,16 +1971,33 @@ void game_damage(Game *game, int amount) {
         game->health = MAX_PLAYER_HEALTH;
         game->food = MAX_PLAYER_FOOD;
         game->air_timer = 0.0f;
+        game->burn_timer = 0.0f;
+        game->burn_acc = 0.0f;
+        game->hazard_acc = 0.0f;
         game->grounded = 1;
+        game->vertical_velocity = 0.0f;
+        game->fall_start_y = 0.0f;
+        /* Death unseats the rider: the hull stays where it was, the body
+           wakes on foot. */
+        game->riding = 0;
         /* A bed is the respawn anchor: wake at the bed, not wherever the body
-           fell, if the player ever slept in one. The recovery pass then
-           settles the pose onto real terrain, exactly as a load does. */
+           fell, if the player ever slept in one. Without a bed the era
+           returns to the world spawn, never to the corpse. Either way the
+           destination window streams like a load first: the body may have
+           died an ocean away from where it wakes. */
         if (game->has_bed_spawn) {
             game->x = (float)game->bed_x + 0.5f;
             game->z = (float)game->bed_z + 0.5f;
             game->y = (float)game->bed_y + 1.5f;
+            world_request_window(game->world,
+                                 game->bed_x >> 4, game->bed_z >> 4);
+        } else {
+            world_request_window(game->world, WORLD_CHUNKS_X / 2,
+                                 WORLD_CHUNKS_Z / 2);
+            game->needs_spawn_search = 1;
         }
-        game_recover_player_pose(game);
+        game->needs_pose_recovery = 1;
+        game->world_ready = 0;
         /* A death toast must describe a death: "NEW WORLD" here read as if the
            world had just been created. */
         game_notify(game, STATUS_RESPAWNED);
@@ -1559,14 +2008,44 @@ void game_damage(Game *game, int amount) {
    boot (see platform/rg_nano/audio.h); every harness leaves it NULL and stays
    silent. One call site per event so a sound can never double-fire. */
 static void (*game_audio_cb)(int) = NULL;
+static void (*game_audio_vol_cb)(int, unsigned) = NULL;
 
 void game_set_audio(void (*cb)(int)) {
     game_audio_cb = cb;
 }
 
+void game_set_audio_vol(void (*cb)(int, unsigned)) {
+    game_audio_vol_cb = cb;
+}
+
 static void game_audio(int sound) {
     if (game_audio_cb && sound >= 0 && sound < MINENANO_SOUND_COUNT)
         game_audio_cb(sound);
+}
+
+/* Positional sound: full volume inside 8 blocks, linear falloff to silence
+   at 24, mute beyond. The driver has no mixer, so distance is volume steps
+   on one voice, never panning. Melee-range events use game_audio (full):
+   this is for blasts, shots and struck mobs. Without a volume callback
+   (every harness) it degrades to the full-volume call, which is itself a
+   no-op there. */
+static void game_audio_at(Game *game, int sound, float x, float y, float z) {
+    if (!game) return;
+    if (sound < 0 || sound >= MINENANO_SOUND_COUNT) return;
+    const float dx = x - game->x, dy = y - game->y, dz = z - game->z;
+    const float d2 = dx * dx + dy * dy + dz * dz;
+    if (d2 >= 24.0f * 24.0f) return;
+    if (d2 <= 8.0f * 8.0f || !game_audio_vol_cb) {
+        game_audio(sound);
+        return;
+    }
+    const float d = sqrtf(d2);
+    const unsigned vol = (unsigned)(255.0f * (24.0f - d) / 16.0f);
+    game_audio_vol_cb(sound, vol > 255u ? 255u : vol);
+}
+
+void game_play_sound_at(Game *game, int sound, float x, float y, float z) {
+    game_audio_at(game, sound, x, y, z);
 }
 
 /* Break and step read differently by material: timber thuds, sand hisses,
@@ -1624,6 +2103,16 @@ static int mob_world_solid(void *ctx, int x, int y, int z) {
     const WorldAccess access = world_get_block(game->world, x, y, z, &id);
     if (access != WORLD_ACCESS_OK) return 2;
     return game_block_is_solid(id) ? 1 : 0;
+}
+
+/* Water test for the mob pool: bodies float and land soft in the drink. */
+static int game_mob_water(void *ctx, int x, int y, int z) {
+    const Game *game = (const Game *)ctx;
+    uint8_t id = BLOCK_AIR;
+    if (!game || !game->world) return 0;
+    if (world_get_block(game->world, x, y, z, &id) != WORLD_ACCESS_OK)
+        return 0;
+    return id == BLOCK_WATER || id == BLOCK_FLOWING_WATER;
 }
 
 /* Exact clearance for one mobile body box: a full cube blocks its whole cell,
@@ -1746,12 +2235,67 @@ static void game_mob_drop(void *ctx, uint8_t mob_kind, float x, float y,
         const uint8_t count = (uint8_t)((roll >> 8) % 3u);
         if (count > 0)
             game_spawn_item(game, RECIPE_MATERIAL, ITEM_STRING, count, x, y, z);
+    } else if (mob_kind == MOB_KIND_GHAST) {
+        /* Gunpowder plus the tear itself: sulphur flies 0-2 like the
+           creeper's share, and a tear falls 0-1 beside it. */
+        const uint8_t powder = (uint8_t)((roll >> 8) % 3u);
+        if (powder > 0)
+            game_spawn_item(game, RECIPE_MATERIAL, ITEM_SULPHUR, powder, x, y,
+                            z);
+        if (((roll >> 16) % 2u) == 0u)
+            game_spawn_item(game, RECIPE_MATERIAL, ITEM_GHAST_TEAR, 1, x, y,
+                            z);
+    } else if (mob_kind == MOB_KIND_ZOMBIE_PIGMAN) {
+        /* Gold, rarely: one ingot in eight kills, deterministic per spot. */
+        if (((roll >> 8) % 8u) == 0u)
+            game_spawn_item(game, RECIPE_MATERIAL, ITEM_GOLD_INGOT, 1, x, y,
+                            z);
+    } else if (mob_kind == MOB_KIND_SLIME_SMALL) {
+        const uint8_t count = (uint8_t)((roll >> 8) % 3u);
+        if (count > 0)
+            game_spawn_item(game, RECIPE_MATERIAL, ITEM_SLIMEBALL, count, x,
+                            y, z);
+    } else if (mob_kind == MOB_KIND_SLIME_BIG) {
+        /* Big slimes split instead of dropping; the small ones pay. */
     }
 }
 
-/* A skeleton's arrow: the projectile lives here because the arrow pool, the
-   flight and the player hit-test do. It leaves from the skeleton's eye toward
-   the player's feet-box centre, with the same ballistics as the player's own
+/* A ghast's fireball: straight, slow and burning. It leaves the mouth
+   toward where the player stood, flies level (no drop — it is not an
+   arrow), and bursts on terrain, flesh or the player: the terrain half
+   reuses the creeper's tear, the flesh half is game_damage in blast
+   radius, and the voice is the blast at distance. */
+static void game_mob_fireball(void *ctx, float x, float y, float z, float tx,
+                              float ty, float tz) {
+    Game *game = (Game *)ctx;
+    if (!game) return;
+    for (int i = 0; i < ARROW_LIMIT; ++i) {
+        if (game->arrows[i].alive) continue;
+        ArrowEntity *a = &game->arrows[i];
+        float dx = tx - x, dy = ty - y, dz = tz - z;
+        const float len = sqrtf(dx * dx + dy * dy + dz * dz);
+        if (!(len > 0.1f)) return;
+        dx /= len;
+        dy /= len;
+        dz /= len;
+        const float speed = 10.0f;
+        a->x = x;
+        a->y = y;
+        a->z = z;
+        a->vx = dx * speed;
+        a->vy = dy * speed;
+        a->vz = dz * speed;
+        a->age = 0.0f;
+        a->hostile = 1;
+        a->projectile = PROJECTILE_FIREBALL;
+        a->alive = 1;
+        game_audio_at(game, MINENANO_SOUND_SHOOT, x, y, z);
+        return;
+    }
+}
+/* A skeleton’s arrow: the projectile lives here because the arrow pool, the
+   flight and the player hit-test do. It leaves from the skeleton’s eye toward
+   the player’s feet-box centre, with the same ballistics as the player’s own
    shots (14 m/s² drop, substepped collision), so a shot over a cliff lands
    short and a shot at the floor hits the floor. */
 static void game_mob_shot(void *ctx, float x, float y, float z, float tx,
@@ -1781,8 +2325,42 @@ static void game_mob_shot(void *ctx, float x, float y, float z, float tx,
         a->hostile = 1;
         a->projectile = PROJECTILE_MOB_ARROW;
         a->alive = 1;
+        game_audio_at(game, MINENANO_SOUND_SHOOT, x, y, z);
         return;
     }
+}
+
+/* A creeper's fuse lighting: hissed positionally so a close creeper warns
+   before it tears the terrain out. The blast itself still plays through
+   game_mob_explode. */
+static void game_mob_fuse(void *ctx, float x, float y, float z) {
+    Game *game = (Game *)ctx;
+    if (!game) return;
+    game_audio_at(game, MINENANO_SOUND_FUSE, x, y, z);
+}
+
+/* Lights a TNT block: the fuse starts and the block is left standing where it
+   is. Refused (0) when the cell is not TNT, when it is already lit, or when
+   every fuse slot is taken — the caller reports the refusal and the flint is
+   not spent. */
+static int tnt_prime(Game *game, int x, int y, int z) {
+    if (!game || !game->world) return 0;
+    if (game_block(game, x, y, z) != BLOCK_TNT) return 0;
+    for (int i = 0; i < PRIMED_TNT_LIMIT; ++i) {
+        PrimedTnt *p = &game->primed_tnt[i];
+        if (p->fuse <= 0.0f) continue;
+        if (p->x == x && p->y == y && p->z == z) return 0;   /* already lit */
+    }
+    for (int i = 0; i < PRIMED_TNT_LIMIT; ++i) {
+        PrimedTnt *p = &game->primed_tnt[i];
+        if (p->fuse > 0.0f) continue;
+        p->x = x;
+        p->y = y;
+        p->z = z;
+        p->fuse = TNT_FUSE_SECONDS;
+        return 1;
+    }
+    return 0;   /* fuse pool full: nothing lit, nothing spent */
 }
 
 /* A creeper's blast tears the terrain out. The hole is a sphere around the
@@ -1809,6 +2387,13 @@ static void game_mob_explode(void *ctx, float x, float y, float z,
                 const int bx = cx + dx, by = cy + dy, bz = cz + dz;
                 if (by < 0 || by >= WORLD_HEIGHT) continue;
                 const uint8_t id = game_block(game, bx, by, bz);
+                /* A blast lights TNT instead of erasing it: a chain is one
+                   fuse per block and Beta's behaviour, and it costs nothing
+                   more than the ordinary tear below. */
+                if (id == BLOCK_TNT) {
+                    (void)tnt_prime(game, bx, by, bz);
+                    continue;
+                }
                 if (id == BLOCK_AIR || id == BLOCK_BEDROCK ||
                     !game_block_is_solid(id))
                     continue;
@@ -1826,8 +2411,50 @@ static void game_mob_explode(void *ctx, float x, float y, float z,
         }
     }
     if (touched) {
+        game_audio_at(game, MINENANO_SOUND_EXPLODE, x, y, z);
         game->changed_blocks++;
         game_mark_persistent_change(game);
+    }
+}
+
+/* Ages the lit fuses and lets each blast go when its four seconds are up. The
+   block is still there to blow up unless it was mined meanwhile, in which case
+   the block that vanished cancels its own blast instead of detonating air. */
+static void tnt_tick(Game *game, float dt) {
+    if (!game || !game->world || dt <= 0.0f) return;
+    for (int i = 0; i < PRIMED_TNT_LIMIT; ++i) {
+        PrimedTnt *p = &game->primed_tnt[i];
+        if (p->fuse <= 0.0f) continue;
+        p->fuse -= dt;
+        if (p->fuse > 0.0f) continue;
+        p->fuse = 0.0f;
+        if (game_block(game, p->x, p->y, p->z) != BLOCK_TNT) continue;
+        const float cx = (float)p->x + 0.5f;
+        const float cy = (float)p->y + 0.5f;
+        const float cz = (float)p->z + 0.5f;
+        /* Remove the charge first: the blast below re-lights any TNT it
+           touches (the chain), so leaving the detonating block in place
+           would re-prime itself and never clear. */
+        if (game_set_block(game, p->x, p->y, p->z, BLOCK_AIR) ==
+            WORLD_ACCESS_OK) {
+            (void)game_set_meta(game, p->x, p->y, p->z, 0);
+            game->changed_blocks++;
+            game_mark_persistent_change(game);
+        }
+        game_mob_explode(game, cx, cy, cz, TNT_BLAST_RADIUS);
+        /* TNT, unlike a creeper, is the player's own device: standing next to
+           it hurts. Same falloff shape as the ghast's burst, with TNT's own
+           radius and cap — point blank hits for 14. */
+        const float pdx = cx - game->x;
+        const float pdy = cy - (game->y - 1.0f);
+        const float pdz = cz - game->z;
+        const float pd = sqrtf(pdx * pdx + pdy * pdy + pdz * pdz);
+        const float blast = TNT_BLAST_RADIUS + 2.5f;
+        if (pd < blast) {
+            int dmg = (int)(14.0f * (1.0f - pd / blast)) + 1;
+            if (dmg > 14) dmg = 14;
+            game_damage(game, dmg);
+        }
     }
 }
 
@@ -1841,6 +2468,10 @@ static MobObserver game_mob_observer(Game *game) {
     obs.shot_ctx = game;
     obs.explode = game_mob_explode;
     obs.explode_ctx = game;
+    obs.fireball = game_mob_fireball;
+    obs.fireball_ctx = game;
+    obs.fuse = game_mob_fuse;
+    obs.fuse_ctx = game;
     return obs;
 }
 /* Night follows the renderer's sun exactly: sky.c builds the sun direction
@@ -1853,6 +2484,451 @@ static int game_is_night(const Game *game) {
     return sinf(angle) < -0.05f;
 }
 
+/* Light byte for the spawn rules and sunburn ((sky << 4) | block, -1 when
+   the column is not resident: an unreadable cell never refuses). */
+static int game_mob_light(void *ctx, int x, int y, int z) {
+    const Game *game = (const Game *)ctx;
+    uint8_t byte = 0;
+    if (!game || !game->world ||
+        world_get_light(game->world, x, y, z, &byte) != WORLD_ACCESS_OK)
+        return -1;
+    return (int)byte;
+}
+
+/* Biome id for the pasture rule (-1 when the column is not resident). */
+static int game_mob_biome(void *ctx, int x, int z) {
+    const Game *game = (const Game *)ctx;
+    uint8_t biome = 0;
+    if (!game || !game->world ||
+        world_get_biome(game->world, x, z, &biome) != WORLD_ACCESS_OK)
+        return -1;
+    return (int)biome;
+}
+
+/* --- The Nether: portal frames, ignition and travel ------------------ */
+
+/* Nether generation identity: the overworld seed xored (stable, distinct)
+   under its own generator version, so region records stamped by one
+   dimension read back as missing in the other. */
+#define NETHER_PORTAL_TIME 4.0f
+
+static uint32_t nether_seed(const Game *game) {
+    return game->seed ^ NETHER_SEED_XOR;
+}
+
+/* Is (x, y, z) inside the 2x3 interior of a valid 4x5 obsidian frame?
+   Orientation 0: the interior spans x (portal faces +-z); 2: it spans z
+   (faces +-x). The full 14-cell ring must be obsidian; the interior must
+   be air or portal already. Six placements cover every cell of the 2x3. */
+static int portal_frame_origin(Game *game, int x, int y, int z, int *ox,
+                               int *oy, int *oz, int *axis) {
+    static const int QX[6] = {-1, -1, -1, 0, 0, 0};
+    static const int QY[6] = {-2, -1, 0, -2, -1, 0};
+    for (int a = 0; a < 2; ++a) {
+        const int along_x = a == 0;
+        for (int c = 0; c < 6; ++c) {
+            const int px = x + (along_x ? QX[c] : 0);
+            const int py = y + QY[c];
+            const int pz = z + (along_x ? 0 : QX[c]);
+            int ok = 1;
+            for (int iy = 0; iy < 3 && ok; ++iy) {
+                for (int ix = 0; ix < 2 && ok; ++ix) {
+                    const int cx = px + (along_x ? ix : 0);
+                    const int cz = pz + (along_x ? 0 : ix);
+                    const uint8_t id = game_block(game, cx, py + iy, cz);
+                    if (id != BLOCK_AIR && id != BLOCK_NETHER_PORTAL)
+                        ok = 0;
+                }
+            }
+            if (!ok) continue;
+            for (int ry = -1; ry <= 3 && ok; ++ry) {
+                for (int rx = -1; rx <= 2 && ok; ++rx) {
+                    const int edge =
+                        ry == -1 || ry == 3 || rx == -1 || rx == 2;
+                    if (!edge) continue;
+                    const int cx = px + (along_x ? rx : 0);
+                    const int cz = pz + (along_x ? 0 : rx);
+                    if (game_block(game, cx, py + ry, cz) != BLOCK_OBSIDIAN)
+                        ok = 0;
+                }
+            }
+            if (!ok) continue;
+            *ox = px;
+            *oy = py;
+            *oz = pz;
+            *axis = along_x ? 0 : 2;
+            return 1;
+        }
+    }
+    return 0;
+}
+
+/* Flint struck inside a valid frame lights the crossing: the 2x3 fills
+   with portal. Returns 1 on ignition (the steel spends). */
+static int portal_ignite(Game *game, int x, int y, int z) {
+    int ox = 0, oy = 0, oz = 0, axis = 0;
+    if (!portal_frame_origin(game, x, y, z, &ox, &oy, &oz, &axis))
+        return 0;
+    const int along_x = axis == 0;
+    for (int iy = 0; iy < 3; ++iy) {
+        for (int ix = 0; ix < 2; ++ix) {
+            const int cx = ox + (along_x ? ix : 0);
+            const int cz = oz + (along_x ? 0 : ix);
+            if (game_set_block(game, cx, oy + iy, cz, BLOCK_NETHER_PORTAL) ==
+                WORLD_ACCESS_OK)
+                (void)game_set_meta(game, cx, oy + iy, cz, 0);
+        }
+    }
+    game->changed_blocks++;
+    game_mark_persistent_change(game);
+    game_notify(game, STATUS_PORTAL_LIT);
+    return 1;
+}
+
+/* The flint hook: a strike inside obsidian lights the crossing instead of
+   a fire. Called before the fire rule in use_flint. */
+static int try_portal_ignite(Game *game, int x, int y, int z) {
+    return portal_ignite(game, x, y, z);
+}
+
+/* --- Dimension travel ------------------------------------------------- */
+
+/* The linked portal network: every crossing records where it left and where
+   it landed, and the next crossing reuses a recorded twin (or a standing
+   frame near the mapped point) instead of building a fresh arrival ring.
+   Links are waypoints, not blocks: mining a frame out leaves its record,
+   and the next crossing then builds again at the mapped point. */
+static int portal_link_find_ow(const Game *game, int ox, int oz) {
+    if (!game) return -1;
+    for (int i = 0; i < game->portal_link_count; ++i) {
+        if (game->portal_links[i].ox == ox && game->portal_links[i].oz == oz)
+            return i;
+    }
+    return -1;
+}
+
+static int portal_link_find_ne(const Game *game, int nx, int nz) {
+    if (!game) return -1;
+    for (int i = 0; i < game->portal_link_count; ++i) {
+        if (game->portal_links[i].nx == nx && game->portal_links[i].nz == nz)
+            return i;
+    }
+    return -1;
+}
+
+static void portal_link_record(Game *game, int ox, int oy, int oz, int nx,
+                               int ny, int nz) {
+    if (!game) return;
+    const int by_ow = portal_link_find_ow(game, ox, oz);
+    if (by_ow >= 0) {
+        game->portal_links[by_ow].nx = (int16_t)nx;
+        game->portal_links[by_ow].ny = (int16_t)ny;
+        game->portal_links[by_ow].nz = (int16_t)nz;
+        return;
+    }
+    const int by_ne = portal_link_find_ne(game, nx, nz);
+    if (by_ne >= 0) {
+        game->portal_links[by_ne].ox = (int16_t)ox;
+        game->portal_links[by_ne].oy = (int16_t)oy;
+        game->portal_links[by_ne].oz = (int16_t)oz;
+        return;
+    }
+    if (game->portal_link_count < PORTAL_LINK_LIMIT) {
+        PortalLink *link = &game->portal_links[game->portal_link_count++];
+        link->ox = (int16_t)ox;
+        link->oy = (int16_t)oy;
+        link->oz = (int16_t)oz;
+        link->nx = (int16_t)nx;
+        link->ny = (int16_t)ny;
+        link->nz = (int16_t)nz;
+        return;
+    }
+    /* Full: evict the link whose overworld end is farthest from the new
+       one. Deterministic, and the active region keeps its twins. */
+    int victim = 0, best = -1;
+    for (int i = 0; i < PORTAL_LINK_LIMIT; ++i) {
+        const int dx = (int)game->portal_links[i].ox - ox;
+        const int dz = (int)game->portal_links[i].oz - oz;
+        const int d2 = dx * dx + dz * dz;
+        if (d2 > best) {
+            best = d2;
+            victim = i;
+        }
+    }
+    game->portal_links[victim].ox = (int16_t)ox;
+    game->portal_links[victim].oy = (int16_t)oy;
+    game->portal_links[victim].oz = (int16_t)oz;
+    game->portal_links[victim].nx = (int16_t)nx;
+    game->portal_links[victim].ny = (int16_t)ny;
+    game->portal_links[victim].nz = (int16_t)nz;
+}
+
+/* Finds a lit portal frame near (cx, cy, cz): sweeps a cube for a portal
+   cell and validates the frame it belongs to. Reports the 2x3 interior
+   origin (feet cell). One crossing per trip, never per frame. */
+static int portal_find_frame(Game *game, int cx, int cy, int cz,
+                             int *ox, int *oy, int *oz) {
+    if (!game || !game->world) return 0;
+    for (int dy = 0; dy <= WORLD_HEIGHT; ++dy) {
+        for (int side = -1; side <= 1; side += 2) {
+            const int y = cy + side * dy;
+            if (side < 0 && dy == 0) continue;
+            if (y < 1 || y >= WORLD_HEIGHT - 3) continue;
+            for (int dx = -PORTAL_LINK_RANGE; dx <= PORTAL_LINK_RANGE; ++dx) {
+                for (int dz = -PORTAL_LINK_RANGE; dz <= PORTAL_LINK_RANGE;
+                     ++dz) {
+                    const int x = cx + dx, z = cz + dz;
+                    if (x < 1 || x >= WORLD_WIDTH - 1 || z < 1 ||
+                        z >= WORLD_DEPTH - 1)
+                        continue;
+                    if (game_block(game, x, y, z) != BLOCK_NETHER_PORTAL)
+                        continue;
+                    int fx = 0, fy = 0, fz = 0, axis = 0;
+                    if (portal_frame_origin(game, x, y, z, &fx, &fy, &fz,
+                                            &axis)) {
+                        *ox = fx;
+                        *oy = fy;
+                        *oz = fz;
+                        return 1;
+                    }
+                }
+            }
+        }
+    }
+    return 0;
+}
+
+/* Streams the destination window around a chunk and drains it, like every
+   crossing and load does. Factored out so both directions share the exact
+   same wait. ERROR is a failure event, not a halt: the drain only stops on
+   READY (parked holes stay gate-held; the live loop keeps streaming). */
+static void portal_drain_window(Game *game, int tx, int tz) {
+    world_request_window(game->world, tx >> 4, tz >> 4);
+    for (int i = 0; i < 100000; ++i) {
+        const WorldStepResult result = game_load_progress(game);
+        if (result == WORLD_STEP_READY)
+            break;
+    }
+}
+
+/* Portal rock is passable: a crossing that lands in a standing frame stops
+   inside it instead of climbing onto the roof. Anything else solid still
+   pushes the arrival up to the first breathable pair. */
+static int portal_breathable(uint8_t id) {
+    return id == BLOCK_AIR || id == BLOCK_NETHER_PORTAL;
+}
+
+/* Rises (tx, ty, tz) to the first breathable pair instead of
+   materializing inside rock. A standing frame keeps its traveller. */
+static void portal_land_above_rock(Game *game, int *ty, int tx, int tz) {
+    while (*ty < WORLD_HEIGHT - 3 &&
+           (!portal_breathable(game_block(game, tx, *ty, tz)) ||
+            !portal_breathable(game_block(game, tx, *ty + 1, tz))))
+        ++(*ty);
+}
+
+/* Integer floor division by 8 for the 8:1 overworld:nether map (C truncation
+   rounds the wrong way below zero). */
+static int div8_floor(int v) {
+    return v >= 0 ? v / 8 : -((-v + 7) / 8);
+}
+
+/* Nether arrival ground: topmost solid cell with room, scanning 120..8.
+   Below 40 (lava lakes) or nothing found, the crossing builds a floating
+   obsidian pad at 64 instead of diving (*pad_needed set). Returns the
+   ground cell y the ring bottom row overwrites. */
+static int nether_ground_y(Game *game, int tx, int tz, int *pad_needed) {
+    for (int y = 120; y >= 8; --y) {
+        if (!game_block_is_solid(game_block(game, tx, y, tz))) continue;
+        if (game_block(game, tx, y + 1, tz) != BLOCK_AIR) continue;
+        if (game_block(game, tx, y + 2, tz) != BLOCK_AIR) continue;
+        if (y >= 40) {
+            *pad_needed = 0;
+            return y;
+        }
+        break;
+    }
+    *pad_needed = 1;
+    return 63;
+}
+
+/* Builds the arrival: 4x5 obsidian ring (interior 2 wide in x, 3 tall),
+   interior forced air, plus a 5x5 pad under a floating ring. gy is the
+   ground cell (ring bottom row overwrites it into an obsidian floor). */
+static void nether_build_arrival(Game *game, int tx, int gy, int tz,
+                                 int pad_needed) {
+    if (pad_needed) {
+        for (int dx = -2; dx <= 2; ++dx)
+            for (int dz = -2; dz <= 2; ++dz) {
+                if (game_set_block(game, tx + dx, 63, tz + dz,
+                                   BLOCK_OBSIDIAN) == WORLD_ACCESS_OK)
+                    (void)game_set_meta(game, tx + dx, 63, tz + dz, 0);
+            }
+    }
+    for (int ry = 0; ry <= 4; ++ry) {
+        for (int rx = -1; rx <= 2; ++rx) {
+            const int edge = ry == 0 || ry == 4 || rx == -1 || rx == 2;
+            if (!edge) continue;
+            if (game_set_block(game, tx + rx, gy + ry, tz, BLOCK_OBSIDIAN) ==
+                WORLD_ACCESS_OK)
+                (void)game_set_meta(game, tx + rx, gy + ry, tz, 0);
+        }
+    }
+    for (int iy = 1; iy <= 3; ++iy)
+        for (int ix = 0; ix <= 1; ++ix)
+            if (game_block(game, tx + ix, gy + iy, tz) != BLOCK_BEDROCK) {
+                if (game_set_block(game, tx + ix, gy + iy, tz,
+                                   BLOCK_NETHER_PORTAL) == WORLD_ACCESS_OK)
+                    (void)game_set_meta(game, tx + ix, gy + iy, tz, 0);
+            }
+    game->changed_blocks++;
+    game_mark_persistent_change(game);
+}
+
+/* Crosses to the other dimension. Saves first (the checkpoint and the
+   column flush the swap would otherwise drop), re-keys regions, retargets
+   generation, re-streams, places the body, saves again under the new
+   identity. Mobs do not cross: both sides unload on travel. */
+static void game_travel_dimension(Game *game) {
+    if (!game || !game->world) return;
+    if (!game_save(game)) return;
+    if (game->dimension == 0) {
+        const int rx = minenano_floorf(game->x);
+        const int ry = minenano_floorf(game->y - PLAYER_EYE_HEIGHT);
+        const int rz = minenano_floorf(game->z);
+        /* The legacy return cell is always refreshed: a manifest without
+           links still finds its way back. */
+        game->return_x = (int16_t)rx;
+        game->return_y = (int16_t)ry;
+        game->return_z = (int16_t)rz;
+        int tx, ty, tz;
+        const int known = portal_link_find_ow(game, rx, rz);
+        if (known >= 0) {
+            /* A recorded twin: cross straight into it, no scan, no build. */
+            tx = game->portal_links[known].nx;
+            ty = game->portal_links[known].ny;
+            tz = game->portal_links[known].nz;
+        } else {
+            tx = div8_floor(rx);
+            tz = div8_floor(rz);
+        }
+        if (tx < 8) tx = 8;
+        if (tz < 8) tz = 8;
+        if (tx > WORLD_WIDTH - 8) tx = WORLD_WIDTH - 8;
+        if (tz > WORLD_DEPTH - 8) tz = WORLD_DEPTH - 8;
+        const uint32_t seed = nether_seed(game);
+        game_note_region_key(seed, MINENANO_NETHER_VERSION);
+        world_retarget(game->world, seed, MINENANO_NETHER_VERSION,
+                       worldgen_nether_callback, NULL, worldgen_biome_at);
+        game->dimension = -1;
+        portal_drain_window(game, tx, tz);
+        if (known < 0) {
+            /* No twin: adopt a standing frame near the mapped point, and
+               only build a fresh arrival ring when none stands. */
+            int fx = 0, fy = 0, fz = 0;
+            if (portal_find_frame(game, tx, 64, tz, &fx, &fy, &fz)) {
+                tx = fx;
+                ty = fy;
+                tz = fz;
+            } else {
+                int pad_needed = 0;
+                const int gy = nether_ground_y(game, tx, tz, &pad_needed);
+                nether_build_arrival(game, tx, gy, tz, pad_needed);
+                ty = gy + 1;
+            }
+        }
+        portal_land_above_rock(game, &ty, tx, tz);
+        portal_link_record(game, rx, ry, rz, tx, ty, tz);
+        game->x = (float)tx + 0.5f;
+        game->y = (float)ty + PLAYER_EYE_HEIGHT;
+        game->z = (float)tz + 0.5f;
+    } else {
+        const int rx = minenano_floorf(game->x);
+        const int ry = minenano_floorf(game->y - PLAYER_EYE_HEIGHT);
+        const int rz = minenano_floorf(game->z);
+        int tx, ty, tz;
+        const int known = portal_link_find_ne(game, rx, rz);
+        if (known >= 0) {
+            tx = game->portal_links[known].ox;
+            ty = game->portal_links[known].oy;
+            tz = game->portal_links[known].oz;
+        } else {
+            tx = rx * 8;
+            ty = ry;
+            tz = rz * 8;
+        }
+        if (tx < 1) tx = 1;
+        if (tz < 1) tz = 1;
+        if (tx > WORLD_WIDTH - 2) tx = WORLD_WIDTH - 2;
+        if (tz > WORLD_DEPTH - 2) tz = WORLD_DEPTH - 2;
+        if (ty < 1) ty = 1;
+        if (ty > WORLD_HEIGHT - 4) ty = WORLD_HEIGHT - 4;
+        game_note_region_key(game->seed, MINENANO_WORLDGEN_VERSION);
+        world_retarget(game->world, game->seed, MINENANO_WORLDGEN_VERSION,
+                       worldgen_generate_section_callback, NULL,
+                       worldgen_biome_at);
+        game->dimension = 0;
+        portal_drain_window(game, tx, tz);
+        if (known < 0) {
+            /* Adopt a standing frame near the mapped point; the recorded
+               return cell is the last resort, never the first answer. */
+            int fx = 0, fy = 0, fz = 0;
+            if (portal_find_frame(game, tx, ty, tz, &fx, &fy, &fz)) {
+                tx = fx;
+                ty = fy;
+                tz = fz;
+            } else {
+                tx = (int)game->return_x;
+                ty = (int)game->return_y;
+                tz = (int)game->return_z;
+                if (tx < 1) tx = 1;
+                if (tz < 1) tz = 1;
+                if (tx > WORLD_WIDTH - 2) tx = WORLD_WIDTH - 2;
+                if (tz > WORLD_DEPTH - 2) tz = WORLD_DEPTH - 2;
+                if (ty < 1) ty = 1;
+                if (ty > WORLD_HEIGHT - 4) ty = WORLD_HEIGHT - 4;
+            }
+        }
+        /* The exit frame may be mined out: rise to the first breathable
+           pair instead of materializing inside rock. Portal rock counts as
+           breathable, so a standing frame keeps its traveller instead of
+           climbing him onto the roof. */
+        portal_land_above_rock(game, &ty, tx, tz);
+        portal_link_record(game, tx, ty, tz, rx, ry, rz);
+        game->x = (float)tx + 0.5f;
+        game->y = (float)ty + PLAYER_EYE_HEIGHT;
+        game->z = (float)tz + 0.5f;
+    }
+    game->portal_timer = 0.0f;
+    game->vertical_velocity = 0.0f;
+    game->grounded = 1;
+    mobs_init(&game->mobs, game->seed);
+    game->mobs.nether = game->dimension == -1 ? 1 : 0;
+    game_recover_player_pose(game);
+    /* The crossing lands with a whoosh on arrival, not while charging:
+       the 4-second charge itself stays silent. */
+    game_audio(MINENANO_SOUND_PORTAL);
+    (void)game_save(game);
+}
+
+/* Standing inside portal rock charges the crossing: 4 continuous seconds.
+   Anything else (or a hop between frames) restarts it. */
+static void game_update_portal(Game *game, float dt) {
+    if (!game || !game->world) return;
+    const int fx = minenano_floorf(game->x);
+    const int fy = minenano_floorf(game->y - PLAYER_EYE_HEIGHT + 0.2f);
+    const int fz = minenano_floorf(game->z);
+    if (game_block(game, fx, fy, fz) == BLOCK_NETHER_PORTAL) {
+        game->portal_timer += dt;
+        if (game->portal_timer >= NETHER_PORTAL_TIME) {
+            game->portal_timer = 0.0f;
+            game_travel_dimension(game);
+        }
+        return;
+    }
+    game->portal_timer = 0.0f;
+}
+
 /* One mob step per play frame: hostile contact damage routes through
    game_damage (so creative stays invincible and death respawns), and nothing
    else about the player changes here. */
@@ -1861,15 +2937,197 @@ static void game_update_mobs(Game *game, float dt) {
     /* The cell test serves the spawn surface and the fallback; the exact box
        test is what makes partial shapes collide as their own volume. */
     const MobTerrain terrain = {mob_world_solid, game, game_mob_box_free,
-                                game};
+                                game, game_mob_light, game, game_mob_biome,
+                                game, game_mob_water, game};
+    /* The pool mirrors the dimension (nether roster) and the Nether has no
+       day: down there it is always night for spawning and despawn. */
+    game->mobs.nether = game->dimension == -1 ? 1 : 0;
     const int hurt = mobs_update(&game->mobs, dt, game->x, game->y, game->z,
-                                 game_is_night(game), &terrain, &obs);
+                                 game->dimension == -1 ? 1
+                                                       : game_is_night(game),
+                                 &terrain, &obs);
     if (hurt > 0) game_damage(game, hurt);
     /* The flock's second product: laid into the world as an ordinary drop, on
        its own slow clock so a pen does not fill up in a minute. */
     egg_lay_tick(game, dt);
 }
 
+/* Falling sand and gravel: blocks that lost support fall as entities and
+   land back into the world, so a collapse reads as motion instead of a
+   teleport. Gravity and terminal speed match the item drops' feel; support
+   is the same shape-aware surface drops rest on, so a fall onto a slab
+   behaves like a drop onto one. */
+#define FALL_GRAVITY 22.0f
+#define FALL_TERMINAL_VY -22.0f
+
+/* Parks a falling cube; returns 0 when the pool is full (the caller falls
+   back to the old teleport so a block is never lost to congestion). */
+static int falling_spawn(Game *game, uint8_t id, int x, int y, int z) {
+    if (!game || (id != BLOCK_SAND && id != BLOCK_GRAVEL)) return 0;
+    for (int i = 0; i < FALLING_LIMIT; ++i) {
+        FallingBlock *f = &game->falling[i];
+        if (f->alive) continue;
+        f->x = (float)x + 0.5f;
+        f->y = (float)y + 0.5f;
+        f->z = (float)z + 0.5f;
+        f->vy = 0.0f;
+        f->id = id;
+        f->alive = 1;
+        return 1;
+    }
+    return 0;
+}
+
+/* Lands one faller: into its cell when the support top leaves it air, else
+   out as an item (a slab top leaves no full cell to take). Either way the
+   block survives. */
+static void falling_land(Game *game, FallingBlock *f) {
+    const int bx = minenano_floorf(f->x);
+    const int bz = minenano_floorf(f->z);
+    const float support =
+        ground_support_surface(game, f->x, f->y, f->z);
+    int by = minenano_floorf(support);
+    if (by < 0) by = 0;
+    if (by >= WORLD_HEIGHT) by = WORLD_HEIGHT - 1;
+    f->alive = 0;
+    if (game_block(game, bx, by, bz) == BLOCK_AIR &&
+        game_set_block(game, bx, by, bz, f->id) == WORLD_ACCESS_OK) {
+        (void)game_set_meta(game, bx, by, bz, 0);
+        trigger_sand_gravel_fall(game, bx, by, bz);
+    } else {
+        (void)game_spawn_item(game, RECIPE_BLOCK, f->id, 1, f->x,
+                              support + 0.2f, f->z);
+    }
+    game->changed_blocks++;
+    game_mark_persistent_change(game);
+}
+
+static void falling_update(Game *game, float dt) {
+    if (!(dt > 0.0f)) return;
+    for (int i = 0; i < FALLING_LIMIT; ++i) {
+        FallingBlock *f = &game->falling[i];
+        if (!f->alive) continue;
+        f->vy -= FALL_GRAVITY * dt;
+        if (f->vy < FALL_TERMINAL_VY) f->vy = FALL_TERMINAL_VY;
+        const float next_y = f->y + f->vy * dt;
+        const float ground =
+            ground_support_surface(game, f->x, next_y, f->z);
+        if (next_y - 0.5f <= ground) {
+            f->y = ground + 0.5f;
+            falling_land(game, f);
+            continue;
+        }
+        f->y = next_y;
+        if (f->y < -8.0f) {
+            /* Fell out of the world (bridged over the void edge): drop it
+               as an item at the rim rather than deleting it. */
+            f->alive = 0;
+            (void)game_spawn_item(game, RECIPE_BLOCK, f->id, 1, f->x, 2.0f,
+                                  f->z);
+        }
+    }
+}
+
+/* Settles every live faller before a save writes: land-or-drop through the
+   same path a landing takes, so the manifest never has to name mid-air. */
+void game_falling_settle(Game *game) {
+    if (!game) return;
+    for (int i = 0; i < FALLING_LIMIT; ++i) {
+        FallingBlock *f = &game->falling[i];
+        if (!f->alive) continue;
+        f->y = ground_support_surface(game, f->x, f->y, f->z) + 0.5f;
+        falling_land(game, f);
+    }
+}
+
+/* Vehicles park as items before a save: the pool is session state, so a live
+   cart or boat becomes its item at its feet and the rider steps off. */
+void game_vehicles_park(Game *game) {
+    if (!game) return;
+    game->riding = 0;
+    for (int i = 0; i < VEHICLE_LIMIT; ++i) {
+        Vehicle *v = &game->vehicles[i];
+        if (!v->alive) continue;
+        v->alive = 0;
+        (void)game_spawn_item(game, RECIPE_MATERIAL,
+                              v->kind == VEHICLE_BOAT ? ITEM_BOAT
+                                                      : ITEM_MINECART,
+                              1, v->x, v->y + 0.5f, v->z);
+    }
+}
+/* Lava, fire, cactus and suffocation hurt the body the way the era did.
+   Lava burns 2 per half-second beat and sets 30 s of fire; standing in fire
+   bites once and sets 15 s; the burn itself bites 1 per second until water
+   or rain puts it out. Cactus pricks and a solid head suffocates, both on
+   the same half-second beat. Play frames only, via survival_tick. */
+static void game_hazard_tick(Game *game, float dt) {
+    if (dt <= 0.0f || game->game_mode != GAME_MODE_SURVIVAL) return;
+    const int px = minenano_floorf(game->x);
+    const int pz = minenano_floorf(game->z);
+    const float feet_y = game->y - PLAYER_EYE_HEIGHT;
+    const int fy = minenano_floorf(feet_y + 0.1f);
+    /* Waist is a full cell above the feet (+1.2 clears float error at exact
+       rests); +0.8 would re-read the feet cell itself. */
+    const int wy = minenano_floorf(feet_y + 1.2f);
+    const int ey = minenano_floorf(game->y);
+    const uint8_t feet = game_block(game, px, fy, pz);
+    const uint8_t waist = game_block(game, px, wy, pz);
+    const int in_lava = (feet == BLOCK_STATIONARY_LAVA ||
+                         feet == BLOCK_FLOWING_LAVA ||
+                         waist == BLOCK_STATIONARY_LAVA ||
+                         waist == BLOCK_FLOWING_LAVA);
+    const int in_fire = (feet == BLOCK_FIRE || waist == BLOCK_FIRE);
+    if (in_lava && game->burn_timer <= 0.0f) game->burn_timer = 30.0f;
+    if (in_fire && game->burn_timer <= 0.0f) {
+        game->burn_timer = 15.0f;
+        game_damage(game, 1);
+    }
+    if (game->in_water || game->weather == WEATHER_RAIN) {
+        game->burn_timer = 0.0f;
+        game->burn_acc = 0.0f;
+    } else if (game->burn_timer > 0.0f) {
+        game->burn_timer -= dt;
+        game->burn_acc += dt;
+        if (game->burn_acc >= 1.0f) {
+            game->burn_acc = 0.0f;
+            game_damage(game, 1);
+        }
+        if (game->burn_timer <= 0.0f) {
+            game->burn_timer = 0.0f;
+            game->burn_acc = 0.0f;
+        }
+    }
+    game->hazard_acc += dt;
+    if (game->hazard_acc < 0.5f) return;
+    game->hazard_acc = 0.0f;
+    if (in_lava) game_damage(game, 2);
+    /* Cactus pricks on touch: any of the eight neighbours at feet or waist. */
+    for (int dz = -1; dz <= 1; ++dz) {
+        for (int dx = -1; dx <= 1; ++dx) {
+            if (dx == 0 && dz == 0) continue;
+            if (game_block(game, px + dx, fy, pz + dz) == BLOCK_CACTUS ||
+                game_block(game, px + dx, wy, pz + dz) == BLOCK_CACTUS) {
+                game_damage(game, 1);
+                dx = 2;
+                break;
+            }
+        }
+    }
+    /* A solid eye cell suffocates (a fallen block landing on the head).
+       Unknown is not solid: an unready chunk reads as phantom bedrock
+       through game_block, and billing the player for a wall that was never
+       there is exactly the transition damage the streaming contract
+       forbids. Only a resident solid cell suffocates. */
+    {
+        uint8_t eye_id = BLOCK_AIR;
+        const WorldAccess eye_access =
+            game->world ? world_get_block(game->world, px, ey, pz, &eye_id)
+                        : WORLD_ACCESS_ERROR;
+        if (eye_access == WORLD_ACCESS_OK && game_block_is_solid(eye_id))
+            game_damage(game, 1);
+    }
+    (void)in_fire;
+}
 static void survival_tick(Game *game, float dt) {
     if (game->head_in_water) {
         game->air_timer += dt;
@@ -1880,12 +3138,29 @@ static void survival_tick(Game *game, float dt) {
     } else if (game->air_timer > 0.0f) {
         game->air_timer = 0.0f;
     }
+    game_hazard_tick(game, dt);
 
     if (game->grounded) {
         if (game->fall_start_y > 0.0f) {
             const float fall = game->fall_start_y - game->y;
+            /* The era rounds the excess up: 3.1 blocks already cost 1. */
             if (fall > FALL_DAMAGE_THRESHOLD && !game->in_water)
-                game_damage(game, (int)(fall - FALL_DAMAGE_THRESHOLD));
+                game_damage(game, (int)ceilf(fall - FALL_DAMAGE_THRESHOLD));
+            /* Landing hard on tilled soil tramples it back to dirt: the
+               block below the boots, which at rest sit exactly on its top. */
+            if (fall > 0.5f) {
+                const int tx = minenano_floorf(game->x);
+                const int tz = minenano_floorf(game->z);
+                const int ty = minenano_floorf(game->y - PLAYER_EYE_HEIGHT -
+                                               0.1f);
+                if (game_block(game, tx, ty, tz) == BLOCK_FARMLAND &&
+                    game_set_block(game, tx, ty, tz, BLOCK_DIRT) ==
+                        WORLD_ACCESS_OK) {
+                    (void)game_set_meta(game, tx, ty, tz, 0);
+                    game->changed_blocks++;
+                    game_mark_persistent_change(game);
+                }
+            }
             game->fall_start_y = 0.0f;
         }
     } else if (game->fall_start_y <= 0.0f && game->vertical_velocity <= 0.0f) {
@@ -1969,6 +3244,43 @@ WorldAccess game_set_meta(Game *game, int x, int y, int z, uint8_t value) {
     return world_set_meta(game->world, x, y, z, value);
 }
 
+/* Wall-clock for the streaming budget: monotonic nanoseconds, QPC on
+   Windows and clock_gettime elsewhere (same split as the region store's
+   I/O timers). One call per game_load_progress when a budget is set, none
+   otherwise. */
+static uint64_t stream_now_ns(void) {
+#ifdef _WIN32
+    static LARGE_INTEGER freq;
+    LARGE_INTEGER count;
+    if (!freq.QuadPart && !QueryPerformanceFrequency(&freq)) return 0;
+    if (!QueryPerformanceCounter(&count)) return 0;
+    const uint64_t seconds = (uint64_t)(count.QuadPart / freq.QuadPart);
+    const uint64_t remainder = (uint64_t)(count.QuadPart % freq.QuadPart);
+    return seconds * 1000000000u + remainder * 1000000000u /
+           (uint64_t)freq.QuadPart;
+#else
+    struct timespec value;
+    if (clock_gettime(CLOCK_MONOTONIC, &value) != 0) return 0;
+    return (uint64_t)value.tv_sec * 1000000000ull +
+           (uint64_t)value.tv_nsec;
+#endif
+}
+
+#ifdef MINENANO_TESTING
+static uint64_t (*stream_clock_override)(void) = NULL;
+
+void game_set_stream_clock(uint64_t (*fn)(void)) {
+    stream_clock_override = fn;
+}
+#endif
+
+static uint64_t stream_clock(void) {
+#ifdef MINENANO_TESTING
+    if (stream_clock_override) return stream_clock_override();
+#endif
+    return stream_now_ns();
+}
+
 /* Advances the distant LOD queue by one bounded unit. Deliberately separate
    from the world result: a slow horizon fill must never gate gameplay, it just
    fills in over the following frames.
@@ -1978,10 +3290,14 @@ WorldAccess game_set_meta(Game *game, int x, int y, int z, uint8_t value) {
    and not at all while the player is translating (`game->moving`), because a
    walking player outruns the fill and motion frames must not pay derivation. */
 static void game_step_lod(Game *game) {
+    int lod_busy = 0;
     if (game && game->lod) {
-        (void)lod_stream_step(game->lod);
+        lod_busy = lod_stream_step(game->lod);
     }
-    if (game && game->lod2) {
+    /* LOD2 streams on LOD1's idle time only: the distant fill never costs
+       more than the one slice the frame already pays, so the fallback cache
+       cannot regress stationary streaming by construction. */
+    if (game && game->lod2 && !lod_busy) {
         (void)lod2_stream_step(game->lod2);
     }
 }
@@ -2012,6 +3328,12 @@ void game_perf_sample(Game *game, float dt, int stalled) {
     if (!game) return;
     if (dt < 0.0f) dt = 0.0f;
     if (stalled) ++game->perf_stall_frames;
+    /* p95 ring: every frame's dt in microseconds, ranked at refresh. */
+    game->perf_ring_us[game->perf_ring_idx] = (uint32_t)(dt * 1000000.0f);
+    if (++game->perf_ring_idx >= 128) {
+        game->perf_ring_idx = 0;
+        game->perf_ring_full = 1;
+    }
     game->perf_accum_seconds += dt;
     ++game->perf_accum_frames;
     /* Refresh about four times a second: fast enough to read while walking,
@@ -2021,6 +3343,28 @@ void game_perf_sample(Game *game, float dt, int stalled) {
     game->perf_frame_ms = game->perf_accum_seconds * 1000.0f / frames;
     game->perf_fps = frames / game->perf_accum_seconds;
     game->perf_rss_kib = platform_resident_kib();
+    /* Rank the ring (insertion sort on a 128-entry stack copy, ~8k ops at
+       4 Hz — never in the hot path) for the overlay's p95 line. */
+    {
+        const int n = game->perf_ring_full ? 128 : (int)game->perf_ring_idx;
+        if (n > 0) {
+            uint32_t sorted[128];
+            for (int i = 0; i < n; ++i) sorted[i] = game->perf_ring_us[i];
+            for (int i = 1; i < n; ++i) {
+                const uint32_t key = sorted[i];
+                int j = i - 1;
+                while (j >= 0 && sorted[j] > key) {
+                    sorted[j + 1] = sorted[j];
+                    --j;
+                }
+                sorted[j + 1] = key;
+            }
+            int at = (n * 95 + 99) / 100;   /* ceil(0.95*n), 1-based */
+            if (at < 1) at = 1;
+            if (at > n) at = n;
+            game->perf_p95_ms = (float)sorted[at - 1] / 1000.0f;
+        }
+    }
     /* I/O window rates over the same interval, from session totals. */
     {
         GameIoStats io;
@@ -2073,6 +3417,8 @@ static void settle_pose_after_window(Game *game) {
     }
 }
 
+static void game_note_stream_outcome(Game *game);
+
 /* Gameplay may resume only when the requested window is resident and the
    deferred pose decision has run against real terrain.
    Streaming priority: the detailed world is load-bearing (movement blocks on
@@ -2100,6 +3446,7 @@ WorldStepResult game_load_progress(Game *game) {
             settle_pose_after_window(game);
         game->world_ready = 1;   /* gameplay may resume */
         game->moving = 0;        /* drains never travel: fill from a clean flag */
+        game_note_stream_outcome(game);
         return WORLD_STEP_READY;
     }
     /* Discretionary work is skipped when only it remains, and only on late
@@ -2115,6 +3462,8 @@ WorldStepResult game_load_progress(Game *game) {
         world_dirty_count(game->world) == 0 &&
         world_ready_count(game->world) == WORLD_CACHE_COLUMNS)
         return WORLD_STEP_READY;
+    const uint64_t call_start =
+        game->stream_budget_ms > 0 ? stream_clock() : 0;
     WorldStepResult result = world_stream_step(game->world);
     if (result == WORLD_STEP_PENDING) return WORLD_STEP_PENDING;
     if (result == WORLD_STEP_ERROR) return WORLD_STEP_ERROR;
@@ -2122,11 +3471,38 @@ WorldStepResult game_load_progress(Game *game) {
        player is translating or the frame is over budget. A walking player
        outruns the fill (a slice costs up to ~21 ms host, far more on the
        handheld), so motion frames skip it and it resumes when they stop.
-       Camera rotation never sets `moving`. */
-    if (!game->moving && !game->stream_conserve) game_step_lod(game);
+       Camera rotation never sets `moving`. The wall-clock budget (when set)
+       skips the slice once the world unit already spent it: mid-unit
+       preemption stays out by design (it would tax the hot path for a
+       number only the device can supply). */
+    int over_budget = 0;
+    if (game->stream_budget_ms > 0) {
+        over_budget = stream_clock() - call_start >
+                      (uint64_t)game->stream_budget_ms * 1000000u;
+    }
+    if (!game->moving && !game->stream_conserve && !over_budget)
+        game_step_lod(game);
     if (game->needs_spawn_search || game->needs_pose_recovery)
         settle_pose_after_window(game);
+    game_note_stream_outcome(game);
     return WORLD_STEP_READY;
+}
+
+/* One-shot definitive-failure toast for a completed window: parked columns
+   (world_failed_count) are failure, not slowness, so the HUD must not show
+   the plain LOADING hold for them. Latched per completion storm, cleared as
+   soon as nothing is failed — evict-and-return and world_clear_error both
+   flow back through here. */
+static void game_note_stream_outcome(Game *game) {
+    if (!game || !game->world) return;
+    if (world_failed_count(game->world) > 0) {
+        if (!game->stream_fail_notified) {
+            game->stream_fail_notified = 1;
+            game_notify(game, STATUS_LOAD_FAILED);
+        }
+    } else {
+        game->stream_fail_notified = 0;
+    }
 }
 
 int game_block_is_solid(uint8_t id) {
@@ -2506,13 +3882,11 @@ int game_alloc(Game *game) {
        renderer walks — including harness paths that move the windows without
        going through the update sync. */
     lod_attach_world(game->lod, game->world);
-    /* The LOD2 cache is deliberately NOT created here. It is a prototype the
-       renderer leaves off by default, and creating it unconditionally made the
-       frame loop generate it for a cache nothing samples: `game_step_lod` runs
-       once per simulation substep, and one `lod2_generate_chunk` is
-       16x32x16 = 8192 cells x 8 `lod1_derive_cell` calls each = 65,536
-       worldgen derivations, up to five times per frame. The program turns it on
-       through game_set_lod2_enabled() when the renderer actually wants it. */
+    /* The LOD2 cache is deliberately NOT created here: it streams on LOD1's
+       idle time (one bounded slice per step) only when the renderer samples
+       it, so creating it unconditionally would stream a cache nothing reads.
+       The program turns it on through game_set_lod2_enabled() when the
+       renderer actually wants it. */
     game->lod2 = NULL;
     game_attach_storage(game);
     game->seed = 0;
@@ -2534,10 +3908,22 @@ int game_alloc(Game *game) {
     memset(game->chests, 0, sizeof(game->chests));
     game->chest_count = 0;
     game->chest_open = 0;
+    game->chest_open_second = 0;
     game->chest_selection = 0;
     memset(game->armor, 0, sizeof(game->armor));
+    memset(game->armor_durability, 0, sizeof(game->armor_durability));
+    memset(game->dispensers, 0, sizeof(game->dispensers));
+    game->dispenser_count = 0;
+    game->dispenser_open = 0;
+    game->dispenser_selection = 0;
     game->has_bed_spawn = 0;
     game->bed_x = game->bed_y = game->bed_z = 0;
+    game->dimension = 0;
+    game->return_x = game->return_y = game->return_z = 0;
+    game->portal_timer = 0.0f;
+    memset(game->portal_links, 0, sizeof(game->portal_links));
+    game->portal_link_count = 0;
+    game->stream_budget_ms = 0;
     game->hurt_flash_timer = 0.0f;
     game->egg_lay_timer = EGG_LAY_INTERVAL;
     game->crafting_open = 0;
@@ -2572,6 +3958,9 @@ int game_alloc(Game *game) {
        after this stretch, so short harness runs never see a cloudburst. */
     game->weather = WEATHER_CLEAR;
     game->weather_timer = 20.0f;
+    game->ambient_rain_timer = 0.9f;
+    game->ambient_thunder_timer = 13.0f;
+    game->ambient_mob_timer = 7.0f;
     game->target_x = -1;
     game->target_y = -1;
     game->target_z = -1;
@@ -2580,14 +3969,21 @@ int game_alloc(Game *game) {
     game->mining_y = -1;
     game->mining_z = -1;
     game->mining_block = BLOCK_AIR;
+    game->dig_tick_step = 0;
     game->health = MAX_PLAYER_HEALTH;
     game->food = MAX_PLAYER_FOOD;
     game->fall_start_y = 0.0f;
     game->air_timer = 0.0f;
     game->regen_timer = 0.0f;
+    game->burn_timer = 0.0f;
+    game->burn_acc = 0.0f;
+    game->hazard_acc = 0.0f;
     memset(game->items, 0, sizeof(game->items));
     game->item_count = 0;
     memset(game->arrows, 0, sizeof(game->arrows));
+    memset(game->falling, 0, sizeof(game->falling));
+    memset(game->vehicles, 0, sizeof(game->vehicles));
+    game->riding = 0;
     memset(game->break_particles, 0, sizeof(game->break_particles));
     /* A fresh session starts mob-free; the first world or load re-seeds. */
     mobs_init(&game->mobs, 0);
@@ -2602,14 +3998,14 @@ int game_alloc(Game *game) {
 /* LOD2 cache policy. The renderer is what decides whether anything samples
    LOD2 (`voxel_renderer_lod2_enabled`), and the program hands that decision
    here rather than the game layer guessing it.
-    Why it matters: running the cache is expensive. `game_step_lod` runs once
-    per streaming call — up to five times per frame behind the loading screen,
-    exactly once per frame once gameplay is live (see main.c) — and one
-    `lod2_generate_chunk` is 16x32x16 = 8192 cells, each costing eight
-   `lod1_derive_cell` calls, i.e. 65,536 worldgen derivations per chunk. With
-   the renderer's LOD2 off, all of it was generated for a cache no ray reads.
-   With the flag off the cache is not created, so `game->lod2` stays NULL and
-   `game_step_lod`'s existing NULL check skips the stream step entirely.
+    Why it matters: running the cache costs streaming slices. `game_step_lod`
+   runs the LOD2 step only on LOD1's idle time — up to five times per frame
+   behind the loading screen, exactly once per frame once gameplay is live
+   (see main.c) — and one slice is 512 fast height-rule classifications
+   (see lod2.h), so the distant fill never costs more than the frame already
+   pays. With the flag off the cache is not created, so `game->lod2` stays
+   NULL and `game_step_lod`'s existing NULL check skips the stream step
+   entirely.
    Returns the state now in effect, so the caller can report a failed
    allocation instead of assuming it worked. */
 int game_set_lod2_enabled(Game *game, int enabled) {
@@ -2627,6 +4023,10 @@ int game_set_lod2_enabled(Game *game, int enabled) {
     lod2_config.seed = game->seed;
     lod2_config.generator_version = MINENANO_WORLDGEN_VERSION;
     if (!lod2_create(&lod2_config, &game->lod2)) game->lod2 = NULL;
+    /* Suppression needs the live window: without the attach the prune never
+       fires and the centre chunks generate for nothing. */
+    if (game->lod2 && game->world)
+        lod2_attach_world(game->lod2, game->world);
     return game->lod2 != NULL;
 }
 
@@ -2638,11 +4038,13 @@ int game_init(Game *game, uint32_t seed) {
     }
     /* Drains through game_load_progress, not through a second streaming loop:
        the caller gets the world the frame loop would eventually have reached,
-       with the pose already settled. Bounded like every other drain here. */
+       with the pose already settled. Bounded like every other drain here.
+       ERROR is a failure event, not a halt: retries continue inside, so the
+       drain only stops on READY (a window with parked columns still
+       completes; the holes stay gate-held and the toast latches). */
     for (int i = 0; i < 100000; ++i) {
         const WorldStepResult result = game_load_progress(game);
         if (result == WORLD_STEP_READY) return 1;
-        if (result == WORLD_STEP_ERROR) break;
     }
     game_free(game);
     return 0;
@@ -2693,6 +4095,10 @@ int game_new_world(Game *game, uint32_t seed) {
     game->moving = 0;
     game->needs_spawn_search = 1;
     game->needs_pose_recovery = 0;
+    /* Fresh world, fresh telemetry epoch (world counters reset in
+       world_set_seed above; the gate counters restart here). */
+    game->stream_hold_frames = 0;
+    game->stream_gate_blocks = 0;
     game->seed = seed;
     game->day_phase = 0.25f;
     memset(game->slots, 0, sizeof(game->slots));
@@ -2706,10 +4112,22 @@ int game_new_world(Game *game, uint32_t seed) {
     memset(game->chests, 0, sizeof(game->chests));
     game->chest_count = 0;
     game->chest_open = 0;
+    game->chest_open_second = 0;
     game->chest_selection = 0;
     memset(game->armor, 0, sizeof(game->armor));
+    memset(game->armor_durability, 0, sizeof(game->armor_durability));
+    memset(game->dispensers, 0, sizeof(game->dispensers));
+    game->dispenser_count = 0;
+    game->dispenser_open = 0;
+    game->dispenser_selection = 0;
     game->has_bed_spawn = 0;
     game->bed_x = game->bed_y = game->bed_z = 0;
+    game->dimension = 0;
+    game->return_x = game->return_y = game->return_z = 0;
+    game->portal_timer = 0.0f;
+    memset(game->portal_links, 0, sizeof(game->portal_links));
+    game->portal_link_count = 0;
+    game->stream_budget_ms = 0;
     game->egg_lay_timer = EGG_LAY_INTERVAL;
     game->crafting_open = 0;
     craft_browser_reset(game);
@@ -2748,6 +4166,9 @@ int game_new_world(Game *game, uint32_t seed) {
     game->smoke_timer = 0.0f;
     game->weather = WEATHER_CLEAR;
     game->weather_timer = 20.0f;
+    game->ambient_rain_timer = 0.9f;
+    game->ambient_thunder_timer = 13.0f;
+    game->ambient_mob_timer = 7.0f;
     game->menu_confirm = 0;
     game->target_x = -1;
     game->target_y = -1;
@@ -2757,14 +4178,21 @@ int game_new_world(Game *game, uint32_t seed) {
     game->mining_y = -1;
     game->mining_z = -1;
     game->mining_block = BLOCK_AIR;
+    game->dig_tick_step = 0;
     game->health = MAX_PLAYER_HEALTH;
     game->food = MAX_PLAYER_FOOD;
     game->fall_start_y = 0.0f;
     game->air_timer = 0.0f;
     game->regen_timer = 0.0f;
+    game->burn_timer = 0.0f;
+    game->burn_acc = 0.0f;
+    game->hazard_acc = 0.0f;
     memset(game->items, 0, sizeof(game->items));
     game->item_count = 0;
     memset(game->arrows, 0, sizeof(game->arrows));
+    memset(game->falling, 0, sizeof(game->falling));
+    memset(game->vehicles, 0, sizeof(game->vehicles));
+    game->riding = 0;
     memset(game->break_particles, 0, sizeof(game->break_particles));
     /* A new world starts mob-free, seeded by the world so every witness run
        replays the same encounters. */
@@ -2965,6 +4393,8 @@ static int mining_required_tier(uint8_t block) {
     /* Bare hands break stone but do not produce cobblestone; a wooden
        pickaxe is the first tier that harvests it in Beta survival. */
     case BLOCK_STONE: return PICKAXE_WOOD;
+    case BLOCK_SANDSTONE: return PICKAXE_WOOD;
+    case BLOCK_NETHER_BRICK: return PICKAXE_WOOD;
     case BLOCK_COAL_ORE: return PICKAXE_WOOD;
     case BLOCK_IRON_ORE:
     case BLOCK_LAPIS_ORE: return PICKAXE_STONE;
@@ -3051,13 +4481,31 @@ static void furnace_remove(Game *game, int x, int y, int z) {
     }
 }
 
+/* Furnace input ids carry their pool kind in the high bit: block ids pass
+   through, material ids (raw pork, clay balls) are stored ORed with
+   FURNACE_INPUT_MATERIAL. The record layout never changes, so v6 saves —
+   blocks only, high bit clear — keep their meaning with no migration. */
+#define FURNACE_INPUT_MATERIAL 0x80u
+static uint8_t furnace_input_kind(uint8_t stored) {
+    return (stored & FURNACE_INPUT_MATERIAL) ? RECIPE_MATERIAL : RECIPE_BLOCK;
+}
+static uint8_t furnace_input_id(uint8_t stored) {
+    return (uint8_t)(stored & (uint8_t)~FURNACE_INPUT_MATERIAL);
+}
+static uint8_t furnace_input_store(uint8_t kind, uint8_t id) {
+    return kind == RECIPE_MATERIAL ? (uint8_t)(id | FURNACE_INPUT_MATERIAL)
+                                   : id;
+}
+
 static int furnace_contents_fit(const Game *game, const FurnaceEntity *f) {
     if (!f) return 1;
     if (f->input_count &&
-        game_inv_room(game, RECIPE_BLOCK, f->input_id) < f->input_count)
+        game_inv_room(game, furnace_input_kind(f->input_id),
+                      furnace_input_id(f->input_id)) < f->input_count)
         return 0;
     if (f->fuel_count) {
-        if (f->fuel_id == ITEM_COAL || f->fuel_id == ITEM_STICK) {
+        if (f->fuel_id == ITEM_COAL || f->fuel_id == ITEM_CHARCOAL ||
+            f->fuel_id == ITEM_STICK || f->fuel_id == ITEM_LAVA_BUCKET) {
             if (game_inv_room(game, RECIPE_MATERIAL, f->fuel_id) <
                 f->fuel_count)
                 return 0;
@@ -3084,16 +4532,20 @@ static void furnace_collect(Game *game, const FurnaceEntity *f) {
     const float x = (float)f->x + 0.5f, y = (float)f->y + 1.0f,
                 z = (float)f->z + 0.5f;
     if (f->input_count) {
+        const uint8_t kind = furnace_input_kind(f->input_id);
+        const uint8_t id = furnace_input_id(f->input_id);
         const unsigned left =
-            game_inv_add(game, RECIPE_BLOCK, f->input_id, f->input_count);
+            game_inv_add(game, kind, id, f->input_count);
         /* A corrupt manifest can name an id outside the catalog; the pool
            refuses it, and the leftover must not become an invalid entity. */
-        if (left && inv_kind_id_valid(RECIPE_BLOCK, f->input_id))
-            game_spawn_item(game, RECIPE_BLOCK, f->input_id, (uint8_t)left,
+        if (left && inv_kind_id_valid(kind, id))
+            game_spawn_item(game, kind, id, (uint8_t)left,
                             x, y, z);
     }
     if (f->fuel_count) {
-        const uint8_t kind = (f->fuel_id == ITEM_COAL || f->fuel_id == ITEM_STICK)
+        const uint8_t kind = (f->fuel_id == ITEM_COAL || f->fuel_id == ITEM_CHARCOAL ||
+                              f->fuel_id == ITEM_STICK ||
+                              f->fuel_id == ITEM_LAVA_BUCKET)
                                  ? RECIPE_MATERIAL
                                  : RECIPE_BLOCK;
         const unsigned left = game_inv_add(game, kind, f->fuel_id, f->fuel_count);
@@ -3112,23 +4564,33 @@ static void furnace_collect(Game *game, const FurnaceEntity *f) {
     }
 }
 
+/* The smelt the current input wants: 1 when the output slot can take it. */
 static int furnace_has_room(const FurnaceEntity *f) {
+    const uint8_t id = furnace_input_id(f->input_id);
     uint8_t expected = ITEM_IRON_INGOT;
-    if (f->input_id == BLOCK_GOLD_ORE) expected = ITEM_GOLD_INGOT;
-    else if (f->input_id == BLOCK_SAND) expected = BLOCK_GLASS;
-    else if (f->input_id == BLOCK_COBBLESTONE) expected = BLOCK_STONE;
+    if (id == BLOCK_GOLD_ORE) expected = ITEM_GOLD_INGOT;
+    else if (id == BLOCK_SAND) expected = BLOCK_GLASS;
+    else if (id == BLOCK_COBBLESTONE) expected = BLOCK_STONE;
+    else if (id == ITEM_PORK) expected = ITEM_COOKED_PORK;
+    else if (id == ITEM_CLAY_BALL) expected = ITEM_BRICK;
+    else if (id == BLOCK_WOOD) expected = ITEM_CHARCOAL;
+    else if (id == BLOCK_CACTUS) expected = ITEM_CACTUS_GREEN;
     return f->output_count == 0 ||
            (f->output_id == expected && f->output_count < MATERIAL_STACK_LIMIT);
 }
 
 static int furnace_input_valid(const FurnaceEntity *f) {
-    return (f->input_id == BLOCK_IRON_ORE || f->input_id == BLOCK_GOLD_ORE ||
-            f->input_id == BLOCK_SAND || f->input_id == BLOCK_COBBLESTONE) &&
+    const uint8_t id = furnace_input_id(f->input_id);
+    return (id == BLOCK_IRON_ORE || id == BLOCK_GOLD_ORE ||
+            id == BLOCK_SAND || id == BLOCK_COBBLESTONE ||
+            id == ITEM_PORK || id == ITEM_CLAY_BALL || id == BLOCK_WOOD ||
+            id == BLOCK_CACTUS) &&
            f->input_count > 0;
 }
 
 static uint16_t furnace_fuel_ticks(uint8_t id) {
-    if (id == ITEM_COAL) return 1600;
+    if (id == ITEM_COAL || id == ITEM_CHARCOAL) return 1600;
+    if (id == ITEM_LAVA_BUCKET) return 20000;
     if (id == BLOCK_PLANKS || id == BLOCK_WOOD) return 300;
     if (id == ITEM_STICK) return 100;
     return 0;
@@ -3149,18 +4611,39 @@ static void furnace_tick(Game *game, float dt) {
                 const uint16_t fuel = furnace_fuel_ticks(f->fuel_id);
                 if (fuel) {
                     f->burn_ticks = fuel;
+                    /* A lava bucket leaves its pail behind: to the pool when
+                       it fits, at the furnace feet when it does not. The era
+                       parks it in the fuel slot; a pail there would clog the
+                       next bucket, so the pail travels instead. */
+                    const int was_lava = f->fuel_id == ITEM_LAVA_BUCKET;
                     if (--f->fuel_count == 0) f->fuel_id = 0;
+                    if (was_lava) {
+                        const float px = (float)f->x + 0.5f,
+                                    py = (float)f->y + 0.5f,
+                                    pz = (float)f->z + 0.5f;
+                        if (game_inv_add(game, RECIPE_MATERIAL, ITEM_BUCKET,
+                                         1) != 0)
+                            (void)game_spawn_item(game, RECIPE_MATERIAL,
+                                                  ITEM_BUCKET, 1, px, py,
+                                                  pz);
+                    }
                 }
             }
             if (f->burn_ticks > 0) {
                 if (smeltable && ++f->cook_ticks >= 200) {
                     f->cook_ticks = 0;
                     --f->input_count;
+                    const uint8_t in_id = furnace_input_id(f->input_id);
                     uint8_t result = ITEM_IRON_INGOT;
-                    if (f->input_id == BLOCK_GOLD_ORE) result = ITEM_GOLD_INGOT;
-                    else if (f->input_id == BLOCK_SAND) result = BLOCK_GLASS;
-                    else if (f->input_id == BLOCK_COBBLESTONE)
+                    if (in_id == BLOCK_GOLD_ORE) result = ITEM_GOLD_INGOT;
+                    else if (in_id == BLOCK_SAND) result = BLOCK_GLASS;
+                    else if (in_id == BLOCK_COBBLESTONE)
                         result = BLOCK_STONE;
+                    else if (in_id == ITEM_PORK) result = ITEM_COOKED_PORK;
+                    else if (in_id == ITEM_CLAY_BALL) result = ITEM_BRICK;
+                    else if (in_id == BLOCK_WOOD) result = ITEM_CHARCOAL;
+                    else if (in_id == BLOCK_CACTUS)
+                        result = ITEM_CACTUS_GREEN;
                     if (f->output_count == 0) f->output_id = result;
                     ++f->output_count;
                     if (!f->input_count) f->input_id = 0;
@@ -3198,37 +4681,58 @@ static void autosave_update(Game *game, float dt) {
 static int furnace_transfer(Game *game, FurnaceEntity *f, int slot) {
     if (slot == 0) {
         if (f->input_count) {
-            const uint8_t id = f->input_id;
+            const uint8_t kind = furnace_input_kind(f->input_id);
+            const uint8_t id = furnace_input_id(f->input_id);
             const unsigned left =
-                game_inv_add(game, RECIPE_BLOCK, id, f->input_count);
+                game_inv_add(game, kind, id, f->input_count);
             const unsigned moved = (unsigned)f->input_count - left;
             if (!moved) return 0;
             f->input_count = (uint8_t)left;
             if (!f->input_count) f->input_id = 0;
             return 1;
         }
-        const uint8_t id =
-            game_inv_count(game, RECIPE_BLOCK, BLOCK_IRON_ORE)
-                ? BLOCK_IRON_ORE
-                : game_inv_count(game, RECIPE_BLOCK, BLOCK_GOLD_ORE)
-                      ? BLOCK_GOLD_ORE
-                      : game_inv_count(game, RECIPE_BLOCK, BLOCK_SAND)
-                            ? BLOCK_SAND
-                            : BLOCK_COBBLESTONE;
-        const unsigned have = game_inv_count(game, RECIPE_BLOCK, id);
+        /* First smeltable found, blocks before materials: the era has no
+           priority here, but a furnace that eats pork before ore would read
+           as broken, so ore stays first. */
+        static const uint8_t block_inputs[] = {
+            BLOCK_IRON_ORE, BLOCK_GOLD_ORE, BLOCK_SAND, BLOCK_COBBLESTONE,
+            BLOCK_CACTUS, BLOCK_WOOD};
+        static const uint8_t material_inputs[] = {ITEM_PORK, ITEM_CLAY_BALL};
+        uint8_t id = 0, kind = RECIPE_BLOCK;
+        for (size_t i = 0; i < sizeof(block_inputs); ++i) {
+            if (game_inv_count(game, RECIPE_BLOCK, block_inputs[i])) {
+                id = block_inputs[i];
+                kind = RECIPE_BLOCK;
+                break;
+            }
+        }
+        if (!id) {
+            for (size_t i = 0; i < sizeof(material_inputs); ++i) {
+                if (game_inv_count(game, RECIPE_MATERIAL,
+                                   material_inputs[i])) {
+                    id = material_inputs[i];
+                    kind = RECIPE_MATERIAL;
+                    break;
+                }
+            }
+        }
+        if (!id) return 0;
+        const unsigned have = game_inv_count(game, kind, id);
         if (!have) return 0;
         const unsigned take = have < 64u ? have : 64u;
-        f->input_count = (uint8_t)game_inv_remove(game, RECIPE_BLOCK, id, take);
+        f->input_count = (uint8_t)game_inv_remove(game, kind, id, take);
         if (!f->input_count) return 0;
-        f->input_id = id;
+        f->input_id = furnace_input_store(kind, id);
         return 1;
     }
     if (slot == 1) {
         if (f->fuel_count) {
             const uint8_t id = f->fuel_id;
             const uint8_t kind =
-                (id == ITEM_COAL || id == ITEM_STICK) ? RECIPE_MATERIAL
-                                                     : RECIPE_BLOCK;
+                (id == ITEM_COAL || id == ITEM_CHARCOAL || id == ITEM_STICK ||
+                 id == ITEM_LAVA_BUCKET)
+                    ? RECIPE_MATERIAL
+                    : RECIPE_BLOCK;
             const unsigned left = game_inv_add(game, kind, id, f->fuel_count);
             const unsigned moved = (unsigned)f->fuel_count - left;
             if (!moved) return 0;
@@ -3237,11 +4741,15 @@ static int furnace_transfer(Game *game, FurnaceEntity *f, int slot) {
             return 1;
         }
         uint8_t id = game_inv_count(game, RECIPE_MATERIAL, ITEM_COAL) ? ITEM_COAL
+                    : game_inv_count(game, RECIPE_MATERIAL, ITEM_CHARCOAL) ? ITEM_CHARCOAL
                     : game_inv_count(game, RECIPE_MATERIAL, ITEM_STICK) ? ITEM_STICK
                     : game_inv_count(game, RECIPE_BLOCK, BLOCK_PLANKS) ? BLOCK_PLANKS
-                    : BLOCK_WOOD;
-        uint8_t kind = (id == ITEM_COAL || id == ITEM_STICK) ? RECIPE_MATERIAL
-                                                            : RECIPE_BLOCK;
+                    : game_inv_count(game, RECIPE_BLOCK, BLOCK_WOOD) ? BLOCK_WOOD
+                    : ITEM_LAVA_BUCKET;
+        uint8_t kind = (id == ITEM_COAL || id == ITEM_CHARCOAL || id == ITEM_STICK ||
+                        id == ITEM_LAVA_BUCKET)
+                           ? RECIPE_MATERIAL
+                           : RECIPE_BLOCK;
         const unsigned have = game_inv_count(game, kind, id);
         if (!have) return 0;
         const unsigned take = have < 64u ? have : 64u;
@@ -3303,10 +4811,13 @@ int game_ray_target(const Game *game, int *hit_x, int *hit_y, int *hit_z,
     float tz = dz < 0.0f ? (game->z - (float)z) * ddz : ((float)z + 1.0f - game->z) * ddz;
     *last_x = x; *last_y = y; *last_z = z;
     /* Distance at which the ray entered the current cell, so a partial shape
-       can be tested against the cell's own passage rather than the whole ray. */
+       can be tested against the cell's own passage rather than the whole ray.
+       It is also the reach gate: a cell entered within reach is always
+       tested, even when the far boundary already lies past it (diagonal rays
+       used to go blind a block early because the gate read the exit). */
     float travelled = 0.0f;
     for (int step = 0; step < 32; ++step) {
-        if (tx > REACH && ty > REACH && tz > REACH) break;
+        if (travelled > REACH) break;
         const uint8_t id = game_block(game, x, y, z);
         if (ray_stops_at(id)) {
             int stops = 1;
@@ -3390,12 +4901,32 @@ static void trigger_sand_gravel_fall(Game *game, int x, int start_y, int z) {
     for (int y = start_y; y < WORLD_HEIGHT; ++y) {
         const uint8_t id = game_block(game, x, y, z);
         if (id != BLOCK_SAND && id != BLOCK_GRAVEL) break;
+        if (y <= 0) break;
+        const uint8_t below = game_block(game, x, y - 1, z);
+        if (below != BLOCK_AIR && below != BLOCK_WATER &&
+            below != BLOCK_FLOWING_WATER && below != BLOCK_STATIONARY_LAVA &&
+            below != BLOCK_FLOWING_LAVA && below != BLOCK_TALL_GRASS &&
+            below != BLOCK_DANDELION && below != BLOCK_ROSE)
+            continue;
+        /* Unsupported: become a falling entity and animate down. When the
+           pool is full, fall back to the old teleport (same target scan)
+           so a block is never lost to congestion. */
+        if (falling_spawn(game, id, x, y, z)) {
+            (void)game_set_block(game, x, y, z, BLOCK_AIR);
+            (void)game_set_meta(game, x, y, z, 0);
+            game->changed_blocks++;
+            game_mark_persistent_change(game);
+            continue;
+        }
         int target_y = y;
         while (target_y > 0) {
-            const uint8_t below = game_block(game, x, target_y - 1, z);
-            if (below == BLOCK_AIR || below == BLOCK_WATER || below == BLOCK_FLOWING_WATER ||
-                below == BLOCK_STATIONARY_LAVA || below == BLOCK_FLOWING_LAVA ||
-                below == BLOCK_TALL_GRASS || below == BLOCK_DANDELION || below == BLOCK_ROSE) {
+            const uint8_t under = game_block(game, x, target_y - 1, z);
+            if (under == BLOCK_AIR || under == BLOCK_WATER ||
+                under == BLOCK_FLOWING_WATER ||
+                under == BLOCK_STATIONARY_LAVA ||
+                under == BLOCK_FLOWING_LAVA ||
+                under == BLOCK_TALL_GRASS || under == BLOCK_DANDELION ||
+                under == BLOCK_ROSE) {
                 target_y--;
             } else {
                 break;
@@ -3444,10 +4975,12 @@ static void trigger_leaf_decay_around(Game *game, int x, int y, int z) {
                     (void)game_set_meta(game, lx, ly, lz, 0);
                     const uint32_t roll = block_drop_roll(game, lx, ly, lz);
                     if (game->game_mode == GAME_MODE_SURVIVAL) {
-                        if ((roll % 20u) == 0u) {
+                        /* The era's 1-in-16 sapling; apples fall from oak. */
+                        if ((roll & 15u) == 0u) {
                             (void)game_spawn_item(game, RECIPE_BLOCK, BLOCK_SAPLING, 1,
                                                   (float)lx + 0.5f, (float)ly + 0.5f, (float)lz + 0.5f);
-                        } else if (((roll >> 8) % 200u) == 0u) {
+                        } else if (b == BLOCK_LEAVES &&
+                                   ((roll >> 8) % 200u) == 0u) {
                             (void)game_spawn_item(game, RECIPE_MATERIAL, ITEM_APPLE, 1,
                                                   (float)lx + 0.5f, (float)ly + 0.5f, (float)lz + 0.5f);
                         }
@@ -3500,15 +5033,42 @@ static uint8_t game_held_material(const Game *game) {
     return 0xff;
 }
 
+/* A list, not a range: gold armor was appended after the Nether items, so the
+   armor ids stopped being contiguous. Keeping the range test here would have
+   made every gold piece unwearable (and silently reported NOT ARMOR). */
 static int item_is_armor(uint8_t item_id) {
-    return item_id >= ITEM_LEATHER_HELMET && item_id <= ITEM_DIAMOND_BOOTS;
+    switch (item_id) {
+    case ITEM_LEATHER_HELMET:
+    case ITEM_LEATHER_CHESTPLATE:
+    case ITEM_LEATHER_LEGGINGS:
+    case ITEM_LEATHER_BOOTS:
+    case ITEM_IRON_HELMET:
+    case ITEM_IRON_CHESTPLATE:
+    case ITEM_IRON_LEGGINGS:
+    case ITEM_IRON_BOOTS:
+    case ITEM_DIAMOND_HELMET:
+    case ITEM_DIAMOND_CHESTPLATE:
+    case ITEM_DIAMOND_LEGGINGS:
+    case ITEM_DIAMOND_BOOTS:
+    case ITEM_GOLD_HELMET:
+    case ITEM_GOLD_CHESTPLATE:
+    case ITEM_GOLD_LEGGINGS:
+    case ITEM_GOLD_BOOTS:
+        return 1;
+    default:
+        return 0;
+    }
 }
 
 static int armor_slot_for(uint8_t item_id) {
-    if (item_id == ITEM_LEATHER_HELMET || item_id == ITEM_IRON_HELMET || item_id == ITEM_DIAMOND_HELMET) return 0;
-    if (item_id == ITEM_LEATHER_CHESTPLATE || item_id == ITEM_IRON_CHESTPLATE || item_id == ITEM_DIAMOND_CHESTPLATE) return 1;
-    if (item_id == ITEM_LEATHER_LEGGINGS || item_id == ITEM_IRON_LEGGINGS || item_id == ITEM_DIAMOND_LEGGINGS) return 2;
-    if (item_id == ITEM_LEATHER_BOOTS || item_id == ITEM_IRON_BOOTS || item_id == ITEM_DIAMOND_BOOTS) return 3;
+    if (item_id == ITEM_LEATHER_HELMET || item_id == ITEM_IRON_HELMET || item_id == ITEM_DIAMOND_HELMET ||
+        item_id == ITEM_GOLD_HELMET) return 0;
+    if (item_id == ITEM_LEATHER_CHESTPLATE || item_id == ITEM_IRON_CHESTPLATE || item_id == ITEM_DIAMOND_CHESTPLATE ||
+        item_id == ITEM_GOLD_CHESTPLATE) return 1;
+    if (item_id == ITEM_LEATHER_LEGGINGS || item_id == ITEM_IRON_LEGGINGS || item_id == ITEM_DIAMOND_LEGGINGS ||
+        item_id == ITEM_GOLD_LEGGINGS) return 2;
+    if (item_id == ITEM_LEATHER_BOOTS || item_id == ITEM_IRON_BOOTS || item_id == ITEM_DIAMOND_BOOTS ||
+        item_id == ITEM_GOLD_BOOTS) return 3;
     return -1;
 }
 
@@ -3522,9 +5082,20 @@ static int armor_slot_for(uint8_t item_id) {
 int game_item_is_hand_item(uint8_t item_id) {
     return item_id == ITEM_BOW || item_id == ITEM_BUCKET ||
            item_id == ITEM_WATER_BUCKET || item_id == ITEM_LAVA_BUCKET ||
-           /* An egg is thrown and a milk bucket is drunk: both are "use the
-              item", neither places a block. */
-           item_id == ITEM_EGG || item_id == ITEM_MILK_BUCKET;
+           /* An egg or a snowball is thrown and a milk bucket is drunk: all
+              are "use the item", none places a block. Flint and steel lights
+              what is aimed at instead of placing. */
+           item_id == ITEM_EGG || item_id == ITEM_SNOWBALL ||
+           item_id == ITEM_MILK_BUCKET || item_id == ITEM_FLINT_AND_STEEL ||
+           /* A cart or a boat places onto rail or water, never as a block. */
+           item_id == ITEM_MINECART || item_id == ITEM_BOAT ||
+           /* Dyes recolor wool in hand; lapis doubles as blue dye. */
+           item_id == ITEM_ROSE_RED || item_id == ITEM_DANDELION_YELLOW ||
+           item_id == ITEM_CACTUS_GREEN || item_id == ITEM_BONEMEAL ||
+           item_id == ITEM_LAPIS_LAZULI ||
+           /* A gold ingot is offered to a calm pigman in reach: barter, not
+              placement. */
+           item_id == ITEM_GOLD_INGOT;
 }
 
 static int armor_defense_points(uint8_t item_id) {
@@ -3541,6 +5112,11 @@ static int armor_defense_points(uint8_t item_id) {
     case ITEM_DIAMOND_CHESTPLATE: return 8;
     case ITEM_DIAMOND_LEGGINGS: return 6;
     case ITEM_DIAMOND_BOOTS: return 3;
+    /* Gold sits below iron in defense but above leather, the era's table. */
+    case ITEM_GOLD_HELMET: return 2;
+    case ITEM_GOLD_CHESTPLATE: return 5;
+    case ITEM_GOLD_LEGGINGS: return 3;
+    case ITEM_GOLD_BOOTS: return 1;
     default: return 0;
     }
 }
@@ -3549,9 +5125,35 @@ int game_armor_defense_total(const Game *game) {
     if (!game) return 0;
     int total = 0;
     for (int i = 0; i < 4; ++i) {
+        if (game->armor[i] == 0 || game->armor_durability[i] == 0) continue;
         total += armor_defense_points(game->armor[i]);
     }
     return total;
+}
+
+/* Era hits-to-break per piece: leather wears fast, diamond lasts. A broken
+   piece (0 hits left) gives no defense even before it is cleared. */
+uint16_t armor_max_durability(uint8_t item_id) {
+    switch (item_id) {
+    case ITEM_LEATHER_HELMET: return 55;
+    case ITEM_LEATHER_CHESTPLATE: return 80;
+    case ITEM_LEATHER_LEGGINGS: return 75;
+    case ITEM_LEATHER_BOOTS: return 65;
+    case ITEM_IRON_HELMET: return 165;
+    case ITEM_IRON_CHESTPLATE: return 240;
+    case ITEM_IRON_LEGGINGS: return 225;
+    case ITEM_IRON_BOOTS: return 195;
+    case ITEM_DIAMOND_HELMET: return 363;
+    case ITEM_DIAMOND_CHESTPLATE: return 528;
+    case ITEM_DIAMOND_LEGGINGS: return 495;
+    case ITEM_DIAMOND_BOOTS: return 429;
+    /* Gold frays fast: the era's 77/112/105/91, just above leather. */
+    case ITEM_GOLD_HELMET: return 77;
+    case ITEM_GOLD_CHESTPLATE: return 112;
+    case ITEM_GOLD_LEGGINGS: return 105;
+    case ITEM_GOLD_BOOTS: return 91;
+    default: return 0;
+    }
 }
 
 static void break_target(Game *game) {
@@ -3566,6 +5168,10 @@ static void break_target(Game *game) {
         const FurnaceEntity *furnace =
             (harvested == BLOCK_FURNACE || harvested == BLOCK_LIT_FURNACE)
                 ? game_furnace_at(game, hx, hy, hz) : NULL;
+        const DispenserEntity *dispenser = harvested == BLOCK_DISPENSER
+                                               ? dispenser_at(game, hx, hy, hz,
+                                                              0)
+                                               : NULL;
         /* Stone crumbles into cobblestone, like the genre standard. */
         uint8_t drop = harvested;
         int drops_block = 1;
@@ -3589,12 +5195,31 @@ static void break_target(Game *game) {
             else drops_block = 0;
         }
         const int creative = game->game_mode == GAME_MODE_CREATIVE;
+        /* Ice never drops: it melts back into water where it stood. */
+        if (!creative && harvested == BLOCK_ICE) {
+            (void)game_set_block(game, hx, hy, hz, BLOCK_WATER);
+            (void)game_set_meta(game, hx, hy, hz, 0);
+            emit_break_particles(game, harvested, hx, hy, hz,
+                                 BREAK_PARTICLES_PER_BREAK);
+            game->held_swing = 1.0f;
+            game_audio(material_break_sound(harvested));
+            game->changed_blocks++;
+            game_mark_persistent_change(game);
+            return;
+        }
         if (!break_will_remove(game, harvested)) return;
         if (!creative && mining_required_tier(harvested) > game->pickaxe_tier) {
             /* Stone by hand: it still breaks (and wears the tool), but the
                drop rules say nothing comes out. Gated ores and obsidian stay
                intact — break_will_remove already sent those back above. */
             remove_door_pair(game, hx, hy, hz);
+            remove_piston_head(game, hx, hy, hz);
+            if (harvested == BLOCK_DISPENSER) {
+                const DispenserEntity *early =
+                    dispenser_at(game, hx, hy, hz, 0);
+                dispenser_spill(game, early);
+                dispenser_remove(game, hx, hy, hz);
+            }
             /* The write itself owns the follow-ups: sand above falls and a
                felled trunk's canopy decays inside game_set_block. */
             (void)game_set_block(game, hx, hy, hz, BLOCK_AIR);
@@ -3619,13 +5244,59 @@ static void break_target(Game *game) {
             drops_material = 1;
             drops_block = 0;
         }
-        /* Apples: the other leaf drop. A leaf block that yielded neither a
-           sapling nor itself (drops_block is already 0) occasionally carries
-           one — the only renewable food until farming lands, and the reason
-           to punch a tree canopy rather than avoid it. */
-        if (!drops_material && !drops_block &&
-            (harvested == BLOCK_LEAVES || harvested == BLOCK_BIRCH_LEAVES ||
-             harvested == BLOCK_SPRUCE_LEAVES) &&
+        /* Clay fires into brick: the block breaks into four balls. */
+        if (!drops_material && harvested == BLOCK_CLAY) {
+            material = ITEM_CLAY_BALL;
+            material_amount = 4;
+            drops_material = 1;
+            drops_block = 0;
+        }
+        /* Snow packs into balls: one per layer, four per block. */
+        if (!drops_material && harvested == BLOCK_SNOW_LAYER) {
+            material = ITEM_SNOWBALL;
+            material_amount = 1;
+            drops_material = 1;
+            drops_block = 0;
+        }
+        if (!drops_material && harvested == BLOCK_SNOW_BLOCK) {
+            material = ITEM_SNOWBALL;
+            material_amount = 4;
+            drops_material = 1;
+            drops_block = 0;
+        }
+        /* Webs give string to the sword and nothing to the hand. */
+        if (!drops_material && harvested == BLOCK_COBWEB) {
+            if (game->tool_kind == TOOL_SWORD) {
+                material = ITEM_STRING;
+                material_amount = 1;
+                drops_material = 1;
+            }
+            drops_block = 0;
+        }
+        /* Grass seeds and dead sticks: the renewable start of farming. */
+        if (!drops_material && harvested == BLOCK_TALL_GRASS &&
+            (block_drop_roll(game, hx, hy, hz) & 7u) == 0u) {
+            material = ITEM_SEEDS;
+            material_amount = 1;
+            drops_material = 1;
+            drops_block = 0;
+        } else if (harvested == BLOCK_TALL_GRASS) {
+            drops_block = 0;
+        }
+        if (!drops_material && harvested == BLOCK_DEAD_BUSH) {
+            const unsigned sticks =
+                block_drop_roll(game, hx, hy, hz) % 3u;
+            if (sticks > 0) {
+                material = ITEM_STICK;
+                material_amount = (uint8_t)sticks;
+                drops_material = 1;
+            }
+            drops_block = 0;
+        }
+        /* Apples: the other leaf drop, oak only the way the era grew them.
+           A leaf block that yielded neither a sapling nor itself
+           (drops_block is already 0) occasionally carries one. */
+        if (!drops_material && !drops_block && harvested == BLOCK_LEAVES &&
             (block_drop_roll(game, hx, hy, hz) >> 8) % 24u == 0u) {
             material = ITEM_APPLE;
             material_amount = 1;
@@ -3662,6 +5333,7 @@ static void break_target(Game *game) {
         /* The block always breaks; drops land as item entities so a full
            inventory never erases the harvest. */
         remove_door_pair(game, hx, hy, hz);
+        remove_piston_head(game, hx, hy, hz);
         (void)game_set_block(game, hx, hy, hz, BLOCK_AIR);
         (void)game_set_meta(game, hx, hy, hz, 0);
         /* game_set_block owns the follow-ups: sand and gravel above a mined
@@ -3691,6 +5363,10 @@ static void break_target(Game *game) {
         if (furnace) {
             furnace_collect(game, furnace);
             furnace_remove(game, hx, hy, hz);
+        }
+        if (dispenser) {
+            dispenser_spill(game, dispenser);
+            dispenser_remove(game, hx, hy, hz);
         }
         wear_tool(game);
         game->changed_blocks++;
@@ -3749,6 +5425,18 @@ static uint8_t placement_meta_for(const Game *game, int hx, int hy, int hz,
     }
     if (shape_kind(id) == SHAPE_KIND_DOOR) {
         return (uint8_t)((placement_facing(game) << 2) & (int)SHAPE_META_DOOR_FACING);
+    }
+    /* Pistons push away from the placer: the yaw facing goes into meta
+       bits 0..1 (bit 2 is the extended flag, set only by the redstone
+       edge). No vertical pistons: placement has no pitch facing to store,
+       which the power edge documents as its limit. */
+    if (id == BLOCK_PISTON || id == BLOCK_STICKY_PISTON) {
+        return (uint8_t)(placement_facing(game) & 0x3);
+    }
+    /* Dispensers fire away from the placer: same yaw facing in bits 0..1
+       (bit 0x4 is the wired latch, set only by the redstone edge). */
+    if (id == BLOCK_DISPENSER) {
+        return (uint8_t)(placement_facing(game) & 0x3);
     }
     return 0;
 }
@@ -4558,13 +6246,45 @@ int game_inv_use(Game *game, int slot) {
     if (s->count > 0 && s->kind == RECIPE_MATERIAL && item_is_armor(s->id)) {
         const int body = armor_slot_for(s->id);
         const uint8_t old = game->armor[body];
+        const uint16_t old_worn = game->armor_durability[body];
+        /* The incoming piece keeps its pool wear when the slot names one
+           (a swapped-out piece round-trips below), otherwise it is fresh
+           at full: equipping can never repair. */
+        const uint16_t fresh =
+            s->durability != 0 ? s->durability : armor_max_durability(s->id);
         game->armor[body] = s->id;
-        if (old != 0 &&
-            game_inv_add(game, RECIPE_MATERIAL, old, 1) != 0)
-            (void)game_spawn_item(game, RECIPE_MATERIAL, old, 1, game->x,
-                                  game->y - PLAYER_EYE_HEIGHT + 1.2f, game->z);
+        game->armor_durability[body] = fresh;
+        if (old != 0) {
+            /* The displaced piece keeps its remainder: a worn piece takes
+               its own empty slot (it must never merge into a fresh stack),
+               an unworn one rejoins the pool normally, and with nowhere to
+               go it drops worn at the feet rather than vanishing. */
+            const uint16_t old_max = armor_max_durability(old);
+            int kept = 0;
+            if (old_worn > 0 && old_worn < old_max) {
+                for (int i = 0; i < INV_SLOT_LIMIT; ++i) {
+                    if (game->slots[i].count != 0) continue;
+                    game->slots[i].kind = RECIPE_MATERIAL;
+                    game->slots[i].id = old;
+                    game->slots[i].count = 1;
+                    game->slots[i].durability = old_worn;
+                    kept = 1;
+                    break;
+                }
+            } else {
+                kept = game_inv_add(game, RECIPE_MATERIAL, old, 1) == 0;
+            }
+            if (!kept)
+                (void)game_spawn_item_worn(game, RECIPE_MATERIAL, old, 1,
+                                           game->x,
+                                           game->y - PLAYER_EYE_HEIGHT + 1.2f,
+                                           game->z, old_worn);
+        }
         s->count = (uint8_t)(s->count - 1);
-        if (s->count == 0) inventory_sync_mark(game);
+        if (s->count == 0) {
+            s->durability = 0;
+            inventory_sync_mark(game);
+        }
         game_mark_persistent_change(game);
         game_sync_hand(game);
         game_notify(game, STATUS_ARMOR_EQUIPPED);
@@ -4574,8 +6294,12 @@ int game_inv_use(Game *game, int slot) {
     if (s->count > 0 && s->kind == RECIPE_MATERIAL) {
         if (s->id == ITEM_APPLE) heal = APPLE_HEAL;
         else if (s->id == ITEM_BREAD) heal = BREAD_HEAL;
-        else if (s->id == ITEM_PORK) heal = PORK_HEAL;
+        else if (s->id == ITEM_PORK) heal = RAW_PORK_HEAL;
+        else if (s->id == ITEM_COOKED_PORK) heal = COOKED_PORK_HEAL;
+        else if (s->id == ITEM_STEW) heal = STEW_HEAL;
+        else if (s->id == ITEM_GOLDEN_APPLE) heal = GOLDEN_APPLE_HEAL;
         else if (s->id == ITEM_MILK_BUCKET) heal = MILK_HEAL;
+        else if (s->id == ITEM_GHAST_TEAR) heal = GHAST_TEAR_HEAL;
     }
     if (heal == 0 || game->health >= MAX_PLAYER_HEALTH) {
         game_notify(game, STATUS_NOTHING_TO_EAT);
@@ -4583,12 +6307,19 @@ int game_inv_use(Game *game, int slot) {
     }
     /* Consumed from this slot only: eating the apple you are pointing at must
        not quietly take one from a stack across the panel. */
+    const int ate_stew = (s->id == ITEM_STEW);
     s->count = (uint8_t)(s->count - 1);
     if (s->count == 0) inventory_sync_mark(game);
     {
         unsigned healed = (unsigned)game->health + heal;
         if (healed > MAX_PLAYER_HEALTH) healed = MAX_PLAYER_HEALTH;
         game->health = (uint8_t)healed;
+    }
+    /* The bowl comes back, the way the era's stew never ate the dish. */
+    if (ate_stew) {
+        if (game_inv_add(game, RECIPE_MATERIAL, ITEM_BOWL, 1) != 0)
+            (void)game_spawn_item(game, RECIPE_MATERIAL, ITEM_BOWL, 1,
+                                  game->x, game->y, game->z);
     }
     game_mark_persistent_change(game);
     game_sync_hand(game);
@@ -4615,6 +6346,7 @@ int game_inv_use(Game *game, int slot) {
    or a stack is stored in it, and lives in the M16-sized ChestEntity pool that
    region files persist beside the blocks. */
 #define CHEST_VIEW_SLOTS (CHEST_SLOT_COUNT + INV_SLOT_LIMIT)
+#define DOUBLE_CHEST_VIEW_SLOTS (DOUBLE_CHEST_SLOT_COUNT + INV_SLOT_LIMIT)
 
 const ChestEntity *game_open_chest(const Game *game) {
     if (!game || game->chest_open == 0) return NULL;
@@ -4623,17 +6355,54 @@ const ChestEntity *game_open_chest(const Game *game) {
     return &game->chests[index];
 }
 
-int game_chest_view_slots(void) { return CHEST_VIEW_SLOTS; }
+const ChestEntity *game_open_chest_second(const Game *game) {
+    if (!game || game->chest_open == 0 || game->chest_open_second == 0)
+        return NULL;
+    const int index = (int)game->chest_open_second - 1;
+    if (index < 0 || index >= game->chest_count) return NULL;
+    if (index == (int)game->chest_open - 1) return NULL;
+    return &game->chests[index];
+}
+
+int game_chest_is_double(const Game *game) {
+    return game_open_chest_second(game) != NULL;
+}
+
+/* Cursor-space size follows the pairing: 54 for a single chest, 72 for a
+   double. Every cursor bound in this section goes through here so a double
+   chest can never address a pool slot that moved. */
+static int chest_view_count(const Game *game) {
+    return game_chest_is_double(game) ? DOUBLE_CHEST_VIEW_SLOTS
+                                      : CHEST_VIEW_SLOTS;
+}
+
+int game_chest_view_slots(const Game *game) {
+    if (!game || game->chest_open == 0) return CHEST_VIEW_SLOTS;
+    return chest_view_count(game);
+}
 
 static InvSlot *chest_view_slot(Game *game, int index) {
-    if (index < 0 || index >= CHEST_VIEW_SLOTS) return NULL;
-    if (index < CHEST_SLOT_COUNT) {
-        if (game->chest_open == 0) return NULL;
-        const int ci = (int)game->chest_open - 1;
-        if (ci < 0 || ci >= game->chest_count) return NULL;
-        return &game->chests[ci].slots[index];
+    if (!game) return NULL;
+    const int count = chest_view_count(game);
+    if (index < 0 || index >= count) return NULL;
+    if (game->chest_open == 0) return NULL;
+    const int ci = (int)game->chest_open - 1;
+    if (ci < 0 || ci >= game->chest_count) return NULL;
+    if (index < CHEST_SLOT_COUNT) return &game->chests[ci].slots[index];
+    if (game_chest_is_double(game)) {
+        if (index < DOUBLE_CHEST_SLOT_COUNT) {
+            const int si = (int)game->chest_open_second - 1;
+            return &game->chests[si].slots[index - CHEST_SLOT_COUNT];
+        }
+        return &game->slots[index - DOUBLE_CHEST_SLOT_COUNT];
     }
     return &game->slots[index - CHEST_SLOT_COUNT];
+}
+
+const InvSlot *game_chest_view_slot_at(const Game *game, int index) {
+    /* The renderer only reads; route through the same mapping the verbs
+       write so the screen can never show a slot the cursor cannot reach. */
+    return chest_view_slot((Game *)game, index);
 }
 
 /* Move up to `amount` from src to dst across the two arrays. Empty takes the
@@ -4677,15 +6446,17 @@ static void chest_swap(InvSlot *a, InvSlot *b) {
    player did not pick, so the mark is dropped exactly as the inventory pane's
    is. */
 static void chest_sync_mark(Game *game) {
-    if (game->chest_selection >= CHEST_VIEW_SLOTS) game->chest_selection = 0;
+    if (game->chest_selection >= chest_view_count(game))
+        game->chest_selection = 0;
     if (game->inv_source == INV_SOURCE_NONE) return;
     const InvSlot *s = chest_view_slot(game, game->inv_source);
     if (!s || s->count == 0) game->inv_source = INV_SOURCE_NONE;
 }
 
 static void chest_view_move(Game *game, int delta) {
+    const int count = chest_view_count(game);
     int index = (int)game->chest_selection + delta;
-    index = ((index % CHEST_VIEW_SLOTS) + CHEST_VIEW_SLOTS) % CHEST_VIEW_SLOTS;
+    index = ((index % count) + count) % count;
     game->chest_selection = (uint8_t)index;
     chest_sync_mark(game);
 }
@@ -4726,9 +6497,13 @@ static int chest_view_mark(Game *game, int index) {
     const unsigned moved = chest_transfer_slots(src, dst, src->count);
     if (moved == 0) {
         /* A full destination: name the chest when that is what is full, so
-           "the chest is full" reads differently from a generic refusal. */
-        game_notify(game, index < CHEST_SLOT_COUNT ? STATUS_CHEST_FULL
-                                                   : STATUS_CANNOT_MOVE);
+           "the chest is full" reads differently from a generic refusal.
+           Either half of a double chest counts as the chest. */
+        const int chest_slots = game_chest_is_double(game)
+                                    ? DOUBLE_CHEST_SLOT_COUNT
+                                    : CHEST_SLOT_COUNT;
+        game_notify(game, index < chest_slots ? STATUS_CHEST_FULL
+                                              : STATUS_CANNOT_MOVE);
         return 0;
     }
     if (src->count == 0) game->inv_source = INV_SOURCE_NONE;
@@ -4808,7 +6583,10 @@ static int chest_view_drop(Game *game, int index) {
     return 1;
 }
 
-/* Opens the chest at the ray target, creating its record on first use. */
+/* Opens the chest at the ray target, creating its record on first use. An
+   adjacent chest block joins as the second half (double chest): the neighbour
+   is the first of +x/-x/+z/-z holding BLOCK_CHEST, and only one neighbour
+   ever joins, so three in a row open as a double plus a single. */
 static void chest_open_target(Game *game) {
     int hx, hy, hz, lx, ly, lz;
     if (!game_ray_target(game, &hx, &hy, &hz, &lx, &ly, &lz)) return;
@@ -4819,6 +6597,17 @@ static void chest_open_target(Game *game) {
         return;
     }
     game->chest_open = (uint8_t)((c - game->chests) + 1);
+    game->chest_open_second = 0;
+    static const int DX[4] = {1, -1, 0, 0};
+    static const int DZ[4] = {0, 0, 1, -1};
+    for (int n = 0; n < 4; ++n) {
+        const int nx = hx + DX[n], nz = hz + DZ[n];
+        if (game_block(game, nx, hy, nz) != BLOCK_CHEST) continue;
+        ChestEntity *second = game_chest_at(game, nx, hy, nz, 1);
+        if (!second || second == c) continue;
+        game->chest_open_second = (uint8_t)((second - game->chests) + 1);
+        break;
+    }
     game->chest_selection = 0;
     game_inv_cursor_default(game);
     game->inv_source = INV_SOURCE_NONE;
@@ -4827,18 +6616,23 @@ static void chest_open_target(Game *game) {
 }
 
 /* The chest screen. Returns 1 while it owns the frame. */
+static void chest_close(Game *game) {
+    game->chest_open = 0;
+    game->chest_open_second = 0;
+}
+
 static int game_update_chest_input(Game *game, uint32_t held,
                                    uint32_t pressed, float dt) {
     if (!game->chest_open) return 0;
     if (!game_open_chest(game)) {
         /* The open chest record vanished (a new world, a load): close. */
-        game->chest_open = 0;
+        chest_close(game);
         return 0;
     }
     const uint32_t nav_pressed =
         pressed | navigation_repeat(game, held, pressed, dt);
     if (nav_pressed & (INPUT_INVENTORY | INPUT_MENU_CANCEL)) {
-        game->chest_open = 0;
+        chest_close(game);
         game->inv_source = INV_SOURCE_NONE;
         game->nav_repeat_timer = -1.0f;
         return 1;
@@ -4864,6 +6658,425 @@ static int game_update_chest_input(Game *game, uint32_t held,
         return 1;
     }
     return 1;
+}
+
+/* ------------------------------------------------------------------------- */
+/* Dispenser storage and firing                                              */
+/* ------------------------------------------------------------------------- */
+/*
+   A dispenser is a 9-slot box that fires one stack unit per rising edge
+   toward its facing. Arrows fly (the same pool the bow uses), full buckets
+   pour ahead when the front cell is air (the empty pail stays inside),
+   anything else drops as an item entity. The pane reuses the chest verbs'
+   shape — one cursor over dispenser + pool, mark/move/split/drop — through
+   the same two-array helpers (chest_transfer_slots/chest_swap), because a
+   second vocabulary for the same moves would be learned wrong.
+   Contents persist beside the blocks and spill on break, exactly like
+   furnace contents. */
+
+#define DISPENSER_VIEW_SLOTS (DISPENSER_SLOT_COUNT + INV_SLOT_LIMIT)
+
+static DispenserEntity *dispenser_at(Game *game, int x, int y, int z,
+                                     int create) {
+    if (!game) return NULL;
+    for (uint8_t i = 0; i < game->dispenser_count; ++i) {
+        if (game->dispensers[i].x == (int16_t)x &&
+            game->dispensers[i].y == (int16_t)y &&
+            game->dispensers[i].z == (int16_t)z) {
+            return &game->dispensers[i];
+        }
+    }
+    if (!create || game->dispenser_count >= DISPENSER_ENTITY_LIMIT)
+        return NULL;
+    DispenserEntity *d = &game->dispensers[game->dispenser_count++];
+    memset(d, 0, sizeof(*d));
+    d->x = (int16_t)x;
+    d->y = (int16_t)y;
+    d->z = (int16_t)z;
+    return d;
+}
+
+static void dispenser_remove(Game *game, int x, int y, int z) {
+    for (uint8_t i = 0; i < game->dispenser_count; ++i) {
+        if (game->dispensers[i].x != x || game->dispensers[i].y != y ||
+            game->dispensers[i].z != z)
+            continue;
+        game->dispensers[i] = game->dispensers[--game->dispenser_count];
+        memset(&game->dispensers[game->dispenser_count], 0,
+               sizeof(DispenserEntity));
+        return;
+    }
+}
+
+/* Whatever the pool cannot hold drops at the dispenser feet instead of
+   vanishing: a full inventory must never delete dispensed goods. */
+static void dispenser_spill(Game *game, const DispenserEntity *d) {
+    if (!d) return;
+    const float x = (float)d->x + 0.5f, y = (float)d->y + 0.5f,
+                z = (float)d->z + 0.5f;
+    for (int i = 0; i < DISPENSER_SLOT_COUNT; ++i) {
+        const InvSlot *s = &d->slots[i];
+        if (s->count == 0) continue;
+        if (s->kind == RECIPE_TOOL)
+            (void)game_spawn_item_worn(game, s->kind, s->id, s->count, x, y,
+                                       z, s->durability);
+        else
+            (void)game_spawn_item(game, s->kind, s->id, s->count, x, y, z);
+    }
+}
+
+const DispenserEntity *game_open_dispenser(const Game *game) {
+    if (!game || game->dispenser_open == 0) return NULL;
+    const int index = (int)game->dispenser_open - 1;
+    if (index < 0 || index >= game->dispenser_count) return NULL;
+    return &game->dispensers[index];
+}
+
+int game_dispenser_view_slots(const Game *game) {
+    (void)game;
+    return DISPENSER_VIEW_SLOTS;
+}
+
+static InvSlot *dispenser_view_slot(Game *game, int index) {
+    if (!game) return NULL;
+    if (index < 0 || index >= DISPENSER_VIEW_SLOTS) return NULL;
+    if (game->dispenser_open == 0) return NULL;
+    const int di = (int)game->dispenser_open - 1;
+    if (di < 0 || di >= game->dispenser_count) return NULL;
+    if (index < DISPENSER_SLOT_COUNT)
+        return &game->dispensers[di].slots[index];
+    return &game->slots[index - DISPENSER_SLOT_COUNT];
+}
+
+const InvSlot *game_dispenser_view_slot_at(const Game *game, int index) {
+    return dispenser_view_slot((Game *)game, index);
+}
+
+static void dispenser_sync_mark(Game *game) {
+    if (game->dispenser_selection >= DISPENSER_VIEW_SLOTS)
+        game->dispenser_selection = 0;
+    if (game->inv_source == INV_SOURCE_NONE) return;
+    const InvSlot *s = dispenser_view_slot(game, game->inv_source);
+    if (!s || s->count == 0) game->inv_source = INV_SOURCE_NONE;
+}
+
+static void dispenser_view_move(Game *game, int delta) {
+    int index = (int)game->dispenser_selection + delta;
+    index = ((index % DISPENSER_VIEW_SLOTS) + DISPENSER_VIEW_SLOTS) %
+            DISPENSER_VIEW_SLOTS;
+    game->dispenser_selection = (uint8_t)index;
+    dispenser_sync_mark(game);
+}
+
+static int dispenser_view_mark(Game *game, int index) {
+    InvSlot *dst = dispenser_view_slot(game, index);
+    if (!dst) return 0;
+    game->dispenser_selection = (uint8_t)index;
+    dispenser_sync_mark(game);
+    if (game->inv_source == INV_SOURCE_NONE) {
+        if (dst->count == 0) {
+            game_notify(game, STATUS_SELECT_SLOT);
+            return 0;
+        }
+        game->inv_source = (uint8_t)index;
+        game_notify(game, STATUS_SELECTED);
+        return 0;
+    }
+    if (game->inv_source == (uint8_t)index) {
+        game->inv_source = INV_SOURCE_NONE;
+        return 0;
+    }
+    InvSlot *src = dispenser_view_slot(game, game->inv_source);
+    if (!src) {
+        game->inv_source = INV_SOURCE_NONE;
+        return 0;
+    }
+    const int same =
+        dst->count > 0 && dst->kind == src->kind && dst->id == src->id;
+    if (dst->count > 0 && (!same || src->kind == RECIPE_TOOL)) {
+        chest_swap(src, dst);
+        game->inv_source = INV_SOURCE_NONE;
+        game_notify(game, STATUS_MOVED);
+        game_mark_persistent_change(game);
+        game_sync_hand(game);
+        return 1;
+    }
+    const unsigned moved = chest_transfer_slots(src, dst, src->count);
+    if (moved == 0) {
+        game_notify(game, STATUS_CANNOT_MOVE);
+        return 0;
+    }
+    if (src->count == 0) game->inv_source = INV_SOURCE_NONE;
+    game_notify(game, STATUS_MOVED);
+    game_mark_persistent_change(game);
+    game_sync_hand(game);
+    return 1;
+}
+
+static int dispenser_view_split(Game *game, int index) {
+    InvSlot *dst = dispenser_view_slot(game, index);
+    if (!dst) return 0;
+    game->dispenser_selection = (uint8_t)index;
+    dispenser_sync_mark(game);
+    if (game->inv_source == INV_SOURCE_NONE ||
+        game->inv_source == (uint8_t)index) {
+        game_notify(game, STATUS_SELECT_SLOT);
+        return 0;
+    }
+    InvSlot *src = dispenser_view_slot(game, game->inv_source);
+    if (!src || src->kind == RECIPE_TOOL) {
+        game_notify(game, STATUS_CANNOT_MOVE);
+        return 0;
+    }
+    if (dst->count > 0 &&
+        (dst->kind != src->kind || dst->id != src->id)) {
+        game_notify(game, STATUS_CANNOT_MOVE);
+        return 0;
+    }
+    const unsigned half = (unsigned)((src->count + 1u) / 2u);
+    const unsigned moved = chest_transfer_slots(src, dst, half);
+    if (moved == 0) {
+        game_notify(game, STATUS_CANNOT_MOVE);
+        return 0;
+    }
+    game_notify(game, STATUS_SPLIT);
+    game_mark_persistent_change(game);
+    game_sync_hand(game);
+    return 1;
+}
+
+static int dispenser_view_drop(Game *game, int index) {
+    InvSlot *s = dispenser_view_slot(game, index);
+    if (!s || s->count == 0) {
+        game_notify(game, STATUS_NO_BLOCKS_LEFT);
+        return 0;
+    }
+    game->dispenser_selection = (uint8_t)index;
+    const int whole = game->inv_source == (uint8_t)index;
+    const uint8_t kind = s->kind, id = s->id;
+    const uint8_t take =
+        (uint8_t)(whole || kind == RECIPE_TOOL ? s->count : 1);
+    const uint16_t worn = s->durability;
+    const float fx = sinf(game->yaw), fz = cosf(game->yaw);
+    s->count = (uint8_t)(s->count - take);
+    if (s->count == 0) {
+        s->durability = 0;
+        if (game->inv_source == (uint8_t)index)
+            game->inv_source = INV_SOURCE_NONE;
+    }
+    const int spawned =
+        kind == RECIPE_TOOL
+            ? game_spawn_item_worn(game, kind, id, take,
+                                   game->x + fx * 1.5f,
+                                   game->y - PLAYER_EYE_HEIGHT + 1.2f,
+                                   game->z + fz * 1.5f, worn)
+            : game_spawn_item(game, kind, id, take, game->x + fx * 1.5f,
+                              game->y - PLAYER_EYE_HEIGHT + 1.2f,
+                              game->z + fz * 1.5f);
+    if (!spawned) {
+        s->count = (uint8_t)(s->count + take);
+        s->durability = worn;
+        game_notify(game, STATUS_CANNOT_MOVE);
+        return 0;
+    }
+    game_mark_persistent_change(game);
+    game_sync_hand(game);
+    game_notify(game, STATUS_DROPPED);
+    return 1;
+}
+
+/* Opens the dispenser at the ray target, creating its record on first use. */
+static void dispenser_open_target(Game *game) {
+    int hx, hy, hz, lx, ly, lz;
+    if (!game_ray_target(game, &hx, &hy, &hz, &lx, &ly, &lz)) return;
+    if (game_block(game, hx, hy, hz) != BLOCK_DISPENSER) return;
+    DispenserEntity *d = dispenser_at(game, hx, hy, hz, 1);
+    if (!d) {
+        game_notify(game, STATUS_INVENTORY_FULL);
+        return;
+    }
+    game->dispenser_open = (uint8_t)((d - game->dispensers) + 1);
+    game->dispenser_selection = 0;
+    game_inv_cursor_default(game);
+    game->inv_source = INV_SOURCE_NONE;
+    game->nav_repeat_timer = -1.0f;
+    game_mark_persistent_change(game);
+}
+
+static void dispenser_close(Game *game) {
+    game->dispenser_open = 0;
+}
+
+/* The dispenser screen. Returns 1 while it owns the frame. */
+static int game_update_dispenser_input(Game *game, uint32_t held,
+                                       uint32_t pressed, float dt) {
+    if (!game->dispenser_open) return 0;
+    if (!game_open_dispenser(game)) {
+        dispenser_close(game);
+        return 0;
+    }
+    const uint32_t nav_pressed =
+        pressed | navigation_repeat(game, held, pressed, dt);
+    if (nav_pressed & (INPUT_INVENTORY | INPUT_MENU_CANCEL)) {
+        dispenser_close(game);
+        game->inv_source = INV_SOURCE_NONE;
+        game->nav_repeat_timer = -1.0f;
+        return 1;
+    }
+    if (nav_pressed & INPUT_FORWARD)
+        dispenser_view_move(game, -9);
+    else if (nav_pressed & INPUT_BACK)
+        dispenser_view_move(game, 9);
+    else if (nav_pressed & INPUT_STRAFE_LEFT)
+        dispenser_view_move(game, -1);
+    else if (nav_pressed & INPUT_STRAFE_RIGHT)
+        dispenser_view_move(game, 1);
+    if (pressed & INPUT_PLACE) {
+        (void)dispenser_view_split(game, game->dispenser_selection);
+        return 1;
+    }
+    if (pressed & INPUT_TOGGLE_INVERT) {
+        (void)dispenser_view_drop(game, game->dispenser_selection);
+        return 1;
+    }
+    if (pressed & INPUT_MENU_CONFIRM) {
+        (void)dispenser_view_mark(game, game->dispenser_selection);
+        return 1;
+    }
+    return 1;
+}
+
+/* One arrow out of the dispenser's mouth, along its facing, level. The same
+   pool and the same allegiance as the player's own shots (they bite mobs,
+   not the body). */
+static void dispenser_spawn_arrow(Game *game, float x, float y, float z,
+                                  float dx, float dz) {
+    for (int i = 0; i < ARROW_LIMIT; ++i) {
+        if (game->arrows[i].alive) continue;
+        ArrowEntity *a = &game->arrows[i];
+        a->x = x;
+        a->y = y;
+        a->z = z;
+        const float speed = 20.0f;
+        a->vx = dx * speed;
+        a->vy = 0.0f;
+        a->vz = dz * speed;
+        a->age = 0.0f;
+        a->hostile = 0;
+        a->projectile = PROJECTILE_ARROW;
+        a->alive = 1;
+        return;
+    }
+}
+
+/* Fires the first stocked slot toward the facing: arrows fly, full buckets
+   pour into an air mouth (the pail stays), anything else drops. One unit per
+   call; the edge detector decides when a call happens. */
+static void dispenser_dispense(Game *game, DispenserEntity *d, int dx,
+                               int dz) {
+    if (!game || !d) return;
+    const float fx = (float)d->x + 0.5f + (float)dx;
+    const float fy = (float)d->y + 0.5f;
+    const float fz = (float)d->z + 0.5f + (float)dz;
+    for (int i = 0; i < DISPENSER_SLOT_COUNT; ++i) {
+        InvSlot *s = &d->slots[i];
+        if (s->count == 0) continue;
+        if (s->kind == RECIPE_MATERIAL && s->id == ITEM_ARROW) {
+            dispenser_spawn_arrow(game, fx, fy, fz, (float)dx, (float)dz);
+            game_audio_at(game, MINENANO_SOUND_SHOOT, (float)d->x + 0.5f,
+                          (float)d->y + 0.5f, (float)d->z + 0.5f);
+            s->count = (uint8_t)(s->count - 1);
+            if (s->count == 0) memset(s, 0, sizeof(*s));
+        } else if (s->kind == RECIPE_MATERIAL &&
+                   (s->id == ITEM_WATER_BUCKET ||
+                    s->id == ITEM_LAVA_BUCKET)) {
+            const int bx = (int)minenano_floorf(fx), by = (int)minenano_floorf(fy),
+                      bz = (int)minenano_floorf(fz);
+            if (by < 1 || by >= WORLD_HEIGHT - 1 ||
+                game_block(game, bx, by, bz) != BLOCK_AIR)
+                return;
+            const uint8_t fluid = s->id == ITEM_LAVA_BUCKET
+                                      ? BLOCK_STATIONARY_LAVA
+                                      : BLOCK_WATER;
+            if (game_set_block(game, bx, by, bz, fluid) != WORLD_ACCESS_OK)
+                return;
+            (void)game_set_meta(game, bx, by, bz, 0);
+            s->count = (uint8_t)(s->count - 1);
+            if (s->count == 0) memset(s, 0, sizeof(*s));
+            /* The pail stays: park the empty back in the box when it fits,
+               spill it at the feet when it does not. */
+            {
+                int parked = 0;
+                for (int k = 0; k < DISPENSER_SLOT_COUNT; ++k) {
+                    InvSlot *t = &d->slots[k];
+                    if (t->count == 0) {
+                        t->kind = RECIPE_MATERIAL;
+                        t->id = ITEM_BUCKET;
+                        t->count = 1;
+                        t->durability = 0;
+                        parked = 1;
+                        break;
+                    }
+                    if (t->kind == RECIPE_MATERIAL && t->id == ITEM_BUCKET &&
+                        t->count < MATERIAL_STACK_LIMIT) {
+                        t->count = (uint8_t)(t->count + 1);
+                        parked = 1;
+                        break;
+                    }
+                }
+                if (!parked)
+                    (void)game_spawn_item(game, RECIPE_MATERIAL, ITEM_BUCKET,
+                                          1, fx, fy, fz);
+            }
+            game_audio(MINENANO_SOUND_PLACE);
+        } else {
+            if (s->kind == RECIPE_TOOL) {
+                (void)game_spawn_item_worn(game, s->kind, s->id, s->count,
+                                           fx, fy, fz, s->durability);
+            } else {
+                (void)game_spawn_item(game, s->kind, s->id, s->count, fx,
+                                      fy, fz);
+            }
+            memset(s, 0, sizeof(*s));
+            game_audio(MINENANO_SOUND_PLACE);
+        }
+        game->changed_blocks++;
+        game_mark_persistent_change(game);
+        return;
+    }
+}
+
+/* Rising edge for dispensers: power with a clear latch fires once and sets
+   it; silence clears it. The facing and the latch share the block meta
+   (bits 0..1 face, 0x4 wired), so no record state is needed. */
+void game_dispenser_fire_update(Game *game, int x, int y, int z) {
+    if (!game || !game->world) return;
+    if (game_block(game, x, y, z) != BLOCK_DISPENSER) return;
+    DispenserEntity *d = dispenser_at(game, x, y, z, 0);
+    if (!d) return;
+    uint8_t meta = 0;
+    if (world_get_meta(game->world, x, y, z, &meta) != WORLD_ACCESS_OK)
+        meta = 0;
+    static const int nd[6][3] = {{1, 0, 0}, {-1, 0, 0}, {0, 0, 1},
+                                 {0, 0, -1}, {0, 1, 0}, {0, -1, 0}};
+    int powered = 0;
+    for (int k = 0; k < 6 && !powered; ++k)
+        powered = game_cell_is_powered(game, x + nd[k][0], y + nd[k][1],
+                                       z + nd[k][2]);
+    const int latched = (meta & DISPENSER_META_LATCH) != 0;
+    if (powered && !latched) {
+        int dx = 0, dz = 0;
+        piston_face_dir((int)(meta & 0x3u), &dx, &dz);
+        dispenser_dispense(game, d, dx, dz);
+        (void)game_set_meta(game, x, y, z, (uint8_t)(meta | DISPENSER_META_LATCH));
+        game->changed_blocks++;
+        game_mark_persistent_change(game);
+    } else if (!powered && latched) {
+        (void)game_set_meta(game, x, y, z,
+                            (uint8_t)(meta & (uint8_t)~DISPENSER_META_LATCH));
+        game->changed_blocks++;
+        game_mark_persistent_change(game);
+    }
 }
 
 /* ------------------------------------------------------------------------- */
@@ -4981,12 +7194,72 @@ static void game_update_weather(Game *game, float dt) {
     }
 }
 
-/* Re-centres the streaming window toward the movement direction before the
-   player reaches an unloaded column. The window only re-centers once the
-   player leaves the inner 3x3, so edits and arena fixtures never churn
-   resident chunks. */
+/* Quiet background ambience: rain patter, distant thunder and mob idle
+   calls. Every voice already exists and plays attenuated by distance, so a
+   storm rumbles and the dark mutters without a single new sample or enum.
+   Deterministic in cadence (fixed intervals, nearest-body choice), silent
+   when the driver is off, and inaudible past a few blocks — a harness that
+   never stands in rain near mobs hears nothing new. Play frames only, next
+   to the weather update. */
+static void game_update_ambience(Game *game, float dt) {
+    if (dt <= 0.0f) return;
+    if (game->weather == WEATHER_RAIN) {
+        game->ambient_rain_timer -= dt;
+        if (game->ambient_rain_timer <= 0.0f) {
+            game->ambient_rain_timer = 0.9f;
+            /* Patter overhead, far enough to arrive soft through the
+               distance falloff (full to 8 blocks, silent past 24). */
+            game_audio_at(game, MINENANO_SOUND_SPLASH, game->x + 12.0f,
+                          game->y, game->z);
+        }
+        game->ambient_thunder_timer -= dt;
+        if (game->ambient_thunder_timer <= 0.0f) {
+            game->ambient_thunder_timer = 13.0f;
+            game_audio_at(game, MINENANO_SOUND_EXPLODE, game->x + 20.0f,
+                          game->y, game->z);
+        }
+    } else {
+        game->ambient_rain_timer = 0.9f;
+        game->ambient_thunder_timer = 13.0f;
+    }
+    game->ambient_mob_timer -= dt;
+    if (game->ambient_mob_timer > 0.0f) return;
+    game->ambient_mob_timer = 7.0f;
+    /* The nearest body within earshot idly calls: a quiet hurt voice reads
+       as a growl/oink at this size, and silence past 12 blocks keeps the
+       night from narrating itself. */
+    const Mob *nearest = NULL;
+    float nearest_d2 = 12.0f * 12.0f;
+    for (int i = 0; i < MOB_LIMIT; ++i) {
+        const Mob *mob = mobs_at(&game->mobs, i);
+        if (!mob) continue;
+        const float dx = mob->x - game->x, dz = mob->z - game->z;
+        const float d2 = dx * dx + dz * dz;
+        if (d2 < nearest_d2) {
+            nearest_d2 = d2;
+            nearest = mob;
+        }
+    }
+    if (nearest)
+        game_audio_at(game, MINENANO_SOUND_MOB_HURT, nearest->x, nearest->y,
+                      nearest->z);
+}
+
+/* Re-centres the streaming window when the player leaves its inner 3x3, so
+   edits and arena fixtures never churn resident chunks. Centres on the
+   PLAYER chunk, not on a movement lead: a lead-biased centre over-shifts
+   (multi-column jumps from a 1.9-block lookahead plus a yaw-blind strafe
+   term) and can evict the chunk the player's own tail still overlaps while
+   the footprint gate waits for it — a permanent hold with a full window
+   (traverse_bench walk_diag proved it: 183 held frames at ready=25). The
+   destination is always inside a player-centred window anyway (the 1.6-block
+   gate lookahead never leaves the neighbouring chunk), and nearest-first
+   order still serves it early; trunk stability (the inner 3x3) is unchanged.
+   The window therefore always contains the whole body footprint, which is
+   what keeps the footprint gate deadlock-free. */
 static void game_update_prefetch_window(Game *game, uint32_t held) {
     if (!game->world) return;
+    (void)held;
     const int pcx = minenano_floorf(game->x) >> 4;
     const int pcz = minenano_floorf(game->z) >> 4;
     int wx = 0, wz = 0;
@@ -4995,17 +7268,7 @@ static void game_update_prefetch_window(Game *game, uint32_t held) {
     const int inner_min_z = wz + 1, inner_max_z = wz + WORLD_CACHE_SIDE - 2;
     if (pcx < inner_min_x || pcx > inner_max_x || pcz < inner_min_z ||
         pcz > inner_max_z) {
-        int lead_x = pcx, lead_z = pcz;
-        if (held & INPUT_FORWARD) {
-            lead_x += (int)(sinf(game->yaw) * 1.9f);
-            lead_z += (int)(cosf(game->yaw) * 1.9f);
-        } else if (held & INPUT_BACK) {
-            lead_x -= (int)(sinf(game->yaw) * 1.9f);
-            lead_z -= (int)(cosf(game->yaw) * 1.9f);
-        }
-        if (held & INPUT_STRAFE_LEFT) --lead_x;
-        if (held & INPUT_STRAFE_RIGHT) ++lead_x;
-        world_request_window(game->world, lead_x, lead_z);
+        world_request_window(game->world, pcx, pcz);
     }
 }
 
@@ -5034,41 +7297,81 @@ static void game_update_water_state(Game *game) {
     const uint8_t eye_block = game_block(game, minenano_floorf(game->x),
                                          minenano_floorf(game->y),
                                          minenano_floorf(game->z));
+    /* Entering or leaving the water is audible: the bucket pour already had
+       its splash, but the body itself crossed silently. One edge-triggered
+       voice each way, at the body, so wading in and climbing out both land. */
+    const int was_in_water = game->in_water != 0;
     game->in_water = (feet_block == BLOCK_WATER ||
                       feet_block == BLOCK_FLOWING_WATER ||
                       waist_block == BLOCK_WATER ||
                       waist_block == BLOCK_FLOWING_WATER);
+    if (game->in_water != was_in_water && game->world_ready)
+        game_audio_at(game, MINENANO_SOUND_SPLASH, game->x, game->y, game->z);
     game->head_in_water = (eye_block == BLOCK_WATER ||
                            eye_block == BLOCK_FLOWING_WATER);
 }
 
 /* Horizontal movement with collision-aware step-up / ledge descent, plus the
-   first-person bob phase. Raises game->moving while translation input is
-   live, which is what pauses the distant LOD fill (see game_load_progress):
-   the fill cannot keep up with a walking player on this hardware, so motion
-   frames skip it and it resumes when the player stops. */
+    first-person bob phase. Raises game->moving while translation input is
+    live, which is what pauses the distant LOD fill (see game_load_progress):
+    the fill cannot keep up with a walking player on this hardware, so motion
+    frames skip it and it resumes when the player stops. */
+static void vehicle_ride_step(Game *game, uint32_t held, float dt);
 static void game_update_movement(Game *game, uint32_t held, float dt) {
+    /* Riding owns locomotion: the inputs drive the hull and the body rides
+       it, so the walking below never runs. */
+    if (game->riding) {
+        vehicle_ride_step(game, held, dt);
+        return;
+    }
     float forward = 0.0f, side = 0.0f;
     if (held & INPUT_FORWARD) forward += 1.0f;
     if (held & INPUT_BACK) forward -= 1.0f;
     if (held & INPUT_STRAFE_LEFT) side -= 1.0f;
     if (held & INPUT_STRAFE_RIGHT) side += 1.0f;
     if (forward != 0.0f || side != 0.0f) game->moving = 1;
-    /* The loaded boundary is solid: hold horizontal motion while the lead
-       column streams so a pending window can never be walked through. */
+    /* Sneak's edge refusal compares destination support against the feet
+       the step started from. */
+    const float sneak_feet = game->y - PLAYER_EYE_HEIGHT;
+    int sneaking = 0;
+    /* The loaded boundary is solid: hold horizontal motion while the
+       footprint streams, so a pending window can never be walked through.
+       Both the current body corners and the lead corners (1.6 blocks ahead
+       plus the body radius) must be resident: a diagonal step whose centre
+       still reads ready must not drag a corner into an unready chunk, where
+       reads turn to phantom bedrock (blocking walls out of thin air) or —
+       through the dismount path — a hull the physics never gated. Checking
+       the standing footprint too keeps the answer safe if a window ever
+       shifted under a standing player: holding is always the safe verdict. */
     if (game->world && (forward != 0.0f || side != 0.0f)) {
-        const int lead_x =
-            minenano_floorf(game->x + sinf(game->yaw) * forward * 1.6f +
-                            cosf(game->yaw) * side * 1.6f) >>
-            4;
-        const int lead_z =
-            minenano_floorf(game->z + cosf(game->yaw) * forward * 1.6f -
-                            sinf(game->yaw) * side * 1.6f) >>
-            4;
-        if (!world_chunk_is_ready(game->world, lead_x, lead_z)) {
+        const float dir_x = sinf(game->yaw) * forward + cosf(game->yaw) * side;
+        const float dir_z = cosf(game->yaw) * forward - sinf(game->yaw) * side;
+        const float lead_x = game->x + dir_x * 1.6f;
+        const float lead_z = game->z + dir_z * 1.6f;
+        static const float CORNER[4][2] = {{-PLAYER_RADIUS, -PLAYER_RADIUS},
+                                           {-PLAYER_RADIUS, PLAYER_RADIUS},
+                                           {PLAYER_RADIUS, -PLAYER_RADIUS},
+                                           {PLAYER_RADIUS, PLAYER_RADIUS}};
+        int footprint_ready = 1;
+        for (int corner = 0; corner < 4 && footprint_ready; ++corner) {
+            const int cur_cx =
+                minenano_floorf(game->x + CORNER[corner][0]) >> 4;
+            const int cur_cz =
+                minenano_floorf(game->z + CORNER[corner][1]) >> 4;
+            const int lead_cx =
+                minenano_floorf(lead_x + CORNER[corner][0]) >> 4;
+            const int lead_cz =
+                minenano_floorf(lead_z + CORNER[corner][1]) >> 4;
+            if (!world_chunk_is_ready(game->world, cur_cx, cur_cz) ||
+                !world_chunk_is_ready(game->world, lead_cx, lead_cz))
+                footprint_ready = 0;
+        }
+        if (!footprint_ready) {
             forward = 0.0f;
             side = 0.0f;
+            if (!game->loading_window) ++game->stream_gate_blocks;
             game->loading_window = 1;
+            ++game->stream_hold_frames;
         } else {
             game->loading_window = 0;
         }
@@ -5081,12 +7384,34 @@ static void game_update_movement(Game *game, uint32_t held, float dt) {
             forward /= magnitude;
             side /= magnitude;
         }
-        float base_speed = (held & INPUT_SPRINT) ? 5.2f : 3.2f;
+        /* Era walk is 4.3 blocks/s; the sprint chord stays as the Nano's
+           stand-in for double-tap (documented divergence). Sneak crawls at
+           the era's 1.3. */
+        float base_speed = (held & INPUT_SPRINT) ? 5.2f : 4.3f;
+        sneaking =
+            (held & INPUT_SNEAK) && game->grounded && !game->in_water;
+        if (sneaking) base_speed = 1.3f;
         if (game->in_water) base_speed *= 0.62f;
         const float speed = base_speed * dt;
         const float dx = (sinf(game->yaw) * forward + cosf(game->yaw) * side) * speed;
         const float dz = (cosf(game->yaw) * forward - sinf(game->yaw) * side) * speed;
-        const float nx = game->x + dx, nz = game->z + dz;
+        /* Sneak refuses edges up front: when the destination footing falls
+           away, the step never starts — no snap-down to undo, no ledge to
+           leave. Borders never refuse (unknown reads must not trap the body
+           at a loading edge). Recomputed after the verdict so a refused
+           step truly stands still. */
+        float mx = dx, mz = dz;
+        if (sneaking && !game->loading_window) {
+            const float here =
+                player_support_surface(game, game->x, game->z, sneak_feet);
+            const float there = player_support_surface(
+                game, game->x + dx, game->z + dz, sneak_feet);
+            if (there < here - 0.05f) {
+                mx = 0.0f;
+                mz = 0.0f;
+            }
+        }
+        const float nx = game->x + mx, nz = game->z + mz;
         const float current_feet_y = game->y - PLAYER_EYE_HEIGHT;
 
         /* Test X movement */
@@ -5166,10 +7491,32 @@ static void game_update_movement(Game *game, uint32_t held, float dt) {
     if (game->walk_phase > 6.2831853f) game->walk_phase -= 6.2831853f;
 }
 
-/* Jump impulse and gravity integration, with the ceiling and floor contacts. */
-static void game_update_jump_gravity(Game *game, uint32_t pressed, float dt) {
-    if ((pressed & INPUT_JUMP) && (game->grounded || game->in_water)) {
+/* Jump impulse and gravity integration, with the ceiling and floor contacts.
+   Water is swum, not jumped: holding jump rises toward 2 blocks/s and
+   letting go sinks toward 2 blocks/s, the era's rates. Ladders climb at
+   2 blocks/s while jump is held against them. */
+static void game_update_jump_gravity(Game *game, uint32_t held,
+                                     uint32_t pressed, float dt) {
+    /* Riding sets the pose: gravity never touches a seated body. Jump steps
+       off instead (handled with the dismount input below). */
+    if (game->riding) return;
+    const int fpx = minenano_floorf(game->x);
+    const int fpz = minenano_floorf(game->z);
+    const float feet_y = game->y - PLAYER_EYE_HEIGHT;
+    const uint8_t feet_id = game_block(game, fpx, minenano_floorf(feet_y + 0.1f), fpz);
+    const uint8_t waist_id =
+        game_block(game, fpx, minenano_floorf(feet_y + 0.8f), fpz);
+    const int on_ladder = (feet_id == BLOCK_LADDER || waist_id == BLOCK_LADDER);
+    if (on_ladder && (held & INPUT_JUMP)) {
+        game->vertical_velocity = 2.0f;
+        game->grounded = 0;
+        game->fall_start_y = 0.0f;
+    } else if ((pressed & INPUT_JUMP) && (game->grounded || game->in_water)) {
         game->vertical_velocity = game->in_water ? 3.0f : 5.6f;
+        game->grounded = 0;
+    } else if (game->in_water && (held & INPUT_JUMP)) {
+        if (game->vertical_velocity < 2.0f)
+            game->vertical_velocity = 2.0f;
         game->grounded = 0;
     }
     if (!game->grounded) {
@@ -5182,6 +7529,9 @@ static void game_update_jump_gravity(Game *game, uint32_t pressed, float dt) {
         }
         const float gravity = game->in_water ? 4.5f : 13.0f;
         game->vertical_velocity -= gravity * dt;
+        /* Swimmers sink feet-first at the era rate instead of accelerating. */
+        if (game->in_water && game->vertical_velocity < -2.0f)
+            game->vertical_velocity = -2.0f;
         const float floor_feet = player_support_surface(game, game->x, game->z,
                                                          game->y - PLAYER_EYE_HEIGHT);
         const float floor_eye = floor_feet + PLAYER_EYE_HEIGHT;
@@ -5319,6 +7669,69 @@ static int cow_in_reach(const Game *game) {
     return 0;
 }
 
+/* Whether a calm (unprovoked) pigman stands in the crosshair within reach:
+   the barter partner. Angry bodies do not trade — they chase. Same
+   forward-cone rule as the bucket's cow. */
+static const Mob *pigman_in_reach(const Game *game) {
+    const float fx = sinf(game->yaw) * cosf(game->pitch);
+    const float fy = sinf(game->pitch);
+    const float fz = cosf(game->yaw) * cosf(game->pitch);
+    for (int i = 0; i < MOB_LIMIT; ++i) {
+        const Mob *mob = mobs_at(&game->mobs, i);
+        if (!mob || mob->kind != MOB_KIND_ZOMBIE_PIGMAN || mob->angry)
+            continue;
+        const float dx = mob->x - game->x;
+        const float dy = (mob->y + mob->height * 0.5f) - game->y;
+        const float dz = mob->z - game->z;
+        const float d2 = dx * dx + dy * dy + dz * dz;
+        if (d2 > REACH * REACH) continue;
+        const float len = sqrtf(d2);
+        if (len < 1.0e-4f) return mob;
+        if ((dx * fx + dy * fy + dz * fz) / len < 0.6f) continue;
+        return mob;
+    }
+    return NULL;
+}
+
+/* Bartering: a gold ingot in hand, offered to a calm pigman in reach, comes
+   back as Nether goods. The table pays in blocks and dust the Nether owns —
+   never gold, so the trade cannot fund itself. A full pool drops the gift
+   at the player's feet like every other overflow. Returns 1 on a trade. */
+static int trade_with_pigman(Game *game) {
+    const uint8_t focus = game->hotbar_index < 9
+                              ? game->hotbar[game->hotbar_index]
+                              : HOTBAR_EMPTY;
+    if (focus >= INV_SLOT_LIMIT) return 0;
+    InvSlot *slot = &game->slots[focus];
+    if (slot->count == 0 || slot->kind != RECIPE_MATERIAL ||
+        slot->id != ITEM_GOLD_INGOT)
+        return 0;
+    if (!pigman_in_reach(game)) return 0;
+    slot->count = (uint8_t)(slot->count - 1);
+    if (slot->count == 0) memset(slot, 0, sizeof(*slot));
+    const uint32_t roll =
+        block_drop_roll(game, minenano_floorf(game->x),
+                        minenano_floorf(game->y), minenano_floorf(game->z));
+    uint8_t kind = RECIPE_MATERIAL, id = ITEM_SULPHUR;
+    unsigned count = 2;
+    switch (roll % 6u) {
+        case 0: kind = RECIPE_MATERIAL; id = ITEM_SULPHUR; count = 2; break;
+        case 1: kind = RECIPE_BLOCK; id = BLOCK_GLOWSTONE; count = 1; break;
+        case 2: kind = RECIPE_BLOCK; id = BLOCK_SOUL_SAND; count = 4; break;
+        case 3: kind = RECIPE_BLOCK; id = BLOCK_OBSIDIAN; count = 1; break;
+        case 4: kind = RECIPE_MATERIAL; id = ITEM_FLINT; count = 3; break;
+        default: kind = RECIPE_BLOCK; id = BLOCK_NETHERRACK; count = 8; break;
+    }
+    const unsigned leftover = game_inv_add(game, kind, id, count);
+    if (leftover != 0)
+        (void)game_spawn_item(game, kind, id, (uint8_t)leftover, game->x,
+                              game->y - PLAYER_EYE_HEIGHT + 1.2f, game->z);
+    game_mark_persistent_change(game);
+    game_sync_hand(game);
+    game_notify(game, STATUS_BARTERED);
+    return 1;
+}
+
 /* An empty bucket fills from the fluid the crosshair is on; a full one pours
    its fluid into the last empty cell before the hit. Both directions consume
    the source cell, exactly like the era's bucket, and both leave the other
@@ -5364,8 +7777,12 @@ static void use_bucket(Game *game) {
         (void)game_set_meta(game, hx, hy, hz, 0);
         game->changed_blocks++;
         game_mark_persistent_change(game);
-        if (hand_item_swap(game, ITEM_BUCKET, filled))
+        if (hand_item_swap(game, ITEM_BUCKET, filled)) {
             game_notify(game, STATUS_BUCKET_FILLED);
+            /* Scooping water splashes; lava comes up silent and heavy. */
+            if (filled == ITEM_WATER_BUCKET)
+                game_audio(MINENANO_SOUND_SPLASH);
+        }
         return;
     }
     if (item == ITEM_WATER_BUCKET || item == ITEM_LAVA_BUCKET) {
@@ -5384,10 +7801,139 @@ static void use_bucket(Game *game) {
         (void)game_set_meta(game, lx, ly, lz, 0);
         game->changed_blocks++;
         game_mark_persistent_change(game);
-        if (hand_item_swap(game, item, ITEM_BUCKET))
+        if (hand_item_swap(game, item, ITEM_BUCKET)) {
             game_notify(game, STATUS_BUCKET_POURED);
+            /* Water lands with a splash; poured lava hisses through the
+               world sim instead (fire and obsidian announce it). */
+            if (fluid == BLOCK_WATER)
+                game_audio(MINENANO_SOUND_SPLASH);
+        }
         return;
     }
+}
+
+/* Cake eats by the slice: six bites to the block, each healing a little.
+   Returns 1 when the target was cake (eaten or refused full). */
+static int use_cake(Game *game) {
+    int hx, hy, hz, lx, ly, lz;
+    if (!game_ray_target(game, &hx, &hy, &hz, &lx, &ly, &lz)) return 0;
+    if (game_block(game, hx, hy, hz) != BLOCK_CAKE) return 0;
+    uint8_t meta = 0;
+    if (world_get_meta(game->world, hx, hy, hz, &meta) != WORLD_ACCESS_OK)
+        meta = 0;
+    if (meta >= 6) meta = 5;
+    if (game->health >= MAX_PLAYER_HEALTH) {
+        game_notify(game, STATUS_NOTHING_TO_EAT);
+        return 1;
+    }
+    {
+        unsigned healed = (unsigned)game->health + CAKE_SLICE_HEAL;
+        if (healed > MAX_PLAYER_HEALTH) healed = MAX_PLAYER_HEALTH;
+        game->health = (uint8_t)healed;
+    }
+    if (meta >= 5) {
+        (void)game_set_block(game, hx, hy, hz, BLOCK_AIR);
+        (void)game_set_meta(game, hx, hy, hz, 0);
+    } else {
+        (void)game_set_meta(game, hx, hy, hz, (uint8_t)(meta + 1u));
+    }
+    game->changed_blocks++;
+    game_mark_persistent_change(game);
+    game_audio(MINENANO_SOUND_PLACE);
+    game_notify(game, STATUS_ATE);
+    return 1;
+}
+
+/* Dye in hand on a wool block recolors it: rose red, dandelion yellow,
+   cactus green and lapis map to their Beta wool metas, bonemeal washes back
+   to white. Returns 1 when the target was wool (dyed or already that color,
+   which spends nothing). */
+static int dye_wool_target(Game *game, uint8_t hand_item) {
+    uint8_t want_meta;
+    switch (hand_item) {
+        case ITEM_ROSE_RED: want_meta = 14; break;
+        case ITEM_DANDELION_YELLOW: want_meta = 4; break;
+        case ITEM_CACTUS_GREEN: want_meta = 13; break;
+        case ITEM_LAPIS_LAZULI: want_meta = 11; break;
+        case ITEM_BONEMEAL: want_meta = 0; break;
+        default: return 0;
+    }
+    int hx, hy, hz, lx, ly, lz;
+    if (!game_ray_target(game, &hx, &hy, &hz, &lx, &ly, &lz)) return 0;
+    if (game_block(game, hx, hy, hz) != BLOCK_WOOL) return 0;
+    uint8_t meta = 0;
+    if (world_get_meta(game->world, hx, hy, hz, &meta) != WORLD_ACCESS_OK)
+        meta = 0;
+    if ((meta & 0xFu) == want_meta) return 1;
+    (void)game_set_meta(game, hx, hy, hz, want_meta);
+    /* Creative never spends: dye, like placement, is free there. */
+    if (game->game_mode == GAME_MODE_SURVIVAL)
+        (void)game_inv_remove(game, RECIPE_MATERIAL, hand_item, 1);
+    game->changed_blocks++;
+    game_mark_persistent_change(game);
+    game_sync_hand(game);
+    game_audio(MINENANO_SOUND_PLACE);
+    return 1;
+}
+
+/* Flint and steel: lights the aimed cell on fire, or the portal when
+   the strike lands inside obsidian (try_portal_ignite runs first).
+   One spark per press; the spark spends one steel. */
+static int use_flint(Game *game) {
+    const uint8_t focus = game->hotbar_index < 9
+                              ? game->hotbar[game->hotbar_index]
+                              : HOTBAR_EMPTY;
+    if (focus >= INV_SLOT_LIMIT) return 0;
+    InvSlot *held_slot = &game->slots[focus];
+    if (held_slot->count == 0 || held_slot->kind != RECIPE_MATERIAL ||
+        held_slot->id != ITEM_FLINT_AND_STEEL)
+        return 0;
+    int hx, hy, hz, lx, ly, lz;
+    if (!game_ray_target(game, &hx, &hy, &hz, &lx, &ly, &lz)) {
+        game_notify(game, STATUS_CANNOT_PLACE);
+        return 0;
+    }
+    if (try_portal_ignite(game, lx, ly, lz)) {
+        held_slot->count = (uint8_t)(held_slot->count - 1);
+        if (held_slot->count == 0) memset(held_slot, 0, sizeof(*held_slot));
+        game_sync_hand(game);
+        return 1;
+    }
+    /* A spark on TNT lights the fuse instead of placing fire: the flame that
+       would have gone in the neighbouring air cell becomes the lit block. The
+       struck cell is hx/hy/hz — lx/ly/lz is the empty cell in front of it, the
+       one the fire path below fills. */
+    if (game_block(game, hx, hy, hz) == BLOCK_TNT) {
+        if (!tnt_prime(game, hx, hy, hz)) {
+            game_notify(game, STATUS_CANNOT_PLACE);
+            return 0;
+        }
+        held_slot->count = (uint8_t)(held_slot->count - 1);
+        if (held_slot->count == 0) memset(held_slot, 0, sizeof(*held_slot));
+        game_sync_hand(game);
+        game_audio_at(game, MINENANO_SOUND_FUSE, (float)hx, (float)hy,
+                      (float)hz);
+        game_notify(game, STATUS_TNT_LIT);
+        return 1;
+    }
+    if (lx < 0 || lx >= WORLD_WIDTH || ly < 1 || ly >= WORLD_HEIGHT - 1 ||
+        lz < 0 || lz >= WORLD_DEPTH ||
+        game_block(game, lx, ly, lz) != BLOCK_AIR) {
+        game_notify(game, STATUS_CANNOT_PLACE);
+        return 0;
+    }
+    if (game_set_block(game, lx, ly, lz, BLOCK_FIRE) != WORLD_ACCESS_OK) {
+        game_notify(game, STATUS_CANNOT_PLACE);
+        return 0;
+    }
+    (void)game_set_meta(game, lx, ly, lz, 0);
+    held_slot->count = (uint8_t)(held_slot->count - 1);
+    if (held_slot->count == 0) memset(held_slot, 0, sizeof(*held_slot));
+    game->changed_blocks++;
+    game_mark_persistent_change(game);
+    game_sync_hand(game);
+    game_notify(game, STATUS_FIRE_LIT);
+    return 1;
 }
 
 /* --- Bow and arrows ------------------------------------------------------- */
@@ -5429,8 +7975,10 @@ static int game_bow_fire(Game *game) {
    which is what makes it arc short and land somewhere the player can see. It
    never drops back as an item: the pool is the quiver, and an egg that came
    out of the hand goes back into the world as a chance of a chick. */
-static int game_egg_throw(Game *game) {
-    if (game_inv_count(game, RECIPE_MATERIAL, ITEM_EGG) == 0) return 0;
+/* A thrown egg or snowball: the same light ballistics, different payloads.
+   Eggs hatch, snowballs shove. Returns 0 with no free shaft or no ammo. */
+static int game_lob_throw(Game *game, uint8_t item, uint8_t projectile) {
+    if (game_inv_count(game, RECIPE_MATERIAL, item) == 0) return 0;
     for (int i = 0; i < ARROW_LIMIT; ++i) {
         if (game->arrows[i].alive) continue;
         ArrowEntity *a = &game->arrows[i];
@@ -5447,13 +7995,21 @@ static int game_egg_throw(Game *game) {
         a->vz = dz * speed;
         a->age = 0.0f;
         a->hostile = 0;
-        a->projectile = PROJECTILE_EGG;
+        a->projectile = projectile;
         a->alive = 1;
-        (void)game_inv_remove(game, RECIPE_MATERIAL, ITEM_EGG, 1);
+        (void)game_inv_remove(game, RECIPE_MATERIAL, item, 1);
         game_sync_hand(game);
         return 1;
     }
     return 0;
+}
+
+static int game_egg_throw(Game *game) {
+    return game_lob_throw(game, ITEM_EGG, PROJECTILE_EGG);
+}
+
+static int game_snowball_throw(Game *game) {
+    return game_lob_throw(game, ITEM_SNOWBALL, PROJECTILE_SNOWBALL);
 }
 
 /* Beta's egg: one in eight hatches a chick where it lands. The mob pool is
@@ -5493,6 +8049,427 @@ static void egg_lay_tick(Game *game, float dt) {
     }
 }
 
+/* A player's arrow meeting a ghast's burst turns it: the fireball takes the
+   arrow's line back the way it came and stops being the ghast's. Returns 1
+   when a burst was turned (the arrow is spent). */
+static int deflect_fireball_at(Game *game, float nx, float ny, float nz,
+                               float dx, float dy, float dz) {
+    for (int j = 0; j < ARROW_LIMIT; ++j) {
+        ArrowEntity *f = &game->arrows[j];
+        if (!f->alive || f->projectile != PROJECTILE_FIREBALL || !f->hostile)
+            continue;
+        const float ox = f->x - nx, oy = f->y - ny, oz = f->z - nz;
+        if (ox * ox + oy * oy + oz * oz > 0.64f) continue;
+        const float speed = 10.0f;
+        f->vx = dx * speed;
+        f->vy = dy * speed;
+        f->vz = dz * speed;
+        f->hostile = 0;
+        f->age = 0.0f;
+        game_audio_at(game, MINENANO_SOUND_EXPLODE, nx, ny, nz);
+        return 1;
+    }
+    return 0;
+}
+
+/* A swing meeting a ghast's burst turns it onto the look line: the era's
+   melee deflection. Runs even when the swing hit no mob, and never blocks
+   the mining below. */
+static void deflect_fireballs_melee(Game *game) {
+    const float cos_p = cosf(game->pitch);
+    const float dx = sinf(game->yaw) * cos_p;
+    const float dy = sinf(game->pitch);
+    const float dz = cosf(game->yaw) * cos_p;
+    for (int j = 0; j < ARROW_LIMIT; ++j) {
+        ArrowEntity *f = &game->arrows[j];
+        if (!f->alive || f->projectile != PROJECTILE_FIREBALL || !f->hostile)
+            continue;
+        const float ox = f->x - game->x, oy = f->y - game->y,
+                    oz = f->z - game->z;
+        const float d2 = ox * ox + oy * oy + oz * oz;
+        if (d2 > 3.5f * 3.5f || d2 < 0.0001f) continue;
+        const float d = sqrtf(d2);
+        if ((ox * dx + oy * dy + oz * dz) / d <= 0.5f) continue;
+        const float speed = 10.0f;
+        f->vx = dx * speed;
+        f->vy = dy * speed;
+        f->vz = dz * speed;
+        f->hostile = 0;
+        f->age = 0.0f;
+        game->held_swing = 1.0f;
+        game_audio_at(game, MINENANO_SOUND_EXPLODE, f->x, f->y, f->z);
+    }
+}
+
+/* --- Vehicles: minecarts and boats --------------------------------------
+   Carts run flat rails (no slopes on this grid), boats float their water
+   cell. Both stop at solid cells instead of clipping; boats shatter on a
+   fast wall hit into planks and sticks. Board and alight with Select while
+   looking at the hull (3.5 blocks, sighted); Jump also steps off. */
+
+static int vehicle_is_rail(uint8_t id) {
+    return id == BLOCK_RAIL || id == BLOCK_POWERED_RAIL ||
+           id == BLOCK_DETECTOR_RAIL;
+}
+
+static int vehicle_is_water(uint8_t id) {
+    return id == BLOCK_WATER || id == BLOCK_FLOWING_WATER;
+}
+
+/* 1 when a live vehicle stands on the cell: detector rails read this live,
+   so no sweep state and no meta to persist. */
+static int game_vehicle_on_cell(const Game *game, int x, int y, int z) {
+    if (!game) return 0;
+    for (int i = 0; i < VEHICLE_LIMIT; ++i) {
+        const Vehicle *v = &game->vehicles[i];
+        if (!v->alive) continue;
+        if (minenano_floorf(v->x) == x && minenano_floorf(v->y + 0.1f) == y &&
+            minenano_floorf(v->z) == z)
+            return 1;
+    }
+    return 0;
+}
+
+static Vehicle *vehicle_free_slot(Game *game) {
+    for (int i = 0; i < VEHICLE_LIMIT; ++i)
+        if (!game->vehicles[i].alive) return &game->vehicles[i];
+    return NULL;
+}
+
+/* Placing a cart wants a rail under it with headroom; a boat wants water
+   with air above. Returns 1 on placement (one item spent). */
+static int place_vehicle(Game *game, uint8_t item) {
+    int hx, hy, hz, lx, ly, lz;
+    if (!game_ray_target(game, &hx, &hy, &hz, &lx, &ly, &lz)) {
+        game_notify(game, STATUS_CANNOT_PLACE);
+        return 0;
+    }
+    const uint8_t target = game_block(game, hx, hy, hz);
+    Vehicle *v = vehicle_free_slot(game);
+    if (!v) {
+        game_notify(game, STATUS_CANNOT_PLACE);
+        return 0;
+    }
+    if (item == ITEM_MINECART) {
+        if (!vehicle_is_rail(target)) return 0;
+        if (game_block_is_solid(game_block(game, hx, hy + 1, hz))) {
+            game_notify(game, STATUS_CANNOT_PLACE);
+            return 0;
+        }
+        v->x = (float)hx + 0.5f;
+        v->y = (float)hy;
+        v->z = (float)hz + 0.5f;
+    } else {
+        /* Boats want water, and the block ray walks straight through fluids
+           to the floor below: probe for the water itself like a bucket. */
+        int wx = hx, wy = hy, wz = hz;
+        if (!vehicle_is_water(target)) {
+            if (!fluid_ray_probe(game, &wx, &wy, &wz)) {
+                game_notify(game, STATUS_CANNOT_PLACE);
+                return 0;
+            }
+        }
+        if (wy + 1 >= WORLD_HEIGHT ||
+            game_block_is_solid(game_block(game, wx, wy + 1, wz))) {
+            game_notify(game, STATUS_CANNOT_PLACE);
+            return 0;
+        }
+        hx = wx;
+        hy = wy;
+        hz = wz;
+        v->x = (float)hx + 0.5f;
+        v->y = (float)hy + 1.0f;
+        v->z = (float)hz + 0.5f;
+    }
+    v->vx = 0.0f;
+    v->vz = 0.0f;
+    v->kind = item == ITEM_BOAT ? VEHICLE_BOAT : VEHICLE_CART;
+    v->alive = 1;
+    (void)game_inv_remove(game, RECIPE_MATERIAL, item, 1);
+    game_sync_hand(game);
+    game->held_swing = 1.0f;
+    game_audio(MINENANO_SOUND_PLACE);
+    return 1;
+}
+
+/* Steps off beside the hull: the hull's own cell when free, else the first
+   free neighbour, else the hull's cell anyway (collision sorts it out). */
+static void vehicle_alight(Game *game) {
+    if (!game || !game->riding) return;
+    Vehicle *v = &game->vehicles[game->riding - 1];
+    game->riding = 0;
+    float nx = v->alive ? v->x : game->x;
+    float nz = v->alive ? v->z : game->z;
+    float ny = v->alive ? v->y : game->y - PLAYER_EYE_HEIGHT;
+    static const int no[4][2] = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}};
+    if (!clear_player_at(game, nx, nz, ny)) {
+        for (int d = 0; d < 4; ++d) {
+            const float cx = nx + (float)no[d][0];
+            const float cz = nz + (float)no[d][1];
+            if (clear_player_at(game, cx, cz, ny)) {
+                nx = cx;
+                nz = cz;
+                break;
+            }
+        }
+    }
+    game->x = nx;
+    game->z = nz;
+    game->y = ny + PLAYER_EYE_HEIGHT;
+    game->vertical_velocity = 0.0f;
+    game->grounded = 1;
+    game->fall_start_y = 0.0f;
+}
+
+/* Select on a sighted hull within 3.5 blocks boards it (or steps off when
+   already riding). Returns 1 when a hull owned the press. */
+static int vehicle_use(Game *game) {
+    if (!game) return 0;
+    if (game->riding) {
+        vehicle_alight(game);
+        game_audio(MINENANO_SOUND_PLACE);
+        return 1;
+    }
+    const float cos_p = cosf(game->pitch);
+    const float dx = sinf(game->yaw) * cos_p;
+    const float dy = sinf(game->pitch);
+    const float dz = cosf(game->yaw) * cos_p;
+    for (int i = 0; i < VEHICLE_LIMIT; ++i) {
+        Vehicle *v = &game->vehicles[i];
+        if (!v->alive) continue;
+        const float ox = v->x - game->x, oy = v->y + 0.5f - game->y,
+                    oz = v->z - game->z;
+        const float d2 = ox * ox + oy * oy + oz * oz;
+        if (d2 > 3.5f * 3.5f || d2 < 0.0001f) continue;
+        const float d = sqrtf(d2);
+        if ((ox * dx + oy * dy + oz * dz) / d <= 0.5f) continue;
+        if (!game_mob_los(game, game->x, game->y, game->z, v->x, v->y + 0.5f,
+                          v->z))
+            continue;
+        game->riding = (uint8_t)(i + 1);
+        game->vertical_velocity = 0.0f;
+        game->fall_start_y = 0.0f;
+        game_audio(MINENANO_SOUND_PLACE);
+        return 1;
+    }
+    return 0;
+}
+
+/* One riding step: the inputs drive the hull and the body rides it. Carts
+   accelerate toward the held direction on rails (boosted on powered
+   track), boats on water; both bleed speed with friction and stop at solid
+   cells. A fast boat meeting a wall shatters into planks and sticks. */
+static void vehicle_ride_step(Game *game, uint32_t held, float dt) {
+    if (!game || !game->riding) return;
+    Vehicle *v = &game->vehicles[game->riding - 1];
+    if (!v->alive) {
+        game->riding = 0;
+        return;
+    }
+    float forward = 0.0f, side = 0.0f;
+    if (held & INPUT_FORWARD) forward += 1.0f;
+    if (held & INPUT_BACK) forward -= 1.0f;
+    if (held & INPUT_STRAFE_LEFT) side -= 1.0f;
+    if (held & INPUT_STRAFE_RIGHT) side += 1.0f;
+    const float magnitude = sqrtf(forward * forward + side * side);
+    if (magnitude > 1.0f) {
+        forward /= magnitude;
+        side /= magnitude;
+    }
+    const float dir_x = sinf(game->yaw) * forward + cosf(game->yaw) * side;
+    const float dir_z = cosf(game->yaw) * forward - sinf(game->yaw) * side;
+    if (v->kind == VEHICLE_CART) {
+        const int cx = minenano_floorf(v->x);
+        const int cy = minenano_floorf(v->y + 0.1f);
+        const int cz = minenano_floorf(v->z);
+        const uint8_t rail = game_block(game, cx, cy, cz);
+        if (game->world &&
+            !world_chunk_is_ready(game->world, cx >> 4, cz >> 4)) {
+            /* Hull over cells whose physics is unknown: hold, same contract
+               as the border below. */
+            v->vx = 0.0f;
+            v->vz = 0.0f;
+        } else if (!vehicle_is_rail(rail)) {
+            /* Derailed (track broken under it): roll out and stop. */
+            const float grip = 1.0f - 6.0f * dt;
+            const float keep = grip < 0.0f ? 0.0f : grip;
+            v->vx *= keep;
+            v->vz *= keep;
+        } else {
+            const float target =
+                (rail == BLOCK_POWERED_RAIL &&
+                 game_cell_is_powered(game, cx, cy, cz))
+                    ? CART_BOOST_SPEED
+                    : ((forward != 0.0f || side != 0.0f) ? CART_MAX_SPEED
+                                                        : 0.0f);
+            v->vx += (dir_x * target - v->vx) *
+                     (target > 0.0f ? 2.0f * dt : 5.0f * dt);
+            v->vz += (dir_z * target - v->vz) *
+                     (target > 0.0f ? 2.0f * dt : 5.0f * dt);
+            const float speed = sqrtf(v->vx * v->vx + v->vz * v->vz);
+            if (speed > target && target > 0.0f) {
+                v->vx *= target / speed;
+                v->vz *= target / speed;
+            }
+        }
+        const float nx = v->x + v->vx * dt, nz = v->z + v->vz * dt;
+        const int ncx = minenano_floorf(nx), ncz = minenano_floorf(nz);
+        const int ncy = minenano_floorf(v->y + 0.1f);
+        const uint8_t ahead = game_block(game, ncx, ncy, ncz);
+        const uint8_t headroom = game_block(game, ncx, ncy + 1, ncz);
+        /* Loading border: an unready chunk reads as phantom bedrock, which
+           the rail check below would already refuse — but only by accident
+           of the bedrock mapping, and the boat arm has no such luck (it
+           shatters on phantom walls). Hold explicitly: stop the hull without
+           destroying it, and resume when the chunk lands. */
+        if (game->world &&
+            !world_chunk_is_ready(game->world, ncx >> 4, ncz >> 4)) {
+            v->vx = 0.0f;
+            v->vz = 0.0f;
+        } else if ((ncx != cx || ncz != cz) && !vehicle_is_rail(ahead)) {
+            v->vx = 0.0f;
+            v->vz = 0.0f;
+        } else if (game_block_is_solid(ahead) ||
+                   game_block_is_solid(headroom)) {
+            v->vx = 0.0f;
+            v->vz = 0.0f;
+        } else {
+            v->x = nx;
+            v->z = nz;
+            v->y = (float)ncy;
+        }
+    } else {
+        const int cx = minenano_floorf(v->x);
+        const int cy = minenano_floorf(v->y);
+        const int cz = minenano_floorf(v->z);
+        const uint8_t under = game_block(game, cx, cy - 1, cz);
+        if (game->world &&
+            !world_chunk_is_ready(game->world, cx >> 4, cz >> 4)) {
+            /* Hull over cells whose physics is unknown: hold, same contract
+               as the border below. */
+            const float grip = 1.0f - 6.0f * dt;
+            const float keep = grip < 0.0f ? 0.0f : grip;
+            v->vx *= keep;
+            v->vz *= keep;
+        } else if (!vehicle_is_water(under) && !vehicle_is_water(game_block(
+                                                game, cx, cy, cz))) {
+            /* Beached: hard stop until broken out (a swing breaks the hull
+               back into items) or refloated. */
+            const float grip = 1.0f - 6.0f * dt;
+            const float keep = grip < 0.0f ? 0.0f : grip;
+            v->vx *= keep;
+            v->vz *= keep;
+        } else {
+            /* Ride the surface: feet seek the top of the water column. From
+               air above the drink, look down for it first; with no water
+               below, the hull is beached and stops hard. */
+            int s = cy;
+            while (s > 0 &&
+                   game_block(game, cx, s, cz) == BLOCK_AIR)
+                --s;
+            if (!vehicle_is_water(game_block(game, cx, s, cz))) {
+                const float grip = 1.0f - 6.0f * dt;
+                const float keep = grip < 0.0f ? 0.0f : grip;
+                v->vx *= keep;
+                v->vz *= keep;
+            } else {
+                while (s + 1 < WORLD_HEIGHT &&
+                       vehicle_is_water(game_block(game, cx, s + 1, cz)))
+                    ++s;
+                v->y = (float)s + 1.0f;
+                const float target =
+                    (forward != 0.0f || side != 0.0f) ? BOAT_MAX_SPEED : 0.0f;
+                v->vx += (dir_x * target - v->vx) *
+                         (target > 0.0f ? 1.5f * dt : 3.0f * dt);
+                v->vz += (dir_z * target - v->vz) *
+                         (target > 0.0f ? 1.5f * dt : 3.0f * dt);
+            }
+        }
+        const float speed = sqrtf(v->vx * v->vx + v->vz * v->vz);
+        const float nx = v->x + v->vx * dt, nz = v->z + v->vz * dt;
+        const int ncy = minenano_floorf(v->y);
+        const uint8_t ahead =
+            game_block(game, minenano_floorf(nx), ncy, minenano_floorf(nz));
+        const uint8_t ahead_up =
+            game_block(game, minenano_floorf(nx), ncy + 1, minenano_floorf(nz));
+        /* Loading border (same contract as the cart arm above): an unready
+           chunk reads as phantom bedrock, which below — at speed — shatters
+           the hull on a wall that was never there. Hold instead: no advance,
+           no shatter, resume when the chunk lands. */
+        if (game->world &&
+            !world_chunk_is_ready(game->world, minenano_floorf(nx) >> 4,
+                                  minenano_floorf(nz) >> 4)) {
+            v->vx = 0.0f;
+            v->vz = 0.0f;
+        } else if (game_block_is_solid(ahead) || game_block_is_solid(ahead_up)) {
+            if (speed > 4.0f) {
+                /* Hull shattered on the rocks: planks and sticks wash up. */
+                v->alive = 0;
+                game->riding = 0;
+                (void)game_spawn_item(game, RECIPE_BLOCK, BLOCK_PLANKS, 3,
+                                      v->x, v->y + 0.5f, v->z);
+                (void)game_spawn_item(game, RECIPE_MATERIAL, ITEM_STICK, 2,
+                                      v->x, v->y + 0.5f, v->z);
+                game_audio(MINENANO_SOUND_BREAK_WOOD);
+                vehicle_alight(game);
+                return;
+            }
+            v->vx = 0.0f;
+            v->vz = 0.0f;
+        } else {
+            v->x = nx;
+            v->z = nz;
+        }
+    }
+    game->x = v->x;
+    game->z = v->z;
+    game->y = v->y + PLAYER_EYE_HEIGHT;
+    game->vertical_velocity = 0.0f;
+    game->grounded = 1;
+    game->fall_start_y = 0.0f;
+    game->moving =
+        (sqrtf(v->vx * v->vx + v->vz * v->vz) > 0.5f) ? 1 : game->moving;
+}
+
+/* A swing meeting a hull breaks it back into items: carts drop whole, boats
+   break into planks and sticks. Runs when the swing hit no mob, and never
+   blocks the mining below. */
+static void break_vehicle_swing(Game *game) {
+    if (!game) return;
+    const float cos_p = cosf(game->pitch);
+    const float dx = sinf(game->yaw) * cos_p;
+    const float dy = sinf(game->pitch);
+    const float dz = cosf(game->yaw) * cos_p;
+    for (int i = 0; i < VEHICLE_LIMIT; ++i) {
+        Vehicle *v = &game->vehicles[i];
+        if (!v->alive) continue;
+        const float ox = v->x - game->x, oy = v->y + 0.5f - game->y,
+                    oz = v->z - game->z;
+        const float d2 = ox * ox + oy * oy + oz * oz;
+        if (d2 > 3.5f * 3.5f || d2 < 0.0001f) continue;
+        const float d = sqrtf(d2);
+        if ((ox * dx + oy * dy + oz * dz) / d <= 0.5f) continue;
+        if (!game_mob_los(game, game->x, game->y, game->z, v->x, v->y + 0.5f,
+                          v->z))
+            continue;
+        v->alive = 0;
+        if (game->riding == (uint8_t)(i + 1)) vehicle_alight(game);
+        if (v->kind == VEHICLE_BOAT) {
+            (void)game_spawn_item(game, RECIPE_BLOCK, BLOCK_PLANKS, 3, v->x,
+                                  v->y + 0.5f, v->z);
+            (void)game_spawn_item(game, RECIPE_MATERIAL, ITEM_STICK, 2, v->x,
+                                  v->y + 0.5f, v->z);
+            game_audio(MINENANO_SOUND_BREAK_WOOD);
+        } else {
+            (void)game_spawn_item(game, RECIPE_MATERIAL, ITEM_MINECART, 1,
+                                  v->x, v->y + 0.5f, v->z);
+            game_audio(MINENANO_SOUND_PLACE);
+        }
+        game->held_swing = 1.0f;
+        return;
+    }
+}
+
 /* Fired arrows: light ballistics with a per-substep collision test, so a fast
    arrow cannot tunnel through a wall or a body. A solid cell of any shape
    stops it; a mob's own box takes the hit; either way the arrow is spent and
@@ -5509,7 +8486,9 @@ static void arrows_update(Game *game, float dt) {
             a->alive = 0;
             continue;
         }
-        a->vy -= 14.0f * dt;
+        /* Fireballs fly straight and level: no drop, ever. */
+        if (a->projectile != PROJECTILE_FIREBALL)
+            a->vy -= 14.0f * dt;
         const float mx = a->vx * dt, my = a->vy * dt, mz = a->vz * dt;
         const float len = sqrtf(mx * mx + my * my + mz * mz);
         int steps = (int)(len / 0.25f) + 1;
@@ -5547,9 +8526,39 @@ static void arrows_update(Game *game, float dt) {
                 }
             }
             if (!a->hostile && a->projectile != PROJECTILE_EGG &&
+                a->projectile != PROJECTILE_SNOWBALL &&
+                a->projectile != PROJECTILE_FIREBALL &&
                 mobs_damage_at(&game->mobs, nx, ny, nz, 0.35f, 4, &obs) > 0) {
+                game_audio_at(game, MINENANO_SOUND_MOB_HURT, nx, ny, nz);
                 hit = 3;
                 break;
+            }
+            /* A turned fireball hunts flesh again: deflected shots come home
+               to roost, and a ghast meeting its own burst dies of it. */
+            if (!a->hostile && a->projectile == PROJECTILE_FIREBALL &&
+                mobs_damage_at(&game->mobs, nx, ny, nz, 1.0f, 1000, &obs) >
+                    0) {
+                hit = 3;
+                break;
+            }
+            /* Snowballs feel their way to flesh without wounding it: a hit
+               on a mob ends the flight here, and the impact below shoves. */
+            if (!a->hostile && a->projectile == PROJECTILE_SNOWBALL &&
+                mobs_nudge_at(&game->mobs, nx, ny, nz, 0.35f, 0.0f) > 0) {
+                hit = 3;
+                break;
+            }
+            /* Arrows turn bursts: a player's shaft meeting a ghast fireball
+               sends it home. The arrow is spent with no refund (hit 5). */
+            if (!a->hostile && a->projectile == PROJECTILE_ARROW) {
+                const float vlen =
+                    sqrtf(a->vx * a->vx + a->vy * a->vy + a->vz * a->vz);
+                if (vlen > 0.001f &&
+                    deflect_fireball_at(game, nx, ny, nz, a->vx / vlen,
+                                        a->vy / vlen, a->vz / vlen)) {
+                    hit = 5;
+                    break;
+                }
             }
             px = nx;
             py = ny;
@@ -5560,13 +8569,33 @@ static void arrows_update(Game *game, float dt) {
         a->z = pz;
         if (hit) {
             a->alive = 0;
-            if (a->projectile == PROJECTILE_EGG) {
+            if (a->projectile == PROJECTILE_FIREBALL) {
+                /* Burst: tear the terrain, hurt the player in radius, sing.
+                   Mob flesh is spared (no shooter to exclude from its own
+                   blast); terrain and the player are the payload. */
+                game_mob_explode(game, px, py, pz, MOB_GHAST_BLAST_RADIUS);
+                {
+                    const float pdx = px - game->x;
+                    const float pdy = py - (game->y - 1.0f);
+                    const float pdz = pz - game->z;
+                    const float pd = sqrtf(pdx * pdx + pdy * pdy + pdz * pdz);
+                    const float blast = MOB_GHAST_BLAST_RADIUS + 1.5f;
+                    if (pd < blast)
+                        game_damage(game,
+                                    (int)(6.0f * (1.0f - pd / blast)) + 1);
+                }
+                game_audio_at(game, MINENANO_SOUND_EXPLODE, px, py, pz);
+            } else if (a->projectile == PROJECTILE_EGG) {
                 /* Never drops back: the egg's whole payload is the chance of
                    a chick where it came to rest. */
                 egg_hatch(game, px, py, pz);
+            } else if (a->projectile == PROJECTILE_SNOWBALL) {
+                /* Snow wounds nothing but shoves flesh: the era's snow fight.
+                   Never drops back, like the egg. */
+                (void)mobs_nudge_at(&game->mobs, px, py, pz, 0.6f, 0.45f);
             } else if (hit == 4) {
                 game_damage(game, 3);
-            } else if (!a->hostile && hit != 2) {
+            } else if (!a->hostile && hit != 2 && hit != 5) {
                 /* A skeleton's spent shaft stays on the ground where it fell:
                    a mob's ammunition is not the player's quiver top-up. */
                 (void)game_spawn_item(game, RECIPE_MATERIAL, ITEM_ARROW, 1, px,
@@ -5583,19 +8612,35 @@ static void game_update_actions(Game *game, uint32_t held, uint32_t pressed,
        instant block still uses the short auto-repeat so soft plants feel
        snappy without deleting a whole tree in one held press. */
     const uint32_t action_bits = held | pressed;
+    /* Jump steps off a hull: the riding pose belongs to the vehicle. */
+    if ((pressed & INPUT_JUMP) && game->riding) vehicle_alight(game);
     /* A swing hits a mob before it works a block, exactly as the click does:
        the closest live mob in front within reach takes the hit, and a miss
        falls through to mining below. Swords add their tier; creative one-shots
        everything, matching one-hit block breaking. */
     if (pressed & INPUT_BREAK) {
-        int damage = 1;
+        /* Era melee damage by hand and sword tier: a fist hits for 2, wood
+           and gold for 5, stone for 7, iron for 9 and diamond for 11. */
+        int damage = 2;
         if (game->game_mode == GAME_MODE_CREATIVE) damage = 1000;
-        else if (game->tool_kind == TOOL_SWORD)
-            damage = 1 + (int)game->pickaxe_tier;
+        else if (game->tool_kind == TOOL_SWORD) {
+            static const int sword_damage[PICKAXE_TIER_COUNT] = {
+                0, 5, 7, 9, 11, 5};
+            damage = (game->pickaxe_tier < PICKAXE_TIER_COUNT)
+                         ? sword_damage[game->pickaxe_tier]
+                         : 5;
+        }
         const MobObserver attack_obs = game_mob_observer(game);
         if (mobs_player_attack(&game->mobs, game->x, game->y - 1.0f, game->z,
-                               game->yaw, 4.0f, damage, &attack_obs) > 0)
+                               game->yaw, 4.0f, damage, &attack_obs) > 0) {
+            game_audio(MINENANO_SOUND_MOB_HURT);
             wear_tool(game);
+        }
+        /* A swing that found no mob still meets a ghast's burst: melee
+           deflection never blocks the mining below. A hull breaks back
+           into items the same way. */
+        deflect_fireballs_melee(game);
+        break_vehicle_swing(game);
     }
     /* A block this tool cannot remove at all gets one sentence on the press:
        a 15-second hold that changes nothing must not be a mystery. Said once
@@ -5610,6 +8655,7 @@ static void game_update_actions(Game *game, uint32_t held, uint32_t pressed,
             game->mining_progress = 0.0f;
             game->mining_x = game->mining_y = game->mining_z = -1;
             game->mining_block = BLOCK_AIR;
+            game->dig_tick_step = 0;
         } else {
             const uint8_t target_block =
                 game_block(game, game->target_x, game->target_y, game->target_z);
@@ -5623,6 +8669,7 @@ static void game_update_actions(Game *game, uint32_t held, uint32_t pressed,
                 game->mining_block = target_block;
                 game->mining_progress = 0.0f;
                 game->mining_particle_timer = 0.0f;
+                game->dig_tick_step = 0;
             }
             const float seconds = game_mining_seconds(game, target_block);
             if (seconds == 0.0f) {
@@ -5632,22 +8679,36 @@ static void game_update_actions(Game *game, uint32_t held, uint32_t pressed,
                     game->mining_progress = 0.0f;
                     game->mining_x = game->mining_y = game->mining_z = -1;
                     game->mining_block = BLOCK_AIR;
+                    game->dig_tick_step = 0;
                 }
             } else if (seconds > 0.0f) {
                 game->mining_progress += dt / seconds;
                 /* One flake per interval from the targeted cell, so the block
-                   is visibly being worked before the crack overlay is dense. */
+                   is visibly being worked before the crack overlay is dense.
+                   Every fourth flake also plays the material's dig sound at
+                   the cell: holding mine on hardness is audible the way the
+                   era's repeated punch was, not just visible. */
                 game->mining_particle_timer -= dt;
                 if (game->mining_particle_timer <= 0.0f) {
                     emit_break_particles(game, target_block, game->target_x,
                                          game->target_y, game->target_z, 1);
                     game->mining_particle_timer = MINING_PARTICLE_INTERVAL;
+                    game->dig_tick_step++;
+                    if (game->dig_tick_step >= 4) {
+                        game->dig_tick_step = 0;
+                        game_audio_at(game,
+                                      material_break_sound(target_block),
+                                      (float)game->target_x + 0.5f,
+                                      (float)game->target_y + 0.5f,
+                                      (float)game->target_z + 0.5f);
+                    }
                 }
                 if (game->mining_progress >= 1.0f) {
                     break_target(game);
                     game->mining_progress = 0.0f;
                     game->mining_x = game->mining_y = game->mining_z = -1;
                     game->mining_block = BLOCK_AIR;
+                    game->dig_tick_step = 0;
                 }
             } else {
                 game->mining_progress = 0.0f;
@@ -5658,15 +8719,28 @@ static void game_update_actions(Game *game, uint32_t held, uint32_t pressed,
         game->mining_x = game->mining_y = game->mining_z = -1;
         game->mining_block = BLOCK_AIR;
         game->mining_particle_timer = 0.0f;
+        game->dig_tick_step = 0;
     }
     if ((action_bits & INPUT_PLACE) && game->place_cooldown <= 0.0f) {
+        /* Cake first: a targeted cake eats by the slice whatever the hand
+           holds, the era's right-click — one bite per press, not per repeat.
+           Dye second: dye in hand on a wool block recolors it instead of
+           placing. */
+        if ((pressed & INPUT_PLACE) && use_cake(game)) {
+            game->held_swing = 1.0f;
+            game->place_cooldown = PLACE_REPEAT;
+        } else if ((pressed & INPUT_PLACE) &&
+                   dye_wool_target(game, game_held_material(game))) {
+            game->held_swing = 1.0f;
+            game->place_cooldown = PLACE_REPEAT;
+        } else {
         /* A bow or a bucket in the hand owns this button: a material cannot
            place a block, so the press is the item's own use. */
         const uint8_t hand_item = game_held_material(game);
         if (hand_item == ITEM_BOW) {
             if (game_bow_fire(game)) {
                 game->held_swing = 1.0f;
-                game_audio(MINENANO_SOUND_PLACE);
+                game_audio(MINENANO_SOUND_SHOOT);
                 game->place_cooldown = PLACE_REPEAT * 3.0f;
             } else {
                 if (pressed & INPUT_PLACE) game_notify(game, STATUS_NO_ARROWS);
@@ -5674,6 +8748,15 @@ static void game_update_actions(Game *game, uint32_t held, uint32_t pressed,
             }
         } else if (hand_item == ITEM_EGG) {
             if (game_egg_throw(game)) {
+                game->held_swing = 1.0f;
+                game_audio(MINENANO_SOUND_PLACE);
+            } else {
+                if (pressed & INPUT_PLACE)
+                    game_notify(game, STATUS_CANNOT_THROW);
+            }
+            game->place_cooldown = PLACE_REPEAT * 3.0f;
+        } else if (hand_item == ITEM_SNOWBALL) {
+            if (game_snowball_throw(game)) {
                 game->held_swing = 1.0f;
                 game_audio(MINENANO_SOUND_PLACE);
             } else {
@@ -5693,6 +8776,30 @@ static void game_update_actions(Game *game, uint32_t held, uint32_t pressed,
             use_bucket(game);
             game->held_swing = 1.0f;
             game->place_cooldown = PLACE_REPEAT;
+        } else if (hand_item == ITEM_FLINT_AND_STEEL) {
+            if (use_flint(game)) {
+                game->held_swing = 1.0f;
+                game_audio(MINENANO_SOUND_PLACE);
+            }
+            game->place_cooldown = PLACE_REPEAT;
+        } else if (hand_item == ITEM_MINECART || hand_item == ITEM_BOAT) {
+            if (place_vehicle(game, hand_item)) {
+                game->held_swing = 1.0f;
+            }
+            game->place_cooldown = PLACE_REPEAT;
+        } else if (hand_item == ITEM_GOLD_INGOT) {
+            /* A calm pigman in reach takes the ingot; otherwise the ingot
+               falls through to placement like any unplaceable in hand. */
+            if (trade_with_pigman(game)) {
+                game->held_swing = 1.0f;
+                game_audio(MINENANO_SOUND_PICKUP);
+            } else {
+                const InteractResult placed = place_target(game);
+                if (placed != INTERACT_OK && (pressed & INPUT_PLACE))
+                    game_notify(game, placement_status(placed));
+                if (placed == INTERACT_OK) game_audio(MINENANO_SOUND_PLACE);
+            }
+            game->place_cooldown = PLACE_REPEAT;
         } else {
             const InteractResult placed = place_target(game);
             /* Announce a refusal once per press: the held button repeats every
@@ -5702,6 +8809,7 @@ static void game_update_actions(Game *game, uint32_t held, uint32_t pressed,
             if (placed == INTERACT_OK) game_audio(MINENANO_SOUND_PLACE);
             game->place_cooldown = PLACE_REPEAT;
         }
+        } /* end target-first cake/dye dispatch */
     }
     if (pressed & INPUT_HOTBAR_NEXT) game_hotbar_cycle(game, 1);
     if (pressed & INPUT_HOTBAR_PREV) game_hotbar_cycle(game, -1);
@@ -5874,9 +8982,11 @@ static int game_update_crafting_input(Game *game, uint32_t held,
 /* Crop growth: a few deterministic attempts per deferred batch around the
    player, the random-tick model at 240x240 scale. Each attempt scans one
    column top-down for the first non-air cell; when that cell is a crop, it
-   either grows (farmland below) or pops off into seeds (soil gone). Six
-   columns per batch is bounded like the torch-smoke scan and far cheaper
-   than a frame of rays, so farmland never costs the frame budget. */
+   either grows (farmland below) or pops off into seeds (soil gone). Crops
+   need light 9 and up like the era's; hydrated soil (water within four)
+   rolls twice, roughly doubling the pace. Six columns per batch is bounded
+   like the torch-smoke scan and far cheaper than a frame of rays, so
+   farmland never costs the frame budget. */
 static void farm_tick(Game *game) {
     if (!game || !game->world) return;
     const int px = minenano_floorf(game->x);
@@ -5915,7 +9025,30 @@ static void farm_tick(Game *game) {
                 if (world_get_meta(game->world, x, y, z, &meta) !=
                     WORLD_ACCESS_OK)
                     break;
-                const uint8_t grown = farm_grow(meta, h >> 16);
+                /* No growth in the dark: the era wants light 9 and up. */
+                uint8_t lamp = 0;
+                if (world_get_light(game->world, x, y, z, &lamp) !=
+                    WORLD_ACCESS_OK)
+                    break;
+                const int sky = (lamp >> 4) & 15;
+                const int blk = lamp & 15;
+                if ((sky > blk ? sky : blk) < 9) break;
+                /* Hydrated soil rolls twice: water within four cells, same
+                   level or one below, like the era's damp field. */
+                int wet = 0;
+                for (int dz = -4; dz <= 4 && !wet; ++dz) {
+                    for (int dx = -4; dx <= 4 && !wet; ++dx) {
+                        for (int dy = -1; dy <= 0 && !wet; ++dy) {
+                            const uint8_t n =
+                                game_block(game, x + dx, y - 1 + dy, z + dz);
+                            if (n == BLOCK_WATER ||
+                                n == BLOCK_FLOWING_WATER)
+                                wet = 1;
+                        }
+                    }
+                }
+                uint8_t grown = farm_grow(meta, h >> 16);
+                if (wet) grown = farm_grow(grown, (h >> 16) ^ 0x5bd1e995u);
                 if (grown != farm_stage(meta)) {
                     (void)game_set_meta(game, x, y, z, grown);
                     game->changed_blocks++;
@@ -5980,7 +9113,8 @@ void game_update(Game *game, uint32_t held, uint32_t pressed, float dt) {
         game->inventory_open = 0;
         game->inv_source = INV_SOURCE_NONE;
         game->furnace_open = 0;
-        game->chest_open = 0;
+        chest_close(game);
+        dispenser_close(game);
         game->crafting_open = 0;
         game->paused = !game->paused;
         game->menu_confirm = 0;
@@ -6026,6 +9160,9 @@ void game_update(Game *game, uint32_t held, uint32_t pressed, float dt) {
     survival_tick(game, dt);
     item_entities_update(game, dt);
     arrows_update(game, dt);
+    tnt_tick(game, dt);
+    falling_update(game, dt);
+
     /* Torch/lava smoke: cosmetic, ~0.5 s cadence, bounded 7x5x7 scan. */
     game->smoke_timer -= dt;
     if (game->smoke_timer <= 0.0f) {
@@ -6036,6 +9173,8 @@ void game_update(Game *game, uint32_t held, uint32_t pressed, float dt) {
        frames only (menus, pause and streaming drains returned above), so
        drains can never diverge on it. */
     game_update_weather(game, dt);
+    /* Background ambience on the same play-frames-only rule. */
+    game_update_ambience(game, dt);
 
     /* Prefetch the window toward the movement direction before the player
        reaches an unloaded column (see game_update_prefetch_window). */
@@ -6056,6 +9195,7 @@ void game_update(Game *game, uint32_t held, uint32_t pressed, float dt) {
     if (game_update_chest_input(game, held, pressed, dt)) return;
     if (game_update_inventory_input(game, held, pressed, dt)) return;
     if (game_update_furnace_input(game, held, pressed, dt)) return;
+    if (game_update_dispenser_input(game, held, pressed, dt)) return;
     if (game_update_crafting_input(game, held, pressed, dt)) return;
     if (pressed & INPUT_INVENTORY) {
         inventory_open_at(game, INVENTORY_TAB_INVENTORY);
@@ -6077,8 +9217,7 @@ void game_update(Game *game, uint32_t held, uint32_t pressed, float dt) {
            reads, which is the whole player-facing surface of the circuit. */
         if (game_ray_target(game, &hx, &hy, &hz, &lx, &ly, &lz) &&
             (game_block(game, hx, hy, hz) == BLOCK_LEVER ||
-             game_block(game, hx, hy, hz) == BLOCK_STONE_BUTTON)) {
-            uint8_t meta = 0;
+             game_block(game, hx, hy, hz) == BLOCK_STONE_BUTTON)) {            uint8_t meta = 0;
             if (game->world &&
                 world_get_meta(game->world, hx, hy, hz, &meta) ==
                     WORLD_ACCESS_OK) {
@@ -6086,6 +9225,44 @@ void game_update(Game *game, uint32_t held, uint32_t pressed, float dt) {
                 game->changed_blocks++;
                 game_mark_persistent_change(game);
                 game_notify(game, STATUS_SWITCHED);
+            }
+            return;
+        }
+        /* Repeater: Select cycles the click setting 1-4 batches (meta bits
+           0-1), the era's right-click. The countdown clears so the new
+           delay re-arms on the next sweep. */
+        if (game_ray_target(game, &hx, &hy, &hz, &lx, &ly, &lz) &&
+            (game_block(game, hx, hy, hz) == BLOCK_REDSTONE_REPEATER_ON ||
+             game_block(game, hx, hy, hz) == BLOCK_REDSTONE_REPEATER_OFF)) {
+            uint8_t meta = 0;
+            if (game->world &&
+                world_get_meta(game->world, hx, hy, hz, &meta) ==
+                    WORLD_ACCESS_OK) {
+                const uint8_t setting = (uint8_t)(((meta & 0x3u) + 1u) & 0x3u);
+                (void)game_set_meta(game, hx, hy, hz, setting);
+                game->changed_blocks++;
+                game_mark_persistent_change(game);
+                game_notify(game, STATUS_SWITCHED);
+            }
+            return;
+        }
+        /* Wooden doors swing by hand: Select flips the OPEN bit on both
+           halves (collision follows through shapes.c). Iron doors ignore
+           the hand, exactly as the era did — wire them instead. */
+        if (game_ray_target(game, &hx, &hy, &hz, &lx, &ly, &lz) &&
+            shape_kind(game_block(game, hx, hy, hz)) == SHAPE_KIND_DOOR) {
+            int dlx = hx, dly = hy, dlz = hz;
+            const uint8_t door =
+                door_lower_at(game, hx, hy, hz, &dlx, &dly, &dlz);
+            if (door == BLOCK_WOOD_DOOR) {
+                uint8_t meta = 0;
+                if (game->world &&
+                    world_get_meta(game->world, dlx, dly, dlz, &meta) ==
+                        WORLD_ACCESS_OK) {
+                    door_set_open(game, dlx, dly, dlz,
+                                  !(meta & SHAPE_META_DOOR_OPEN));
+                    game_notify(game, STATUS_SWITCHED);
+                }
             }
             return;
         }
@@ -6104,6 +9281,17 @@ void game_update(Game *game, uint32_t held, uint32_t pressed, float dt) {
                 game->furnace_selection = 0;
                 game->nav_repeat_timer = -1.0f;
             } else game_notify(game, STATUS_INVENTORY_FULL);
+            return;
+        }
+        if (game_ray_target(game, &hx, &hy, &hz, &lx, &ly, &lz) &&
+            game_block(game, hx, hy, hz) == BLOCK_DISPENSER) {
+            dispenser_open_target(game);
+            return;
+        }
+        /* A sighted hull boards on Select (or steps off when riding). */
+        if (vehicle_use(game)) {
+            game->held_swing = 1.0f;
+            game->place_cooldown = PLACE_REPEAT;
             return;
         }
         /* Not at a table and not at a furnace: Select opens the inventory on
@@ -6127,11 +9315,14 @@ void game_update(Game *game, uint32_t held, uint32_t pressed, float dt) {
     game_update_movement(game, held, dt);
 
     /* Jump and Gravity */
-    game_update_jump_gravity(game, pressed, dt);
+    game_update_jump_gravity(game, held, pressed, dt);
 
     /* Mobs walk the settled terrain (player physics already ran this frame),
        so contact and support use this frame's pose on both sides. */
     game_update_mobs(game, dt);
+
+    /* Portal transit charges while the body stands in portal rock. */
+    game_update_portal(game, dt);
 
     /* Targeted block detection for highlight and interaction */
     game_update_target(game);
@@ -6262,6 +9453,13 @@ static int craft_recipe_category(const CraftRecipe *recipe) {
         case BLOCK_REDSTONE_TORCH_ON:
         case BLOCK_RAIL:
         case BLOCK_POWERED_RAIL:
+        case BLOCK_DETECTOR_RAIL:
+        case BLOCK_DISPENSER:
+        case BLOCK_REDSTONE_REPEATER_OFF:
+        case BLOCK_JACK_O_LANTERN:
+        case BLOCK_TNT:
+        case BLOCK_PISTON:
+        case BLOCK_STICKY_PISTON:
         case BLOCK_JUKEBOX:
         case BLOCK_NOTE_BLOCK:
         case BLOCK_STANDING_SIGN:
@@ -6371,8 +9569,10 @@ const char *game_craft_variant_label(int category, int group_index, int variant)
     if (index < 0) return "";
     const CraftRecipe *recipe = &MINENANO_CRAFT_RECIPES[index];
     if (recipe->output_kind == RECIPE_TOOL) {
+        if (TOOL_OUTPUT_KIND(recipe->output_id) == TOOL_SHEARS)
+            return recipe->name;   /* shears have no tier */
         const char *tier = game_tier_name(TOOL_OUTPUT_TIER(recipe->output_id));
-        return tier[0] ? tier : recipe->name;   /* shears have no tier */
+        return tier[0] ? tier : recipe->name;
     }
     /* A block or material variant is distinguished by its first ingredient,
        which is what changes between the slab/stair/block materials. */

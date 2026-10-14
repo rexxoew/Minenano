@@ -1,5 +1,15 @@
 # Nether Dimension Roadmap (Minenano — Beta 1.7.3)
 
+> **Status em 2026-10-09: REDE LIGADA.** Moldura 4x5 + pederneira
+> (2x3), travessia de 4 s a 8:1 com plataforma de chegada, geração
+> própria v110 (com ruínas de fortaleza em 1/8 dos chunks), Ghast voador
+> com fireball (0-2 sulphur + 0-1 lágrima), Pigman neutro com alerta
+> e barganha (1 ouro → 6 pagamentos, irado não troca), céu/nevoeiro
+> vermelhos, save com dimensão + retorno + 16 links de portal (adoção
+> num raio de 16, pouso em portal). Prova: `tests/test_nether.c`.
+> Restam: rede além de 16 links, usos da lágrima além de comer,
+> fortalezas maiores que ponte+pátio. Aparelho: NOT VERIFIED.
+
 Este documento registra o planejamento e a arquitetura prevista para a implementação futura da dimensão do Nether no Minenano, mantendo as restrições estritas de hardware do Anbernic RG Nano (Cortex-A7 ARMv7, 64 MB RAM, framebuffer direto `/dev/fb0`, sem GPU).
 
 ---
@@ -15,9 +25,9 @@ O lote de sobrevivência fechou parte do caminho sem tocar na dimensão:
   de diamante (`PICKAXE_DIAMOND`), como na era.
 - **Catálogo nominal completo:** `BLOCK_NETHERRACK` (87), `BLOCK_SOUL_SAND` (88),
   `BLOCK_GLOWSTONE` (89) e `BLOCK_NETHER_PORTAL` (90) existem na lista de ids.
-- **Pederneira não existe como item:** `ITEM_FLINT` só entra na receita de flecha,
-  então a ignição do portal precisa criar o item (ou usar o verbo de uso de um
-  par flint+ferro), o que é decisão de escopo da etapa dedicada.
+- **Pederneira existe como item desde 2026-10-08:** `ITEM_FLINT_AND_STEEL`
+  (1 silex + 1 ferro) acende fogo na mira e o portal (`try_portal_ignite`);
+  a etapa do Nether a reutiliza sem criar item novo.
 
 O que continua ausente é exatamente o que esta etapa exige: dimensão secundária,
 coordenação 8:1, geração contínua com teto/chão de bedrock, transição e
@@ -35,7 +45,7 @@ Para preservar a estabilidade da memória (64 MB compartilhados com o sistema op
 
 ### A. Moldura e Ativação do Portal (`BLOCK_NETHER_PORTAL`)
 - **Moldura:** Estrutura vertical de $4 \times 5$ blocos de Obsidiana (`BLOCK_OBSIDIAN`).
-- **Ignição:** Uso de pederneira (`ITEM_FLINT`) no espaço interno preenche os $2 \times 3$ blocos centrais com `BLOCK_NETHER_PORTAL`.
+- **Ignição:** Uso de pederneira (`ITEM_FLINT_AND_STEEL`) no espaço interno preenche os $2 \times 3$ blocos centrais com `BLOCK_NETHER_PORTAL`.
 - **Transição de Dimensão:** Temporizador de teleporte (4.0s de permanência na área de portal) que salva os dados do Overworld e carrega o arquivo de região do Nether.
 
 ### B. Geração do Nether (`worldgen_nether.c`)

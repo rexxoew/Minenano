@@ -138,7 +138,7 @@ static uint8_t dominant_of_layer(uint32_t seed, uint32_t version, int bx,
    arithmetic, the branches and the writes below are exactly the ones the
    single-cell entry point always used — the same integers feed the same
    comparisons, so the output is byte-identical by construction. */
-static uint8_t derive_cell_from_heights(uint32_t seed, uint32_t version,
+uint8_t lod1_derive_cell_from_heights(uint32_t seed, uint32_t version,
                                         int block_x, int block_y, int block_z,
                                         int h00, int h10, int h01, int h11) {
     if (version != MINENANO_WORLDGEN_VERSION) return BLOCK_AIR;
@@ -191,7 +191,7 @@ uint8_t lod1_derive_cell(uint32_t seed, uint32_t version, int block_x,
         worldgen_surface_height(seed, version, block_x, block_z + 1);
     const int h11 =
         worldgen_surface_height(seed, version, block_x + 1, block_z + 1);
-    return derive_cell_from_heights(seed, version, block_x, block_y, block_z,
+    return lod1_derive_cell_from_heights(seed, version, block_x, block_y, block_z,
                                     h00, h10, h01, h11);
 }
 
@@ -498,7 +498,7 @@ static void generate_column(Lod *lod, LodChunk *chunk, int cx, int cz) {
         const size_t index =
             (size_t)cy * (LOD1_CHUNK_CELLS_X * LOD1_CHUNK_CELLS_Z) +
             (size_t)cz * LOD1_CHUNK_CELLS_X + (size_t)cx;
-        const uint8_t value = derive_cell_from_heights(
+        const uint8_t value = lod1_derive_cell_from_heights(
             seed, version, block_x, block_y, block_z, h00, h10, h01, h11);
         chunk->cells[index] = value;
         if (value != BLOCK_AIR)

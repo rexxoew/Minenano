@@ -184,6 +184,34 @@ simulação é microssegundos, como o `SYSTEM_COST_REPORT.md` já dizia) e o que
 pesa é o presente simulado + o desenho, comuns a todos os braços. Nada disso
 autoriza cap de mob/drop: só o aparelho autoriza, e ele ainda não falou.
 
+### 3.4 Travessias no aparelho (roteiro de streaming)
+
+Com o jogo (`dist/minenano.opk`) e o overlay ligado (START → `PERF OVERLAY`),
+andar cada perna abaixo e anotar por travessia: pausa do banner `LOADING`
+em segundos (cronômetro), `P95`, `LD pendentes`, `RAM`, `STALL` e dano
+(esperado: zero). Se aparecer `F` com causa (`RD`/`WR`/`GEN`) na linha `LD`,
+é falha definitiva estacionada — anotar e seguir o roteiro de recuperação
+(afastar-se andando, voltar; sem teleporte).
+
+```text
+perna                          pausa LOADING   P95    LD máx   RAM     dano
++X e volta                        ______s   ______  ______  ______  ______
++Z e volta                        ______s   ______  ______  ______  ______
+-Z e volta                        ______s   ______  ______  ______  ______
+diagonal no canto                 ______s   ______  ______  ______  ______
+strafe lateral                    ______s   ______  ______  ______  ______
+queda legítima cruzando borda     ______s   ______  ______  ______  ______
+relevo / caverna / precipício     ______s   ______  ______  ______  ______
+barco cruzando                    ______s   ______  ______  ______  ______
+carrinho cruzando                 ______s   ______  ______  ______  ______
+revisita (chunk já visitado)      ______s   ______  ______  ______  ______
+```
+
+Números de referência do host para o mesmo corpus (NÃO são metas do
+aparelho): `docs/PERF_BASELINE.md` — holds zero em todos os eixos após a
+centralização no jogador, `req→pronto` pior 8 passos, sim p95 centésimos
+de ms, render p95 ~10 ms no host.
+
 ## 4. Áudio (SEM MUDANÇA)
 
 `SOUND OFF` continua o padrão (`game->settings.sound = 0`,

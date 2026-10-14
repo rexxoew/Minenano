@@ -16,7 +16,9 @@
 #include "world_sim.h"
 
 #include "game.h"
+#include "shapes.h"
 #include "world.h"
+#include "worldgen.h"
 
 /* Grass spread: a dirt cell beside a grass cell creeps green again, the era's
    slow recovery of a dug lawn. Bounded exactly like farm_tick — a few columns
@@ -89,22 +91,58 @@ static int block_is_redstone_wire(uint8_t id) {
     return id == BLOCK_REDSTONE_WIRE;
 }
 
-/* 1 when the cell is currently delivering power: an always-on source, a
-   toggled lever/button, or a wire carrying the powered meta bit. */
-static int cell_is_powered(const Game *game, int x, int y, int z) {
-    const uint8_t id = game_block(game, x, y, z);
-    if (id == BLOCK_REDSTONE_TORCH_ON || id == BLOCK_REDSTONE_REPEATER_ON)
-        return 1;
-    if (id == BLOCK_LEVER || id == BLOCK_STONE_BUTTON ||
-        block_is_redstone_wire(id)) {
+/* Power reads go through game.c's game_cell_is_powered (shared with the
+   door edge); the repeater lookahead below is one of its readers. */
+
+/* Repeater delay in deferred batches (one batch runs every 3rd play frame):
+   bits 0-1 of the cell meta hold the click setting (0-3 = 1-4 batches),
+   bits 2-4 the live countdown (0 = settled). Select on a repeater cycles
+   the setting, the era's right-click. */
+#define REPEATER_DELAY_MASK 0x3u
+#define REPEATER_COUNT_SHIFT 2
+#define REPEATER_COUNT_MASK 0x1Cu
+
+/* A repeater's input: discrete sources (lit torch, lever, button, pressed
+   plate) plus wires that are held by someone OTHER than this repeater. The
+   lookahead is what keeps lever -> wire -> repeater -> wire from latching
+   on: once the lever drops, the middle wire is powered only by the repeater
+   itself and stops counting. Neighbouring repeaters never count (no
+   repeater-to-repeater chains), and like the wire rule the read is
+   direction-agnostic: without a stored facing there is no input side to
+   prefer. Level-aware: a wire counts at any level above zero. */
+static int repeater_input_powered(const Game *game, int x, int y, int z) {
+    static const int nd[6][3] = {{1, 0, 0}, {-1, 0, 0}, {0, 0, 1},
+                                 {0, 0, -1}, {0, 1, 0}, {0, -1, 0}};
+    for (int d = 0; d < 6; ++d) {
+        const int nx = x + nd[d][0], ny = y + nd[d][1], nz = z + nd[d][2];
+        const uint8_t id = game_block(game, nx, ny, nz);
+        if (id == BLOCK_REDSTONE_TORCH_ON) return 1;
+        if (id != BLOCK_LEVER && id != BLOCK_STONE_BUTTON &&
+            id != BLOCK_WOOD_PRESSURE_PLATE &&
+            id != BLOCK_STONE_PRESSURE_PLATE &&
+            !block_is_redstone_wire(id))
+            continue;
         uint8_t meta = 0;
-        if (world_get_meta(game->world, x, y, z, &meta) != WORLD_ACCESS_OK)
-            return 0;
-        return (meta & 0x1u) != 0;
+        if (world_get_meta(game->world, nx, ny, nz, &meta) != WORLD_ACCESS_OK)
+            continue;
+        if (block_is_redstone_wire(id)) {
+            if ((meta & 0xFu) == 0) continue;
+        } else if ((meta & 0x1u) == 0) {
+            continue;
+        }
+        if (!block_is_redstone_wire(id)) return 1;
+        for (int e = 0; e < 6; ++e) {
+            const int wx = nx + nd[e][0], wy = ny + nd[e][1],
+                      wz = nz + nd[e][2];
+            if (wx == x && wy == y && wz == z) continue;
+            if (game_cell_power_level(game, wx, wy, wz) > 0) return 1;
+        }
     }
     return 0;
 }
 
+/* 1 when the cell is currently delivering power: an always-on source, a
+   toggled lever/button, or a wire carrying the powered meta bit. */
 /* Water meeting lava: flowing flows into cobblestone, a source pours into
    obsidian, exactly as the era did. Returns 1 when the lava cell was cooled
    (and therefore no longer needs spreading). */
@@ -192,7 +230,20 @@ static void fluid_tick(Game *game) {
         const int nx = x + dirs[d][0], nz = z + dirs[d][1];
         if ((h >> 16) % 3u == 0u && game_block(game, nx, y, nz) == BLOCK_AIR &&
             game_block(game, nx, y - 1, nz) != BLOCK_AIR) {
-            if (game_set_block(game, nx, y, nz, flow) == WORLD_ACCESS_OK) {
+            /* A flow settling between two or more same-level sources becomes
+               a source itself: the era's 2x2 infinite spring. Lava never
+               renews, only water. */
+            uint8_t settle = flow;
+            if (!lava) {
+                int sources = 0;
+                for (int e = 0; e < 4; ++e) {
+                    if (game_block(game, nx + dirs[e][0], y, nz + dirs[e][1]) ==
+                        BLOCK_WATER)
+                        sources++;
+                }
+                if (sources >= 2) settle = BLOCK_WATER;
+            }
+            if (game_set_block(game, nx, y, nz, settle) == WORLD_ACCESS_OK) {
                 (void)game_set_meta(game, nx, y, nz, 0);
                 game->changed_blocks++;
                 game_mark_persistent_change(game);
@@ -219,14 +270,42 @@ static void fluid_tick(Game *game) {
 }
 
 /* One bounded fire step: a fire cell spreads to a flammable neighbour, dies
-   out when it has nothing to eat, and is extinguished by water next to it. */
+   out when it has nothing to eat, and is extinguished by water next to it
+   or rain overhead. Fire on netherrack never burns out, the era's eternal
+   flame. */
 static void fire_tick(Game *game) {
     if (!game || !game->world) return;
     const int px = minenano_floorf(game->x);
     const int pz = minenano_floorf(game->z);
     const uint32_t frame = (uint32_t)(game->anim_time * 20.0f);
+    const int raining = game->weather == WEATHER_RAIN;
     static const int dirs[6][3] = {{1, 0, 0},  {-1, 0, 0}, {0, 0, 1},
                                    {0, 0, -1}, {0, 1, 0},  {0, -1, 0}};
+    /* Lightning: one strike per batch in rain, onto the tallest surface in
+       a hashed column. Flammables catch, the rest just hear it (the rumble
+       rides the ambience clock in game.c). */
+    if (raining && (frame % 3u) == 0u) {
+        uint32_t h = game->seed ^ (frame * 2654435761u) ^ 0x5bd1e995u;
+        h ^= h >> 15;
+        const int sx = px - 24 + (int)(h % 49u);
+        const int sz = pz - 24 + (int)((h >> 9) % 49u);
+        int sy = WORLD_HEIGHT - 2;
+        for (; sy > 0; --sy) {
+            const uint8_t b = game_block(game, sx, sy, sz);
+            if (b != BLOCK_AIR) break;
+        }
+        if (sy > 0 && sy < WORLD_HEIGHT - 1) {
+            const uint8_t top = game_block(game, sx, sy, sz);
+            if (block_is_flammable(top) &&
+                game_block(game, sx, sy + 1, sz) == BLOCK_AIR &&
+                game_set_block(game, sx, sy + 1, sz, BLOCK_FIRE) ==
+                    WORLD_ACCESS_OK) {
+                (void)game_set_meta(game, sx, sy + 1, sz, 0);
+                game->changed_blocks++;
+                game_mark_persistent_change(game);
+            }
+        }
+    }
     for (int k = 0; k < 6; ++k) {
         uint32_t h = game->seed ^ (uint32_t)(k * 3266489917u) ^ (frame * 131u) ^
                      (game->changed_blocks * 17u);
@@ -240,13 +319,19 @@ static void fire_tick(Game *game) {
             if (game_block(game, x, y, z) == BLOCK_FIRE) break;
         }
         if (y < 0) continue;
-        /* Water next to fire puts it out. */
-        int doused = 0;
+        /* Water next to fire puts it out; an open sky in rain puts it out
+           about half the time, so storms beat fires down without magic. */
+        int doused = raining && y > 0 &&
+                     game_block(game, x, y + 1, z) == BLOCK_AIR &&
+                     (h >> 8) % 2u == 0u;
         for (int d = 0; d < 6 && !doused; ++d)
             if (block_is_water(game_block(game, x + dirs[d][0], y + dirs[d][1],
                                           z + dirs[d][2])))
                 doused = 1;
-        if (doused || (h >> 24) % 5u == 0u) {
+        /* Eternal flame on netherrack: never burns out on its own. */
+        const int eternal =
+            y > 0 && game_block(game, x, y - 1, z) == BLOCK_NETHERRACK;
+        if ((doused || (!eternal && (h >> 24) % 5u == 0u))) {
             if (game_set_block(game, x, y, z, BLOCK_AIR) == WORLD_ACCESS_OK) {
                 (void)game_set_meta(game, x, y, z, 0);
                 game->changed_blocks++;
@@ -268,10 +353,38 @@ static void fire_tick(Game *game) {
     }
 }
 
-/* One bounded redstone step: wires take the powered bit from any powered
-   neighbour, and a redstone torch inverts its support (the era's NOT gate).
-   The sweep is a small box around the player rather than a hashed pick,
-   because a circuit has to be seen as a whole to converge. */
+/* One bounded redstone step: wires carry a 0-15 level that falls by one per
+   cell from the strongest powered neighbour, and a redstone torch inverts
+   its support (the era's NOT gate). The sweep is a small box around the
+   player rather than a hashed pick, because a circuit has to be seen as a
+   whole to converge. */
+static int plate_pressed(const Game *game, int x, int y, int z, int wood) {
+    /* The player stands on the plate's own cell, feet first. */
+    if (minenano_floorf(game->x) == x &&
+        minenano_floorf(game->y - PLAYER_EYE_HEIGHT + 0.1f) == y &&
+        minenano_floorf(game->z) == z)
+        return 1;
+    for (int i = 0; i < MOB_LIMIT; ++i) {
+        const Mob *mob = mobs_at(&game->mobs, i);
+        if (!mob) continue;
+        if (minenano_floorf(mob->x) == x && minenano_floorf(mob->y) == y &&
+            minenano_floorf(mob->z) == z)
+            return 1;
+    }
+    /* Wood hears everything, stone only feet with a pulse: dropped items
+       press wood alone. */
+    if (wood) {
+        for (int i = 0; i < ITEM_ENTITY_LIMIT; ++i) {
+            const ItemEntity *e = &game->items[i];
+            if (!e->alive) continue;
+            if (minenano_floorf(e->x) == x && minenano_floorf(e->y) == y &&
+                minenano_floorf(e->z) == z)
+                return 1;
+        }
+    }
+    return 0;
+}
+
 static void redstone_tick(Game *game) {
     if (!game || !game->world) return;
     const int px = minenano_floorf(game->x);
@@ -285,43 +398,153 @@ static void redstone_tick(Game *game) {
                 if (y < 0 || y >= WORLD_HEIGHT - 1) continue;
                 const uint8_t id = game_block(game, x, y, z);
                 if (block_is_redstone_wire(id)) {
-                    int powered = 0;
-                    for (int d = 0; d < 6 && !powered; ++d) {
+                    /* Strongest powered neighbour minus one, floor zero:
+                       sources drive 15, so a wire run fades cell by cell. */
+                    int best = 0;
+                    for (int d = 0; d < 6; ++d) {
                         static const int nd[6][3] = {
                             {1, 0, 0}, {-1, 0, 0}, {0, 0, 1},
                             {0, 0, -1}, {0, 1, 0}, {0, -1, 0}};
-                        powered = cell_is_powered(game, x + nd[d][0],
-                                                  y + nd[d][1],
-                                                  z + nd[d][2]);
+                        const int level = game_cell_power_level(
+                            game, x + nd[d][0], y + nd[d][1], z + nd[d][2]);
+                        if (level > best) best = level;
                     }
+                    const int want = best > 0 ? best - 1 : 0;
                     uint8_t meta = 0;
                     if (world_get_meta(game->world, x, y, z, &meta) !=
                         WORLD_ACCESS_OK)
                         meta = 0;
                     const uint8_t next =
-                        (uint8_t)((meta & ~0x1u) | (powered ? 0x1u : 0u));
+                        (uint8_t)((meta & (uint8_t)~0xFu) | (uint8_t)want);
                     if (next != meta) {
                         (void)game_set_meta(game, x, y, z, next);
                         touched = 1;
                     }
                 } else if (id == BLOCK_REDSTONE_TORCH_ON ||
                            id == BLOCK_REDSTONE_TORCH_OFF) {
-                    /* A torch on a powered wire (or any powered support) goes
-                       out: the classic inverter. Without a support it stays
-                       lit, which keeps a torch on the ground working. */
-                    const uint8_t under = game_block(game, x, y - 1, z);
-                    const int want_off =
-                        (under == BLOCK_REDSTONE_TORCH_ON ||
-                         under == BLOCK_REDSTONE_REPEATER_ON) ||
-                        (block_is_redstone_wire(under) &&
-                         cell_is_powered(game, x, y - 1, z));
+                    /* A torch on powered support goes out: the classic
+                       inverter. Without support it stays lit, which keeps a
+                       torch on the ground working. */
+                    const int support =
+                        game_cell_power_level(game, x, y - 1, z);
                     const uint8_t next_id =
-                        want_off ? BLOCK_REDSTONE_TORCH_OFF
-                                 : BLOCK_REDSTONE_TORCH_ON;
+                        support > 0 ? BLOCK_REDSTONE_TORCH_OFF
+                                    : BLOCK_REDSTONE_TORCH_ON;
                     if (next_id != id) {
                         (void)game_set_block(game, x, y, z, next_id);
                         touched = 1;
                     }
+                } else if (id == BLOCK_REDSTONE_REPEATER_ON ||
+                           id == BLOCK_REDSTONE_REPEATER_OFF) {
+                    /* A repeater is a delay and a diode: the output id
+                       follows the input after the click setting (1-4
+                       batches, both edges), counted down in meta bits 2-4
+                       with the setting in bits 0-1 (0 = settled). A change
+                       of mind mid-count re-arms instead of flipping early,
+                       and the output always drives full strength. */
+                    const int want_on =
+                        repeater_input_powered(game, x, y, z);
+                    const uint8_t want_id = want_on
+                                                ? BLOCK_REDSTONE_REPEATER_ON
+                                                : BLOCK_REDSTONE_REPEATER_OFF;
+                    uint8_t meta = 0;
+                    if (world_get_meta(game->world, x, y, z, &meta) !=
+                        WORLD_ACCESS_OK)
+                        meta = 0;
+                    const int setting = (meta & REPEATER_DELAY_MASK) + 1;
+                    int count = (meta & REPEATER_COUNT_MASK) >>
+                                REPEATER_COUNT_SHIFT;
+                    if (want_id == id) {
+                        if (count != 0) {
+                            (void)game_set_meta(
+                                game, x, y, z,
+                                (uint8_t)(meta & REPEATER_DELAY_MASK));
+                            touched = 1;
+                        }
+                    } else if (count <= 0 || count > setting) {
+                        count = setting;
+                        (void)game_set_meta(
+                            game, x, y, z,
+                            (uint8_t)((meta & REPEATER_DELAY_MASK) |
+                                      (uint8_t)(count << REPEATER_COUNT_SHIFT)));
+                        touched = 1;
+                    } else if (count > 1) {
+                        (void)game_set_meta(
+                            game, x, y, z,
+                            (uint8_t)((meta & REPEATER_DELAY_MASK) |
+                                      (uint8_t)((count - 1)
+                                                << REPEATER_COUNT_SHIFT)));
+                        touched = 1;
+                    } else {
+                        (void)game_set_block(game, x, y, z, want_id);
+                        (void)game_set_meta(
+                            game, x, y, z,
+                            (uint8_t)(meta & REPEATER_DELAY_MASK));
+                        touched = 1;
+                    }
+                } else if (shape_kind(id) == SHAPE_KIND_DOOR) {
+                    /* Doors drink power: powered opens, unpowered closes
+                       (game.c owns the bits). */
+                    const int before = (int)game->changed_blocks;
+                    game_door_power_update(game, x, y, z);
+                    if ((int)game->changed_blocks != before) touched = 1;
+                } else if (id == BLOCK_WOOD_PRESSURE_PLATE ||
+                           id == BLOCK_STONE_PRESSURE_PLATE) {
+                    /* Plates press under feet: wood hears players, mobs and
+                       drops, stone only the first two. Bit 0 is the state. */
+                    const int pressed = plate_pressed(
+                        game, x, y, z, id == BLOCK_WOOD_PRESSURE_PLATE);
+                    uint8_t meta = 0;
+                    if (world_get_meta(game->world, x, y, z, &meta) !=
+                        WORLD_ACCESS_OK)
+                        meta = 0;
+                    const uint8_t next =
+                        (uint8_t)((meta & (uint8_t)~0x1u) |
+                                  (pressed ? 0x1u : 0u));
+                    if (next != meta) {
+                        (void)game_set_meta(game, x, y, z, next);
+                        touched = 1;
+                    }
+                } else if (id == BLOCK_NOTE_BLOCK) {
+                    /* Note blocks sing on the rising edge: bit 0 remembers
+                       power so held power plays once. Any powered neighbour
+                       counts. The voice is a plain click — there is no tuned
+                       scale on this panel yet. */
+                    static const int nnd[6][3] = {{1, 0, 0},  {-1, 0, 0},
+                                                  {0, 0, 1},  {0, 0, -1},
+                                                  {0, 1, 0},  {0, -1, 0}};
+                    int powered = 0;
+                    for (int e = 0; e < 6 && !powered; ++e)
+                        powered =
+                            game_cell_power_level(game, x + nnd[e][0],
+                                                  y + nnd[e][1], z + nnd[e][2]) >
+                            0;
+                    uint8_t meta = 0;
+                    if (world_get_meta(game->world, x, y, z, &meta) !=
+                        WORLD_ACCESS_OK)
+                        meta = 0;
+                    const int was = (meta & 0x1u) != 0;
+                    if (powered && !was) {
+                        game_play_sound_at(game, MINENANO_SOUND_PLACE,
+                                           (float)x, (float)y, (float)z);
+                        (void)game_set_meta(game, x, y, z,
+                                            (uint8_t)(meta | 0x1u));
+                        touched = 1;
+                    } else if (!powered && was) {
+                        (void)game_set_meta(game, x, y, z,
+                                            (uint8_t)(meta & (uint8_t)~0x1u));
+                        touched = 1;
+                    }
+                } else if (id == BLOCK_PISTON || id == BLOCK_STICKY_PISTON) {
+                    /* Pistons push on power: same dirty protocol. */
+                    const int before = (int)game->changed_blocks;
+                    game_piston_power_update(game, x, y, z);
+                    if ((int)game->changed_blocks != before) touched = 1;
+                } else if (id == BLOCK_DISPENSER) {
+                    /* Dispensers fire on the rising edge: same protocol. */
+                    const int before = (int)game->changed_blocks;
+                    game_dispenser_fire_update(game, x, y, z);
+                    if ((int)game->changed_blocks != before) touched = 1;
                 }
             }
         }
@@ -331,6 +554,66 @@ static void redstone_tick(Game *game) {
         game_mark_persistent_change(game);
     }
 }
+/* One bounded snowfall step: while snow falls, cold ground accumulates snow
+   layers and open cold water skins over with ice. Four hashed columns per
+   batch, tops only, so a blizzard paints the world over minutes, not frames.
+   Warm biomes never qualify; roofs count (their tops see the sky). */
+static void snow_tick(Game *game) {
+    if (!game || !game->world) return;
+    if (game->weather != WEATHER_SNOW) return;
+    const int px = minenano_floorf(game->x);
+    const int pz = minenano_floorf(game->z);
+    const uint32_t frame = (uint32_t)(game->anim_time * 20.0f);
+    for (int k = 0; k < 4; ++k) {
+        uint32_t h = game->seed ^ (uint32_t)(k * 2246822519u) ^ frame ^
+                     (game->changed_blocks * 37u);
+        h ^= h >> 15;
+        h *= 0x85ebca6bu;
+        h ^= h >> 13;
+        const int x = px - 12 + (int)(h % 25u);
+        const int z = pz - 12 + (int)((h >> 8) % 25u);
+        const uint8_t biome = worldgen_biome_at(game->seed,
+                                                MINENANO_WORLDGEN_VERSION, x,
+                                                z);
+        if (biome != BIOME_TAIGA && biome != BIOME_TUNDRA &&
+            biome != BIOME_ICE_PLAINS && biome != BIOME_MOUNTAINS)
+            continue;
+        int y = WORLD_HEIGHT - 2;
+        for (; y > 0; --y) {
+            if (game_block(game, x, y, z) != BLOCK_AIR) break;
+        }
+        if (y <= 0 || y >= WORLD_HEIGHT - 1) continue;
+        const uint8_t top = game_block(game, x, y, z);
+        if (top == BLOCK_WATER || top == BLOCK_FLOWING_WATER) {
+            if (game_set_block(game, x, y, z, BLOCK_ICE) == WORLD_ACCESS_OK) {
+                (void)game_set_meta(game, x, y, z, 0);
+                game->changed_blocks++;
+                game_mark_persistent_change(game);
+            }
+            continue;
+        }
+        if (top == BLOCK_SNOW_LAYER) {
+            uint8_t meta = 0;
+            if (world_get_meta(game->world, x, y, z, &meta) != WORLD_ACCESS_OK)
+                continue;
+            if ((meta & 7u) < 7u &&
+                game_set_meta(game, x, y, z, (uint8_t)(meta + 1u)) ==
+                    WORLD_ACCESS_OK) {
+                game->changed_blocks++;
+                game_mark_persistent_change(game);
+            }
+            continue;
+        }
+        if (!game_block_is_solid(top)) continue;
+        if (game_set_block(game, x, y + 1, z, BLOCK_SNOW_LAYER) ==
+            WORLD_ACCESS_OK) {
+            (void)game_set_meta(game, x, y + 1, z, 0);
+            game->changed_blocks++;
+            game_mark_persistent_change(game);
+        }
+    }
+}
+
 /* One deferred batch, in the order the era applied it: growth, then flow, then
    ignition, then the circuit — so a lever flipped this frame has already
    powered its wire before the next frame draws it. */
@@ -338,5 +621,6 @@ void world_sim_tick(Game *game) {
     grass_spread_tick(game);
     fluid_tick(game);
     fire_tick(game);
+    snow_tick(game);
     redstone_tick(game);
 }

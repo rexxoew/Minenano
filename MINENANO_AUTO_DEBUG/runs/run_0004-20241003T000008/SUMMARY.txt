@@ -1,0 +1,14 @@
+MINENANO AUTO DEBUG VERSION - SHORT SUMMARY
+run        : run_0004-20241003T000008
+finished   : 2024-10-03T00:13:25
+FUNCTIONAL : PASS
+PERFORMANCE: FAIL (profile AUTO)
+OVERALL    : PASS
+scenarios  : 13 pass / 0 fail / 13 total
+startup_ms : 24198.0
+frames     : 12605 tick / 12635 device (12604 ticked + 31 nontick) / 12635 rendered
+events     : 52 total (50 functional + 2 terminal; fixtures 12, unexpected 0, expected 3)
+res        : profile AUTO output 240x240 internal 120..240 changes 5 suspended 1478 frames
+screenshots: 19 scene + 0 anomaly + 0 missed
+output     : /media/sdcard/MINENANO_AUTO_DEBUG/runs/run_0004-20241003T000008
+details    : REPORT.txt

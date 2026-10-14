@@ -186,9 +186,10 @@ function Invoke-DeepTests {
 # eleven shared sources are now compiled once into two archives and every test
 # links against the one it needs.
 #
-# Two archives, not one, because only `sky.c` and `voxel_renderer.c` read
-# MINENANO_TESTING (verified: no game-side source does). The game-side objects
-# are therefore shared between both variants.
+# Two archives, not one, because the testing flag reaches different files in
+# each variant: game-side sources read it too (game.c's scripted stream clock),
+# and platform/renderer sources expose the audio fill inspection and the
+# testing hooks. Each variant therefore builds its own objects.
 #
 # Compilation is skipped when the object is newer than its source, so a second
 # run after editing one file rebuilds one object and relinks.
@@ -259,10 +260,14 @@ function Build-Archive {
     New-Item -ItemType Directory -Force -Path $directory | Out-Null
     $objects = @()
     foreach ($source in $gameSources) {
-        $objects += Build-Object $source $directory $false
+        # game.c reads MINENANO_TESTING (game_set_stream_clock); building the
+        # game objects with the flag off made -lminenano_testing miss it.
+        $objects += Build-Object $source $directory $Testing
     }
+    # Platform objects honor the testing flag too (the audio fill inspection
+    # lives in audio.c); game sources never do, in either archive.
     foreach ($source in $platformSources) {
-        $objects += Build-Object $source $directory $false
+        $objects += Build-Object $source $directory $Testing
     }
     foreach ($source in $rendererSources) {
         $objects += Build-Object $source $directory $Testing
@@ -356,7 +361,26 @@ Invoke-Zig cc -target x86_64-windows-gnu -O2 -Wall -Wextra `
 if ($LASTEXITCODE -ne 0) { throw 'Furnace-label test build failed.' }
 & $furnaceExe
 if ($LASTEXITCODE -ne 0) { throw "Furnace-label checks failed (exit $LASTEXITCODE)." }
-# Recipe catalog integrity: 46 enums, 46 table entries, 46 identities, checked
+# Furnace smelt chain: pork, clay, logs and cactus in, cooked pork, brick,
+# charcoal and dye out, charcoal burning as fuel, and a pork smelt across a
+# save/load with its kind packing intact. Private save directory like the
+# survival pass below.
+$smeltExe = Join-Path $testDir 'test_furnace_smelt.exe'
+Invoke-Zig cc -target x86_64-windows-gnu -O2 -Wall -Wextra `
+    -I (Join-Path $root 'src\game') `
+    (Join-Path $root 'tests\test_furnace_smelt.c') `
+    -L $testDir -lminenano -lm -o $smeltExe
+if ($LASTEXITCODE -ne 0) { throw 'Furnace-smelt test build failed.' }
+$smeltSave = Join-Path $testDir 'smelt-save'
+try { Remove-Item -Recurse -Force $smeltSave -ErrorAction SilentlyContinue } catch { }
+New-Item -ItemType Directory -Force -Path $smeltSave | Out-Null
+$prevSmeltDir = $env:MINENANO_SAVE_DIR
+$env:MINENANO_SAVE_DIR = $smeltSave
+& $smeltExe
+$smeltCode = $LASTEXITCODE
+$env:MINENANO_SAVE_DIR = $prevSmeltDir
+if ($smeltCode -ne 0) { throw "Furnace-smelt checks failed (exit $smeltCode)." }
+# Recipe catalog integrity: 105 enums, 105 table entries, 105 identities, checked
 # field by field, plus the thirteen recipes docs/CRAFTING_RECIPES.md documents.
 $catalogExe = Join-Path $testDir 'test_recipe_catalog.exe'
 Invoke-Zig cc -target x86_64-windows-gnu -O2 -Wall -Wextra `
@@ -390,7 +414,7 @@ if ($LASTEXITCODE -ne 0) { throw "Plant-target checks failed (exit $LASTEXITCODE
 # beeper and the crafting-browser contract. Pure-logic unit tests that touch
 # no saves, linked against the archive like the shapes check above.
 foreach ($name in @('test_mobs', 'test_mob_shapes', 'test_farming',
-                    'test_audio', 'test_craft_browser',
+                    'test_craft_browser',
                     'test_inventory_slots')) {
     $moduleExe = Join-Path $testDir "$name.exe"
     Invoke-Zig cc -target x86_64-windows-gnu -O2 -Wall -Wextra `
@@ -402,6 +426,17 @@ foreach ($name in @('test_mobs', 'test_mob_shapes', 'test_farming',
     & $moduleExe
     if ($LASTEXITCODE -ne 0) { throw "$name checks failed (exit $LASTEXITCODE)." }
 }
+# The beeper links the testing archive: its fill inspection (lengths, bytes)
+# only exists in objects built with MINENANO_TESTING.
+$audioExe = Join-Path $testDir 'test_audio.exe'
+Invoke-Zig cc -target x86_64-windows-gnu -O2 -Wall -Wextra -DMINENANO_TESTING `
+    -I (Join-Path $root 'src\game') `
+    -I (Join-Path $root 'src\platform\rg_nano') `
+    (Join-Path $root 'tests\test_audio.c') `
+    -L $testDir -lminenano_testing -lm -o $audioExe
+if ($LASTEXITCODE -ne 0) { throw 'test_audio build failed.' }
+& $audioExe
+if ($LASTEXITCODE -ne 0) { throw "test_audio checks failed (exit $LASTEXITCODE)." }
 # Inventory + hotbar + crafting as one experience: the §17 usage script
 # driven through the real input path (game_update) — open, identify, equip,
 # select, mark/move/split/drop, craft, and a save/load of a fragmented pool
@@ -442,6 +477,103 @@ $env:MINENANO_SAVE_DIR = $survivalSave
 $survivalCode = $LASTEXITCODE
 $env:MINENANO_SAVE_DIR = $prevSurvivalDir
 if ($survivalCode -ne 0) { throw "Survival-pass checks failed (exit $survivalCode)." }
+# Nether crossing: portal ignition, 8:1 travel both ways, arrival
+# ring, dimension persistence across save/load. Private save
+# directory like the survival pass above.
+$netherExe = Join-Path $testDir 'test_nether.exe'
+Invoke-Zig cc -target x86_64-windows-gnu -O2 -Wall -Wextra `
+    -I (Join-Path $root 'src\game') `
+    -I (Join-Path $root 'src\platform\rg_nano') `
+    (Join-Path $root 'tests\test_nether.c') `
+    -L $testDir -lminenano -lm -o $netherExe
+if ($LASTEXITCODE -ne 0) { throw 'Nether test build failed.' }
+$netherSave = Join-Path $testDir 'nether-save'
+try { Remove-Item -Recurse -Force $netherSave -ErrorAction SilentlyContinue } catch { }
+New-Item -ItemType Directory -Force -Path $netherSave | Out-Null
+$prevNetherDir = $env:MINENANO_SAVE_DIR
+$env:MINENANO_SAVE_DIR = $netherSave
+& $netherExe
+$netherCode = $LASTEXITCODE
+$env:MINENANO_SAVE_DIR = $prevNetherDir
+if ($netherCode -ne 0) { throw "Nether checks failed (exit $netherCode)." }
+# TNT: the era fuse, the blast hole, the refusal without a second spend, the
+# self-cancel when the block is mined first, and the chain lit by a blast.
+$tntExe = Join-Path $testDir 'test_tnt.exe'
+Invoke-Zig cc -target x86_64-windows-gnu -O2 -Wall -Wextra `
+    -I (Join-Path $root 'src\game') `
+    -I (Join-Path $root 'src\platform\rg_nano') `
+    (Join-Path $root 'tests\test_tnt.c') `
+    -L $testDir -lminenano -lm -o $tntExe
+if ($LASTEXITCODE -ne 0) { throw 'TNT test build failed.' }
+$tntSave = Join-Path $testDir 'tnt-save'
+try { Remove-Item -Recurse -Force $tntSave -ErrorAction SilentlyContinue } catch { }
+New-Item -ItemType Directory -Force -Path $tntSave | Out-Null
+$prevTntDir = $env:MINENANO_SAVE_DIR
+$env:MINENANO_SAVE_DIR = $tntSave
+& $tntExe
+$tntCode = $LASTEXITCODE
+$env:MINENANO_SAVE_DIR = $prevTntDir
+if ($tntCode -ne 0) { throw "TNT checks failed (exit $tntCode)." }
+# Vehicles: cart placement onto rails, boarding, riding, detector power,
+# dismount, and a boat sailing and shattering. Private save directory like
+# the TNT test above.
+$vehiclesExe = Join-Path $testDir 'test_vehicles.exe'
+Invoke-Zig cc -target x86_64-windows-gnu -O2 -Wall -Wextra `
+    -I (Join-Path $root 'src\game') `
+    -I (Join-Path $root 'src\platform\rg_nano') `
+    (Join-Path $root 'tests\test_vehicles.c') `
+    -L $testDir -lminenano -lm -o $vehiclesExe
+if ($LASTEXITCODE -ne 0) { throw 'Vehicles test build failed.' }
+$vehiclesSave = Join-Path $testDir 'vehicles-save'
+try { Remove-Item -Recurse -Force $vehiclesSave -ErrorAction SilentlyContinue } catch { }
+New-Item -ItemType Directory -Force -Path $vehiclesSave | Out-Null
+$prevVehiclesDir = $env:MINENANO_SAVE_DIR
+$env:MINENANO_SAVE_DIR = $vehiclesSave
+& $vehiclesExe
+$vehiclesCode = $LASTEXITCODE
+$env:MINENANO_SAVE_DIR = $prevVehiclesDir
+if ($vehiclesCode -ne 0) { throw "Vehicles checks failed (exit $vehiclesCode)." }
+# Era rules: sword/fist damage, tool speeds, ceil falls, trampling, lava and
+# burn, cactus and suffocation, plates, note edge, repeater cycle and delay,
+# cake slices, wool dyeing, snowball shove, ladders and sneak. Private save
+# directory like the vehicles test above.
+$eraExe = Join-Path $testDir 'test_era_rules.exe'
+Invoke-Zig cc -target x86_64-windows-gnu -O2 -Wall -Wextra `
+    -I (Join-Path $root 'src\game') `
+    -I (Join-Path $root 'src\platform\rg_nano') `
+    (Join-Path $root 'tests\test_era_rules.c') `
+    -L $testDir -lminenano -lm -o $eraExe
+if ($LASTEXITCODE -ne 0) { throw 'Era-rules test build failed.' }
+$eraSave = Join-Path $testDir 'era-save'
+try { Remove-Item -Recurse -Force $eraSave -ErrorAction SilentlyContinue } catch { }
+New-Item -ItemType Directory -Force -Path $eraSave | Out-Null
+$prevEraDir = $env:MINENANO_SAVE_DIR
+$env:MINENANO_SAVE_DIR = $eraSave
+& $eraExe
+$eraCode = $LASTEXITCODE
+$env:MINENANO_SAVE_DIR = $prevEraDir
+if ($eraCode -ne 0) { throw "Era-rules checks failed (exit $eraCode)." }
+# Streaming wall-clock budget: over-budget world units defer the LOD slice,
+# cheap ones run it, and the legacy default never reads the clock. Links the
+# testing archive: the scripted clock only exists in objects built with
+# MINENANO_TESTING.
+$budgetExe = Join-Path $testDir 'test_stream_budget.exe'
+Invoke-Zig cc -target x86_64-windows-gnu -O2 -Wall -Wextra -DMINENANO_TESTING `
+    -I (Join-Path $root 'src\game') `
+    -I (Join-Path $root 'src\platform\rg_nano') `
+    (Join-Path $root 'tests\test_stream_budget.c') `
+    -L $testDir -lminenano_testing -lm -o $budgetExe
+if ($LASTEXITCODE -ne 0) { throw 'Stream-budget test build failed.' }
+$budgetSave = Join-Path $testDir 'budget-save'
+try { Remove-Item -Recurse -Force $budgetSave -ErrorAction SilentlyContinue } catch { }
+New-Item -ItemType Directory -Force -Path $budgetSave | Out-Null
+$prevBudgetDir = $env:MINENANO_SAVE_DIR
+$env:MINENANO_SAVE_DIR = $budgetSave
+& $budgetExe
+$budgetCode = $LASTEXITCODE
+$env:MINENANO_SAVE_DIR = $prevBudgetDir
+if ($budgetCode -ne 0) { throw "Stream-budget checks failed (exit $budgetCode)." }
+
 $worldExe = Join-Path $testDir 'test_world.exe'
 Invoke-Zig cc -target x86_64-windows-gnu -O2 -Wall -Wextra `
     -I (Join-Path $root 'src\game') `
@@ -504,6 +636,47 @@ Invoke-Zig cc -target x86_64-windows-gnu -O2 -Wall -Wextra `
 if ($LASTEXITCODE -ne 0) { throw 'Persistence test build failed.' }
 & $persistenceExe
 if ($LASTEXITCODE -ne 0) { throw "Persistence checks failed (exit $LASTEXITCODE)." }
+# Chunk-crossing contract (P0): while the terrain a move needs is not ready,
+# walking, falling, boating and carting hold at the border — never an
+# artificial fall, never transition-only damage — and resume when the chunk
+# lands. Real worldgen plus the real game loop, private save directory like
+# the survival pass (arena edits flush to region files keyed by seed).
+$crossingExe = Join-Path $testDir 'test_chunk_crossing.exe'
+Invoke-Zig cc -target x86_64-windows-gnu -O2 -Wall -Wextra `
+    -I (Join-Path $root 'src\game') `
+    (Join-Path $root 'tests\test_chunk_crossing.c') `
+    -L $testDir -lminenano -lm -o $crossingExe
+if ($LASTEXITCODE -ne 0) { throw 'Chunk-crossing test build failed.' }
+$crossingSave = Join-Path $testDir 'crossing-save'
+try { Remove-Item -Recurse -Force $crossingSave -ErrorAction SilentlyContinue } catch { }
+New-Item -ItemType Directory -Force -Path $crossingSave | Out-Null
+$prevCrossingDir = $env:MINENANO_SAVE_DIR
+$env:MINENANO_SAVE_DIR = $crossingSave
+& $crossingExe
+$crossingCode = $LASTEXITCODE
+$env:MINENANO_SAVE_DIR = $prevCrossingDir
+if ($crossingCode -ne 0) { throw "Chunk-crossing checks failed (exit $crossingCode)." }
+# Stream failure recovery (P1): transient faults heal inside bounded retries
+# with no ERROR event; persistent faults park the column (cause latched,
+# healthy columns keep streaming, window completes with holes, the HUD shows
+# LOAD FAILED distinctly); clear and evict-and-return recover. Corrupts a
+# real region file mid-run, so it takes a private save directory like the
+# tests above.
+$recoveryExe = Join-Path $testDir 'test_stream_recovery.exe'
+Invoke-Zig cc -target x86_64-windows-gnu -O2 -Wall -Wextra `
+    -I (Join-Path $root 'src\game') `
+    (Join-Path $root 'tests\test_stream_recovery.c') `
+    -L $testDir -lminenano -lm -o $recoveryExe
+if ($LASTEXITCODE -ne 0) { throw 'Stream-recovery test build failed.' }
+$recoverySave = Join-Path $testDir 'recovery-save'
+try { Remove-Item -Recurse -Force $recoverySave -ErrorAction SilentlyContinue } catch { }
+New-Item -ItemType Directory -Force -Path $recoverySave | Out-Null
+$prevRecoveryDir = $env:MINENANO_SAVE_DIR
+$env:MINENANO_SAVE_DIR = $recoverySave
+& $recoveryExe
+$recoveryCode = $LASTEXITCODE
+$env:MINENANO_SAVE_DIR = $prevRecoveryDir
+if ($recoveryCode -ne 0) { throw "Stream-recovery checks failed (exit $recoveryCode)." }
 # LOD2 visual-only contract: save -> close -> fresh alloc -> load rebuilds a
 # byte-identical distant representation (LOD2 is never persisted itself).
 # Own TEMP directory, like the persistence test above.
@@ -774,6 +947,25 @@ $env:MINENANO_SAVE_DIR = $mobBenchSave
 & $mobBenchExe (Join-Path $root 'assets\minenano-atlas.ppm')
 if ($LASTEXITCODE -ne 0) { throw 'Mob3d-bench gates failed.' }
 Remove-Item Env:MINENANO_SAVE_DIR -ErrorAction SilentlyContinue
+# Partial-shape image gate (FASE shapes): slabs/stairs/fences draw real
+# geometry (documented pixel difference vs shapeless, byte-identical control
+# without partial blocks) plus the interleaved cost A/B. Same hermetic save
+# rule.
+$shapesGateExe = Join-Path $testDir 'shapes_image_gate.exe'
+Invoke-Zig cc -target x86_64-windows-gnu -O2 -Wall -Wextra `
+    -DMINENANO_TESTING `
+    -I (Join-Path $root 'include') -I (Join-Path $root 'src\game') `
+    -I (Join-Path $root 'src\renderer') `
+    (Join-Path $root 'tests\shapes_image_gate.c') `
+    -L $testDir -lminenano_testing -lm -o $shapesGateExe
+if ($LASTEXITCODE -ne 0) { throw 'Shapes-gate build failed.' }
+$shapesGateSave = Join-Path $testDir 'shapes-gate-save'
+Remove-Item -Recurse -Force $shapesGateSave -ErrorAction SilentlyContinue
+New-Item -ItemType Directory -Force -Path $shapesGateSave | Out-Null
+$env:MINENANO_SAVE_DIR = $shapesGateSave
+& $shapesGateExe (Join-Path $root 'assets\minenano-atlas.ppm')
+if ($LASTEXITCODE -ne 0) { throw 'Shapes-gate checks failed.' }
+Remove-Item Env:MINENANO_SAVE_DIR -ErrorAction SilentlyContinue
 # LOD1 interior-prune gate (E.1): prune OFF vs ON over the same poses must
 # produce byte-identical rays, exactly 4 fewer resident chunks and 64 KiB
 # fewer bytes, and a window shift must regenerate the un-suppressed chunks.
@@ -788,6 +980,26 @@ Invoke-Zig cc -target x86_64-windows-gnu -O2 -Wall -Wextra `
 if ($LASTEXITCODE -ne 0) { throw 'LOD1 prune-gate build failed.' }
 & $pruneGateExe (Join-Path $root 'assets\minenano-atlas.ppm')
 if ($LASTEXITCODE -ne 0) { throw 'LOD1 prune-gate checks failed.' }
+# LOD3/LOD4 pure derivation + sampling: aggregation against 8x LOD2,
+# determinism, bounds, an LOD3 terrain hit byte-equal to the derivation and
+# a full-budget LOD3+LOD4 walk over open sky. Same build line and atlas
+# argument as the prune gate. Fast: derivations plus a few debug casts.
+$lod34Exe = Join-Path $testDir 'test_lod34.exe'
+Invoke-Zig cc -target x86_64-windows-gnu -O2 -Wall -Wextra `
+    -DMINENANO_TESTING `
+    -I (Join-Path $root 'include') -I (Join-Path $root 'src\game') `
+    -I (Join-Path $root 'src\renderer') `
+    (Join-Path $root 'src\game\shapes.c') `
+    (Join-Path $root 'tests\test_lod34.c') `
+    -L $testDir -lminenano_testing -lm -o $lod34Exe
+if ($LASTEXITCODE -ne 0) { throw 'LOD3/LOD4 test build failed.' }
+$lod34Save = Join-Path $testDir 'lod34-save'
+Remove-Item -Recurse -Force $lod34Save -ErrorAction SilentlyContinue
+New-Item -ItemType Directory -Force -Path $lod34Save | Out-Null
+$env:MINENANO_SAVE_DIR = $lod34Save
+& $lod34Exe (Join-Path $root 'assets\minenano-atlas.ppm')
+if ($LASTEXITCODE -ne 0) { throw 'LOD3/LOD4 checks failed.' }
+Remove-Item Env:MINENANO_SAVE_DIR -ErrorAction SilentlyContinue
 # Shade gate: the geometry half of the face-lighting change. Per pixel it
 # compares the landing map (block, distance, cell and struck face) and the
 # source map (MISS / LOD0 / LOD1 / HAZE / WATER) against the invariants that
@@ -1008,6 +1220,54 @@ Invoke-Zig cc -target x86_64-windows-gnu -O2 -Wall -Wextra `
 if ($LASTEXITCODE -ne 0) { throw 'Could not compile menu/inventory integration tests.' }
 & $controlsExe
 if ($LASTEXITCODE -ne 0) { throw 'Menu/inventory integration tests failed.' }
+
+# ---------------------------------------------------------------------------
+# MineNano Auto Debug Version: the autonomous diagnostics battery, driven on
+# the host exactly as the OPK drives it on the device (real world, real
+# streaming, real persistence, real renderer), then its artifacts validated.
+#
+# Fast gate first: the shared AUTO controller (ladder, hysteresis, interval,
+# budget scaling) driven with controlled samples -- no hardware timing, so it
+# belongs in the minute-scale gate and proves the diagnostic battery reuses
+# the shipping policy instead of a second copy.
+$adaptExe = Join-Path $testDir 'test_adapt_resolution.exe'
+Invoke-Zig cc -target x86_64-windows-gnu -O2 -Wall -Wextra `
+    -I (Join-Path $root 'src\game') `
+    (Join-Path $root 'tests\test_adapt_resolution.c') `
+    -o $adaptExe
+if ($LASTEXITCODE -ne 0) { throw 'Adapt-resolution controller test build failed.' }
+& $adaptExe
+if ($LASTEXITCODE -ne 0) { throw 'Adapt-resolution controller tests failed.' }
+
+# Deep-tier, not fast: the battery needs the whole engine compiled with
+# -DMINENANO_AUTO_DEBUG (a second full build of the game, ~40 s), and the
+# --render variant raycaster at 240x240 costs about three minutes. The fast
+# gate exists to answer "did this change break anything" in a minute, and a
+# second engine build does not belong in it. Run this file alone for a quick
+# loop: tests\test_autodebug.exe [--render].
+#
+# Both runs are hermetic: their own artifact root under the test directory,
+# and the test itself plants a decoy save directory and asserts afterwards that
+# it is byte-identical, which is what "the diagnostic build never touches your
+# saves" means when it is machine-checked rather than asserted in prose.
+if ($Deep) {
+    $autodebugSources = @($gameSources) + @($rendererSources) + @(
+        (Join-Path $root 'src\game\autodebug.c'))
+    $autodebugExe = Join-Path $testDir 'test_autodebug.exe'
+    Invoke-Zig cc -target x86_64-windows-gnu -O2 -Wall -Wextra `
+        -I (Join-Path $root 'include') `
+        -I (Join-Path $root 'src\game') `
+        -I (Join-Path $root 'src\renderer') `
+        -I (Join-Path $root 'src\platform\rg_nano') `
+        -DMINENANO_TESTING -DMINENANO_AUTO_DEBUG `
+        (Join-Path $root 'tests\test_autodebug.c') `
+        @autodebugSources -lm -o $autodebugExe
+    if ($LASTEXITCODE -ne 0) { throw 'Autodebug battery test build failed.' }
+    Add-DeepTest 'test_autodebug' $autodebugExe @('--out', 'autodebug-artifacts')
+    Add-DeepTest 'test_autodebug_render' $autodebugExe `
+        @('--render', '--out', 'autodebug-render',
+          (Join-Path $root 'assets\minenano-atlas.ppm'))
+}
 
 # Everything above built its binary and, for the Deep/Audit tiers, queued the
 # run. Execute the queued tests now, several at once.

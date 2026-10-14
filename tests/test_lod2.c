@@ -104,32 +104,79 @@ int main(void) {
         CHECK(lod2_derive_from_lod1(all_gap) == BLOCK_AIR);
     }
 
-    /* --- 2. derivation consistency: aggregate == 8x LOD1 --------------- */
+    /* --- 2. fast contract: stone/air/water only, from heights --------- */
     {
+        /* The fast derivation never answers leaves, wood, sand or anything
+           else the oracle used to resolve: height rules only. Scan wide and
+           require every cell to be one of the three. */
         int checked = 0, differ_with_seed = 0;
         for (int z = 0; z < WORLD_DEPTH - LOD2_CELL; z += 37) {
             for (int x = 0; x < WORLD_WIDTH - LOD2_CELL; x += 41) {
                 for (int y = 0; y < WORLD_HEIGHT - LOD2_CELL; y += 7) {
-                    uint8_t sub[8];
-                    int k = 0;
-                    for (int dy = 0; dy < 2; ++dy)
-                        for (int dz = 0; dz < 2; ++dz)
-                            for (int dx = 0; dx < 2; ++dx)
-                                sub[k++] = lod1_derive_cell(
-                                    SEED, VERSION, x + dx * LOD1_CELL,
-                                    y + dy * LOD1_CELL, z + dz * LOD1_CELL);
-                    CHECK(lod2_derive_cell(SEED, VERSION, x, y, z) ==
-                          lod2_derive_from_lod1(sub));
-                    if (lod2_derive_cell(SEED, VERSION, x, y, z) !=
-                        lod2_derive_cell(SEED2, VERSION, x, y, z))
+                    const uint8_t v =
+                        lod2_derive_cell(SEED, VERSION, x, y, z);
+                    CHECK(v == BLOCK_STONE || v == BLOCK_AIR ||
+                          v == BLOCK_WATER);
+                    if (v != lod2_derive_cell(SEED2, VERSION, x, y, z))
                         ++differ_with_seed;
                     ++checked;
                 }
             }
         }
-        (void)fprintf(stderr, "consistency: %d cells, %d differ with seed\n",
+        (void)fprintf(stderr, "fast contract: %d cells, %d differ with seed\n",
                       checked, differ_with_seed);
         CHECK(checked > 0 && differ_with_seed > 0);
+        /* Deep below the surface reads stone; open sea reads water; high
+           above the relief reads air. Heights come straight from the
+           generator, so the witnesses are terrain, not constants. */
+        {
+            int stone_hit = 0, water_hit = 0, air_hit = 0;
+            for (int z = 0;
+                 z < WORLD_DEPTH - LOD2_CELL &&
+                 !(stone_hit && water_hit && air_hit);
+                 z += 8) {
+                for (int x = 0;
+                     x < WORLD_WIDTH - LOD2_CELL &&
+                     !(stone_hit && water_hit && air_hit);
+                     x += 8) {
+                    const int h00 = worldgen_surface_height(SEED, VERSION, x,
+                                                            z);
+                    const int h10 = worldgen_surface_height(SEED, VERSION,
+                                                            x + 3, z);
+                    const int h01 = worldgen_surface_height(SEED, VERSION, x,
+                                                            z + 3);
+                    const int h11 = worldgen_surface_height(SEED, VERSION,
+                                                            x + 3, z + 3);
+                    int hmin = h00, hmax = h00;
+                    if (h10 < hmin) hmin = h10;
+                    if (h10 > hmax) hmax = h10;
+                    if (h01 < hmin) hmin = h01;
+                    if (h01 > hmax) hmax = h01;
+                    if (h11 < hmin) hmin = h11;
+                    if (h11 > hmax) hmax = h11;
+                    if (hmin < 0 || hmax < 0) continue;
+                    if (!stone_hit && hmin > 10) {
+                        CHECK(lod2_derive_cell(SEED, VERSION, x, 0, z) ==
+                              BLOCK_STONE);
+                        stone_hit = 1;
+                    }
+                    if (!water_hit && hmax < 60) {
+                        const int by = hmax + 1;
+                        if (by + LOD2_CELL - 1 <= WORLD_SEA_LEVEL) {
+                            CHECK(lod2_derive_cell(SEED, VERSION, x, by, z) ==
+                                  BLOCK_WATER);
+                            water_hit = 1;
+                        }
+                    }
+                    if (!air_hit && hmax < 100) {
+                        CHECK(lod2_derive_cell(SEED, VERSION, x, 120, z) ==
+                              BLOCK_AIR);
+                        air_hit = 1;
+                    }
+                }
+            }
+            CHECK(stone_hit && water_hit && air_hit);
+        }
     }
 
     /* --- 3. bounds ------------------------------------------------------ */
@@ -351,7 +398,10 @@ int main(void) {
         config.generator_version = VERSION;
         CHECK(lod2_create(&config, &lod2));
         lod2_request_window(lod2, WORLD_WIDTH - 1, WORLD_DEPTH - 1);
-        CHECK(lod2_stream_step(lod2));
+        /* Sliced streaming: one step publishes nothing (only COMPLETE is
+           visible), so the edge window drains like every other window. */
+        drain(lod2);
+        CHECK(lod2_pending_chunks(lod2) == 0);
         const int edge_x =
             ((WORLD_WIDTH - 1) / LOD2_CHUNK_BLOCKS) *
             LOD2_CHUNK_CELLS_X;
@@ -373,7 +423,7 @@ int main(void) {
                         WORLD_DEPTH / LOD2_CELL) == BLOCK_AIR);
         CHECK(lod2_cell(lod2, -1, 0, 0) == LOD2_UNKNOWN);
         lod2_request_window(lod2, 0, 0);
-        CHECK(lod2_stream_step(lod2));
+        drain(lod2);
         CHECK(lod2_cell(lod2, 0, 0, 0) ==
               lod2_derive_cell(SEED, VERSION, 0, 0, 0));
         lod2_destroy(lod2);
@@ -429,6 +479,108 @@ int main(void) {
         CHECK(bytes >= cells && bytes < cells + 65536u);
         lod2_destroy(lod2);
         CHECK(lod2_bytes(NULL) == 0);
+    }
+
+    /* --- 7. slicing: bounded units, resume priority -------------------- */
+    {
+        Lod2 *lod2 = NULL;
+        Lod2Config config;
+        memset(&config, 0, sizeof(config));
+        config.seed = SEED;
+        config.generator_version = VERSION;
+        CHECK(lod2_create(&config, &lod2));
+        const int cx = WORLD_WIDTH / 2, cz = WORLD_DEPTH / 2;
+        lod2_request_window(lod2, cx, cz);
+        /* One step starts exactly one chunk and publishes nothing: only
+           COMPLETE is ever visible. */
+        CHECK(lod2_stream_step(lod2));
+        CHECK(lod2_ready_chunks(lod2) == 0);
+        CHECK(lod2_pending_chunks(lod2) == LOD2_CACHE_CHUNKS - 1);
+        /* Sixteen steps finish the nearest chunk (resume priority keeps one
+           mid-flight chunk, never two): exactly one resident. */
+        for (int k = 0; k < LOD2_SLICE_COUNT - 1; ++k)
+            CHECK(lod2_stream_step(lod2));
+        CHECK(lod2_ready_chunks(lod2) == 1);
+        CHECK(lod2_pending_chunks(lod2) == LOD2_CACHE_CHUNKS - 1);
+        /* The published chunk is byte-exact against the oracle. */
+        {
+            int checked = 0;
+            const int max_cx = WORLD_WIDTH / LOD2_CELL;
+            const int max_cz = WORLD_DEPTH / LOD2_CELL;
+            const int max_cy = WORLD_HEIGHT / LOD2_CELL;
+            for (int z = 0; z < max_cz; ++z)
+                for (int x = 0; x < max_cx; ++x)
+                    for (int y = 0; y < max_cy; ++y) {
+                        const uint8_t cached = lod2_cell(lod2, x, y, z);
+                        if (cached == LOD2_UNKNOWN) continue;
+                        CHECK(cached ==
+                              lod2_derive_cell(SEED, VERSION, x * LOD2_CELL,
+                                              y * LOD2_CELL, z * LOD2_CELL));
+                        ++checked;
+                    }
+            CHECK(checked == LOD2_CHUNK_CELLS);
+        }
+        lod2_destroy(lod2);
+    }
+
+    /* --- 8. prune: the detailed window suppresses its LOD2 chunk --------- */
+    {
+        World *world = NULL;
+        WorldConfig world_config;
+        memset(&world_config, 0, sizeof(world_config));
+        /* The prune only reads the world's window origin, never its
+           columns: the save root just has to be non-empty. */
+        world_config.save_root = ".";
+        world_config.seed = SEED;
+        world_config.generator_version = VERSION;
+        world_config.generate_section = worldgen_generate_section_callback;
+        CHECK(world_create(&world_config, &world));
+        /* Centre chunk (26, 26): the world window opens at (24, 24), so
+           LOD2 chunk (6, 6) = blocks [384, 448) sits fully inside and is
+           never generated. */
+        world_request_window(world, 26, 26);
+        Lod2 *lod2 = NULL;
+        Lod2Config config;
+        memset(&config, 0, sizeof(config));
+        config.seed = SEED;
+        config.generator_version = VERSION;
+        CHECK(lod2_create(&config, &lod2));
+        lod2_attach_world(lod2, world);
+        lod2_request_window(lod2, 424, 424);
+        drain(lod2);
+        CHECK(lod2_pruned_chunks(lod2) == 1);
+        CHECK(lod2_ready_chunks(lod2) == LOD2_CACHE_CHUNKS - 1);
+        CHECK(lod2_pending_chunks(lod2) == 0);
+        /* The suppressed chunk reads haze; its neighbour reads oracle. */
+        CHECK(lod2_cell(lod2, 6 * LOD2_CHUNK_CELLS_X, 0,
+                        6 * LOD2_CHUNK_CELLS_Z) == LOD2_UNKNOWN);
+        {
+            const int nx = 7 * LOD2_CHUNK_CELLS_X, nz = 6 * LOD2_CHUNK_CELLS_Z;
+            CHECK(lod2_cell(lod2, nx, 0, nz) ==
+                  lod2_derive_cell(SEED, VERSION, nx * LOD2_CELL, 0,
+                                   nz * LOD2_CELL));
+        }
+        /* Prune off: the centre chunk generates too, byte-exact. */
+        lod2_set_prune_enabled(lod2, 0);
+        CHECK(lod2_pruned_chunks(lod2) == 0);
+        drain(lod2);
+        CHECK(lod2_ready_chunks(lod2) == LOD2_CACHE_CHUNKS);
+        CHECK(lod2_pending_chunks(lod2) == 0);
+        CHECK(lod2_cell(lod2, 6 * LOD2_CHUNK_CELLS_X, 0,
+                        6 * LOD2_CHUNK_CELLS_Z) ==
+              lod2_derive_cell(SEED, VERSION,
+                               6 * LOD2_CHUNK_CELLS_X * LOD2_CELL, 0,
+                               6 * LOD2_CHUNK_CELLS_Z * LOD2_CELL));
+        /* Moving the world window re-arms suppression elsewhere: centre
+           (11, 11) opens at block 144, where no 64-block chunk fits, so
+           nothing is suppressed. */
+        world_request_window(world, 11, 11);
+        lod2_request_window(lod2, 184, 184);
+        drain(lod2);
+        CHECK(lod2_pruned_chunks(lod2) == 0);
+        CHECK(lod2_ready_chunks(lod2) == LOD2_CACHE_CHUNKS);
+        lod2_destroy(lod2);
+        world_destroy(world);
     }
 
     (void)fprintf(stderr, "all LOD2 determinism/streaming checks passed\n");

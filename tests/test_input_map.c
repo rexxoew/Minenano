@@ -58,6 +58,29 @@ int main(void) {
     CHECK((held & INPUT_MODIFIER) != 0);
     CHECK((pressed & INPUT_JUMP) != 0);
 
+    /* Sneak is modifier + up or down: slow prowl with edge refusal. Plain
+       steps stay plain walking. */
+    memset(down, 0, sizeof(down));
+    memset(edges, 0, sizeof(edges));
+    down[RG_KEY_M] = 1;
+    down[RG_KEY_D] = edges[RG_KEY_D] = 1;
+    map(down, edges, &chorded, 0, &held, &pressed);
+    CHECK((held & INPUT_SNEAK) != 0);
+    CHECK((held & INPUT_BACK) != 0);
+    memset(down, 0, sizeof(down));
+    memset(edges, 0, sizeof(edges));
+    down[RG_KEY_M] = 1;
+    down[RG_KEY_U] = edges[RG_KEY_U] = 1;
+    map(down, edges, &chorded, 0, &held, &pressed);
+    CHECK((held & INPUT_SNEAK) != 0);
+    CHECK((held & INPUT_FORWARD) != 0);
+    memset(down, 0, sizeof(down));
+    memset(edges, 0, sizeof(edges));
+    down[RG_KEY_D] = edges[RG_KEY_D] = 1;
+    map(down, edges, &chorded, 0, &held, &pressed);
+    CHECK((held & INPUT_SNEAK) == 0);
+    CHECK((held & INPUT_BACK) != 0);
+
     /* Select triggers only after release, and system chords suppress it. */
     memset(down, 0, sizeof(down));
     memset(edges, 0, sizeof(edges));

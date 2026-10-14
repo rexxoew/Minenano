@@ -45,6 +45,9 @@ void rg_nano_map_input(const uint8_t *down, const uint8_t *edges,
         is_edge(edges, RG_KEY_RIGHT)) *pressed |= INPUT_STRAFE_RIGHT;
     if ((!modifier && is_down(down, RG_KEY_LEFTSHIFT)) ||
         (modifier && face_b)) *held |= INPUT_SPRINT;
+    /* Sneak is modifier + up or down: slow prowl that refuses edges. Plain
+       steps stay plain walking. Left/right keep their hotbar chords. */
+    if (modifier && (dpad_up || dpad_down)) *held |= INPUT_SNEAK;
     if (shoulder_r || is_down(down, RG_KEY_Z)) *held |= INPUT_BREAK;
     if ((modifier && face_x) || is_down(down, RG_KEY_P)) *held |= INPUT_PLACE;
     if ((modifier && (is_edge(edges, RG_KEY_L) ||

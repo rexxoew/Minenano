@@ -41,6 +41,7 @@ static array; whether the kernel double-buffers it shows up in RSS, not here.
 |---|---:|---:|---:|
 | Detailed chunk columns | 25 (5x5) | 32,768 blocks + 32,768 meta + 256 biome + 8 occupancy + ~20 bookkeeping ≈ 65,820 | **≈ 1,645,500** |
 | LOD1 cache chunks | 49 slots (7x7), 45 resident typical | 16,384 cells + ~32 bookkeeping ≈ 16,416 | **≈ 804,400 at full residency (≈ 739,900 typical)** |
+| LOD2 cache chunks | 49 slots (7x7), 48 resident typical (1 pruned) | 8,192 cells + ~48 bookkeeping ≈ 8,240 | **≈ 403,900 at full residency (≈ 395,700 typical)** |
 
 `lod_bytes()` reports the second figure exactly, and the automated benchmark
 prints it in every CSV row: **810,088 bytes** including the `Lod` header and the
@@ -58,9 +59,11 @@ direction: the LOD1 cell count fell 49% with the occupancy skip and the resident
 column count did not move.
 
 Pools are allocated once in `game_alloc` and never resized. The 7x7 detailed
-window (49 columns, ≈ 3.2 MiB) is implemented but **disabled**: the device memory
-measurement it was waiting on now exists (§5, 3,568 KiB resident against 64 MB),
-so what keeps it off is the LOD2 gate rather than missing data.
+window (49 columns, ≈ 3.2 MiB) builds with `-DMINENANO_WIDE_WINDOW=1` but
+ships **disabled**: the host A/B (`docs/WINDOW77_AB_REPORT.md`) is clean
+(49/49 resident, identical saves, prune 40/9) and the LOD2 gate it waited on
+is satisfied, so what keeps it off is the device run (memory + walking
+hitch on hardware), not missing code or host data.
 
 ### What grows with distance
 

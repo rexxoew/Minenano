@@ -21,6 +21,15 @@ enum {
     MOB_KIND_COW,
     MOB_KIND_CHICKEN,
     MOB_KIND_SPIDER,
+    /* Nether kinds, appended so every earlier id keeps its meaning in
+       tests and harnesses. The pigman is neutral (never auto-hostile);
+       the ghast flies. */
+    MOB_KIND_GHAST,
+    MOB_KIND_ZOMBIE_PIGMAN,
+    /* Slimes, appended last: big ones split into small ones, small ones
+       drop slimeballs. Session-only kinds like every other body. */
+    MOB_KIND_SLIME_SMALL,
+    MOB_KIND_SLIME_BIG,
     MOB_KIND_COUNT
 };
 
@@ -38,7 +47,12 @@ enum {
 };
 
 /* Body volumes in blocks. The renderer draws from these same numbers, so
-   what collides is what is shown. */
+   what collides is what is shown. Slime sizes are the era's two: a big cube
+   that splits and a small one that drops. */
+#define MOB_SLIME_SMALL_WIDTH 0.6f
+#define MOB_SLIME_SMALL_HEIGHT 0.6f
+#define MOB_SLIME_BIG_WIDTH 1.2f
+#define MOB_SLIME_BIG_HEIGHT 1.2f
 #define MOB_PIG_WIDTH 0.9f
 #define MOB_PIG_HEIGHT 0.9f
 #define MOB_SHEEP_WIDTH 0.9f
@@ -55,6 +69,11 @@ enum {
 #define MOB_CHICKEN_HEIGHT 0.7f
 #define MOB_SPIDER_WIDTH 1.4f
 #define MOB_SPIDER_HEIGHT 0.9f
+#define MOB_GHAST_WIDTH 4.0f
+#define MOB_GHAST_HEIGHT 4.0f
+#define MOB_GHAST_BLAST_RADIUS 2.0f
+#define MOB_PIGMAN_WIDTH 0.6f
+#define MOB_PIGMAN_HEIGHT 1.9f
 
 typedef struct {
     float x, y, z; /* Feet position (y = bottom of the body box). */
@@ -73,9 +92,36 @@ typedef struct {
     uint8_t alive;
     uint8_t on_ground;
     uint8_t ai_state;
+    /* Highest feet Y since leaving the ground (0 while grounded): the fall
+       lands for fall_start_y - y damage like the player's own falls. Never
+       serialized — the pool is session state. */
+    float fall_peak;
+    /* Sunburn clock (frames under open sky): hostiles burn in daylight. */
+    int burn_ticks;
     /* Last visibility verdict, kept for debugging: 1 when the current
        chase target has line-of-sight, 0 otherwise. */
     uint8_t target_visible;
+    /* Graph path (BFS waypoints) for chases without line-of-sight: up to 12
+       cells, recomputed while blind. Cleared the moment sight returns.
+       Never serialized — the pool is session state. */
+    int16_t path_x[12];
+    int16_t path_y[12];
+    int16_t path_z[12];
+    uint8_t path_n;
+    uint8_t path_i;
+    /* Blind-chase clock (recomputes the path) and path clock (expires it). */
+    float nolos_timer;
+    float path_timer;
+    /* Pigman grudge: set when hurt by the player, cleared past chase range.
+       A neutral body with a grudge chases like a hostile until it calms. */
+    uint8_t angry;
+    /* Grudge clock in seconds: an angry pigman forgives when it runs out,
+       the era's 20-40 s pardon (30 here). Spiders borrow `angry` as their
+       provoked flag. Session state. */
+    float grudge_timer;
+    /* Fuse-blind clock: a lit creeper that cannot see its target defuses
+       after half a second blind. Session state. */
+    float fuse_blind;
 } Mob;
 
 /* Spawning is its own object, updated separately from the pool: the pool
@@ -88,6 +134,9 @@ typedef struct {
     Mob mobs[MOB_LIMIT];
     MobSpawner spawner;
     uint32_t rng;
+    /* Nether roster when set (the game mirrors game->dimension here):
+       pigmen and ghasts instead of the overworld tables. Session state. */
+    uint8_t nether;
 } MobPool;
 
 /* 1 = solid (blocks movement); 0 = passable (air/plants/water);
@@ -100,13 +149,34 @@ typedef int (*MobSolidFn)(void *ctx, int x, int y, int z);
    that have no partial shapes (the unit tests). */
 typedef int (*MobBoxFn)(void *ctx, float min_x, float min_y, float min_z,
                         float max_x, float max_y, float max_z);
+/* Light byte at a cell ((skylight << 4) | blocklight, world.h layout), or
+   -1 when unreadable. The game wires world_get_light; NULL means
+   ungated (the module tests). */
+typedef int (*MobLightFn)(void *ctx, int x, int y, int z);
+/* Biome id at a column (BIOME_* in worldgen.h), or -1 when unreadable. NULL
+   means ungated. */
+typedef int (*MobBiomeFn)(void *ctx, int x, int z);
+/* 1 when the cell holds water (either kind); 0 otherwise. NULL means
+   unknown: falls count full damage and bodies never float, the legacy
+   behavior exactly. The game wires its water test. */
+typedef int (*MobWaterFn)(void *ctx, int x, int y, int z);
 /* The terrain the pool asks about: the cheap cell test (spawn surfaces, the
-   gravity fallback) plus the exact box test when the world has one. */
+   gravity fallback) plus the exact box test when the world has one. Light,
+   biome and water ride along for the spawn rules and the swim; all NULL
+   keeps the legacy behavior exactly (spawn anywhere a body fits, sink like
+   a stone). Appended last so every positional initializer still compiles —
+   missing tails zero-fill to NULL. */
 typedef struct {
     MobSolidFn solid;
     void *solid_ctx;
     MobBoxFn box_free;   /* NULL = the cell test answers for the whole box */
     void *box_ctx;
+    MobLightFn light;
+    void *light_ctx;
+    MobBiomeFn biome;
+    void *biome_ctx;
+    MobWaterFn water;
+    void *water_ctx;
 } MobTerrain;
 /* 1 when the segment runs through passable cells only (endpoints excluded:
    the mob's eye and the player's eye are passable by construction). */
@@ -130,6 +200,16 @@ typedef void (*MobShotFn)(void *ctx, float x, float y, float z, float tx,
    world intact, which is what the mob unit tests use. */
 typedef void (*MobExplodeFn)(void *ctx, float x, float y, float z,
                              float radius);
+/* A ghast's fireball, announced at release: where it leaves from and where
+   the player stood. The game owns the projectile from there (flight,
+   impact, blast), like a skeleton's shot. */
+typedef void (*MobFireballFn)(void *ctx, float x, float y, float z, float tx,
+                              float ty, float tz);
+/* A creeper's fuse lighting: fired once when a creeper close enough to the
+   player enters its attack state with a fresh fuse, so the game can hiss
+   before the blast. A NULL callback keeps the mob tests silent. Appended
+   last for the same initializer safety. */
+typedef void (*MobFuseFn)(void *ctx, float x, float y, float z);
 
 typedef struct {
     MobLosFn los;
@@ -143,6 +223,15 @@ typedef struct {
     void *shot_ctx;
     MobExplodeFn explode;
     void *explode_ctx;
+    /* A ghast's fireball, announced like a shot but flown and burst by the
+       game (straight flight, blast on impact). Appended last for the same
+       initializer safety. */
+    MobFireballFn fireball;
+    void *fireball_ctx;
+    /* A creeper's fuse lighting, announced like a shot. Appended after the
+       fireball for the same initializer safety. */
+    MobFuseFn fuse;
+    void *fuse_ctx;
 } MobObserver;
 
 void mobs_init(MobPool *pool, uint32_t seed);
@@ -180,6 +269,13 @@ int mobs_player_attack(MobPool *pool, float px, float py, float pz,
    observer exactly like a melee kill. Returns the damage dealt (0 = nothing). */
 int mobs_damage_at(MobPool *pool, float x, float y, float z, float radius,
                    int damage, const MobObserver *obs);
+
+/* Shoves the nearest live mob in `radius` of the point away from it without
+   damage, flinch or provoke. Snowballs knock without wounding. A zero push
+   only reports contact, which is how a flying snowball finds flesh.
+   Returns 1 on contact. */
+int mobs_nudge_at(MobPool *pool, float x, float y, float z, float radius,
+                  float push);
 
 int mobs_count(const MobPool *pool);
 const Mob *mobs_at(const MobPool *pool, int index); /* NULL if invalid/dead */

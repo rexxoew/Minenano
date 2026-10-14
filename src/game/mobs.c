@@ -1,4 +1,5 @@
 #include "mobs.h"
+#include "worldgen.h"
 
 #include <math.h>
 #include <string.h>
@@ -21,11 +22,23 @@
 #define MOB_ATTACK_BEAT 0.35f
 #define MOB_HURT_TIME 0.4f
 #define MOB_FLEE_TIME 4.0f
-#define MOB_CREEPER_FUSE_RANGE 2.5f
+#define MOB_CREEPER_FUSE_RANGE 3.0f
 #define MOB_CREEPER_FUSE_TIME 1.5f
+/* A lit creeper that loses its target past this range — or sight of it for
+   half a second — defuses back to the chase, the era's cancelled hiss. */
+#define MOB_CREEPER_DEFUSE_RANGE 7.0f
+#define MOB_CREEPER_BLIND_DEFUSE_TIME 0.5f
+/* A lit creeper keeps walking its target down at half pace instead of
+   planting like a turret. */
+#define MOB_CREEPER_LIT_SPEED 0.9f
 #define MOB_SKELETON_SHOOT_RANGE 12.0f
 #define MOB_SKELETON_SHOOT_COOLDOWN 2.0f
 #define MOB_SPIDER_SPEED 2.8f
+#define MOB_GHAST_SPEED 1.6f
+#define MOB_PIGMAN_SPEED 2.2f
+/* Ghast fireball beat: range, cooldown and blast. */
+#define MOB_GHAST_SHOOT_RANGE 24.0f
+#define MOB_GHAST_SHOOT_COOLDOWN 3.0f
 /* A spider that cannot walk forward and can see its prey climbs instead:
    the height it gains per second while pressed against a wall. */
 #define MOB_SPIDER_CLIMB_SPEED 2.2f
@@ -39,12 +52,59 @@
 #define MOB_MAX_DT 0.1f
 
 #define MOB_SPAWN_INTERVAL 4.0f
+/* Spawn ring (era values): nothing spawns inside 24 blocks of the player,
+   nothing past 128 tries. Packs arrive together, up to four to a success. */
+#define MOB_SPAWN_PACK_MAX 4
+/* Same grace as the player's own falls (FALL_DAMAGE_THRESHOLD, game.h). */
+#define MOB_FALL_DAMAGE_THRESHOLD 3.0f
+/* Spiders are neutral in daylight (skylight at or above this at their head)
+   and only hunt the dark or a grudge. */
+#define MOB_SPIDER_CALM_SKY 12
+/* An angry pigman forgives after this many seconds without a chase. */
+#define MOB_PIGMAN_FORGIVE_TIME 30.0f
+/* Melee contact damage by kind (era table, hearts x2): zombie 3, spider 2,
+   pigman 6, big slime 3; small slimes are harmless. */
+#define MOB_ZOMBIE_TOUCH_DAMAGE 3
+#define MOB_SPIDER_TOUCH_DAMAGE 2
+#define MOB_PIGMAN_TOUCH_DAMAGE 6
+#define MOB_SLIME_BIG_TOUCH_DAMAGE 3
+/* Spawn light rules (era values): hostiles only at light 7 and under,
+   farm animals only at 9 and up. */
+#define MOB_SPAWN_DARK_MAX 7
+#define MOB_SPAWN_LIT_MIN 9
+/* Skylight at which the sun burns hostiles (caves stay safe: their skylight
+   is low no matter the torches). */
+#define MOB_SUNBURN_SKY 13
+/* Ticks (at 20 Hz) per point of sunburn damage. */
+#define MOB_SUNBURN_PERIOD 20
+
+/* Pasture for herds: everything landlike. Ocean, desert, ice plains and
+   high rock grow no herds. */
+static int mob_pasture_biome(int biome) {
+    switch (biome) {
+    case BIOME_OCEAN:
+    case BIOME_DESERT:
+    case BIOME_ICE_PLAINS:
+    case BIOME_MOUNTAINS:
+        return 0;
+    default:
+        return 1;
+    }
+}
+
+/* One landed hit (defined below the update loop that can now cause one by
+   falling): subtract the health, kill or flinch, report a kill. */
+static void mob_apply_hit(MobPool *pool, Mob *mob, int damage,
+                          const MobObserver *obs);
 #define MOB_SPAWN_TRIES 8
-#define MOB_SPAWN_MIN_DIST 5.0f
-#define MOB_SPAWN_MAX_DIST 24.0f
+/* The era forbids spawns inside 24 blocks and past 128; the middle ring is
+   the only ground a new body may take. */
+#define MOB_SPAWN_MIN_DIST 24.0f
+#define MOB_SPAWN_MAX_DIST 128.0f
 #define MOB_SPAWN_SCAN_UP 2
 #define MOB_SPAWN_SCAN_DOWN 8
-#define MOB_DESPAWN_DIST 48.0f
+/* Past 128 blocks a body is gone, the era's instant despawn. */
+#define MOB_DESPAWN_DIST 128.0f
 
 #define MOB_PIG_HEALTH 10.0f
 #define MOB_SHEEP_HEALTH 8.0f
@@ -54,6 +114,11 @@
 #define MOB_COW_HEALTH 10.0f
 #define MOB_CHICKEN_HEALTH 4.0f
 #define MOB_SPIDER_HEALTH 16.0f
+#define MOB_GHAST_HEALTH 10.0f
+#define MOB_PIGMAN_HEALTH 20.0f
+/* Slime bodies: big splits, small drops (0-2 slimeballs, game.c). */
+#define MOB_SLIME_SMALL_HEALTH 8.0f
+#define MOB_SLIME_BIG_HEALTH 16.0f
 
 #define MOB_PI 3.14159265358979323846f
 #define MOB_FORWARD_DOT 0.3f
@@ -132,7 +197,22 @@ static Mob *mob_free_slot(MobPool *pool) {
 
 static int mob_is_hostile(uint8_t kind) {
     return kind == MOB_KIND_ZOMBIE || kind == MOB_KIND_SKELETON ||
-           kind == MOB_KIND_CREEPER || kind == MOB_KIND_SPIDER;
+           kind == MOB_KIND_CREEPER || kind == MOB_KIND_SPIDER ||
+           kind == MOB_KIND_GHAST || kind == MOB_KIND_SLIME_SMALL ||
+           kind == MOB_KIND_SLIME_BIG;
+}
+
+/* Burns in daylight: every hostile except the spider, which the era left
+   sun-proof, and slimes, which ooze through noon. */
+static int mob_burns_in_sun(uint8_t kind) {
+    return mob_is_hostile(kind) && kind != MOB_KIND_SPIDER &&
+           kind != MOB_KIND_SLIME_SMALL && kind != MOB_KIND_SLIME_BIG;
+}
+
+/* Despawns at sunrise: the burners. Spiders go neutral instead of dying
+   (see the calm check in the chase), slimes never mind the sun. */
+static int mob_despawns_by_day(uint8_t kind) {
+    return mob_burns_in_sun(kind);
 }
 
 /* Body volume and health per kind. Shared by setup and the spawner, so the
@@ -180,6 +260,26 @@ static int mob_volume(uint8_t kind, float *width, float *height,
             *height = MOB_SPIDER_HEIGHT;
             *health = MOB_SPIDER_HEALTH;
             return 1;
+        case MOB_KIND_GHAST:
+            *width = MOB_GHAST_WIDTH;
+            *height = MOB_GHAST_HEIGHT;
+            *health = MOB_GHAST_HEALTH;
+            return 1;
+        case MOB_KIND_ZOMBIE_PIGMAN:
+            *width = MOB_PIGMAN_WIDTH;
+            *height = MOB_PIGMAN_HEIGHT;
+            *health = MOB_PIGMAN_HEALTH;
+            return 1;
+        case MOB_KIND_SLIME_SMALL:
+            *width = MOB_SLIME_SMALL_WIDTH;
+            *height = MOB_SLIME_SMALL_HEIGHT;
+            *health = MOB_SLIME_SMALL_HEALTH;
+            return 1;
+        case MOB_KIND_SLIME_BIG:
+            *width = MOB_SLIME_BIG_WIDTH;
+            *height = MOB_SLIME_BIG_HEIGHT;
+            *health = MOB_SLIME_BIG_HEALTH;
+            return 1;
         default:
             return 0;
     }
@@ -205,6 +305,16 @@ void mob_setup(Mob *mob, uint8_t kind, float x, float y, float z) {
        under it is honoured there (the exact box test), not here. */
 }
 
+/* Best light (sky vs block) at a cell, or -1 when unreadable. */
+static int mob_best_light(const MobTerrain *terrain, int bx, int by, int bz) {
+    if (!terrain || !terrain->light) return -1;
+    const int lamp = terrain->light(terrain->light_ctx, bx, by, bz);
+    if (lamp < 0) return -1;
+    const int sky = (lamp >> 4) & 15;
+    const int blk = lamp & 15;
+    return sky > blk ? sky : blk;
+}
+
 static void mob_spawn_attempt(MobPool *pool, float px, float py, float pz,
                               int is_night, const MobTerrain *terrain) {
     Mob *mob = mob_free_slot(pool);
@@ -221,10 +331,51 @@ static void mob_spawn_attempt(MobPool *pool, float px, float py, float pz,
         const int bx = (int)floorf(sx);
         const int bz = (int)floorf(sz);
 
+        /* Find the ground first: the roster below needs the candidate's
+           own light, and light is read at the surface, not mid-air.
+           Unloaded columns fail here (no solid ground reads), so the far
+           ring simply never lands outside the resident window. */
+        int ground_y = -1000000;
+        for (int dy = MOB_SPAWN_SCAN_UP; dy >= -MOB_SPAWN_SCAN_DOWN; --dy) {
+            const int by = base_y + dy;
+            if (!mob_cell_is_solid(terrain, bx, by - 1, bz)) continue;
+            if (mob_cell_blocks(terrain, bx, by, bz)) continue;
+            if (mob_cell_blocks(terrain, bx, by + 1, bz)) continue;
+            ground_y = by;
+            break;
+        }
+        if (ground_y == -1000000) continue;
+
+        /* The roster comes from the candidate's own light, not the sky clock:
+           a dark cave herds hostiles at noon and lamplight shelters at
+           midnight. Dark (7 and under) breeds hostiles, lit (9 and up)
+           breeds herds, the middle breeds nothing. Blind harnesses (NULL
+           light) keep the legacy day/night roster exactly. */
+        const int light = mob_best_light(terrain, bx, ground_y, bz);
+        int want_hostile = is_night;
+        if (light >= 0) {
+            if (light <= MOB_SPAWN_DARK_MAX) want_hostile = 1;
+            else if (light >= MOB_SPAWN_LIT_MIN) want_hostile = 0;
+            else continue;
+        }
         uint8_t kind = MOB_KIND_PIG;
-        if (is_night) {
+        if (pool->nether) {
+            /* Nether roster: pigmen walk the wastes, ghasts haunt the open
+               caverns (the box fit below is what keeps a 4-wide body out of
+               low pockets). No light or pasture gates down here: the dark
+               is the point, and there is no pasture. */
+            kind = mob_rng_unit(pool) < 0.70f ? MOB_KIND_ZOMBIE_PIGMAN
+                                              : MOB_KIND_GHAST;
+        } else if (want_hostile) {
+            /* Swamp dark breeds slimes a quarter of the time; the rest is
+               the night table. */
+            const int biome = (terrain && terrain->biome)
+                                  ? terrain->biome(terrain->biome_ctx, bx, bz)
+                                  : -1;
             const float r = mob_rng_unit(pool);
-            if (r < 0.40f) {
+            if (biome == BIOME_SWAMP && r < 0.25f) {
+                kind = MOB_KIND_SLIME_BIG;
+            } else if (r < 0.40f) {
                 kind = MOB_KIND_ZOMBIE;
             } else if (r < 0.62f) {
                 kind = MOB_KIND_SKELETON;
@@ -247,30 +398,72 @@ static void mob_spawn_attempt(MobPool *pool, float px, float py, float pz,
         }
         float width = 0.0f, height = 0.0f, health = 0.0f;
         if (!mob_volume(kind, &width, &height, &health)) return;
+        if (mob_box_blocked(terrain, sx, (float)ground_y, sz, width * 0.5f,
+                            height))
+            continue;
+        /* Hostiles need the dark (era light 7 and under — torches protect),
+           farm animals need lamplight or day (era 9 and up) on pasture (no
+           herds in ocean, desert, ice or high rock). Unreadable (-1) never
+           refuses: the legacy blind tests behave exactly as before. Slimes
+           need only their swamp, chosen above. The Nether skips both gates. */
+        if (!pool->nether && kind != MOB_KIND_SLIME_BIG &&
+            kind != MOB_KIND_SLIME_SMALL) {
+            const int best = mob_best_light(terrain, bx, ground_y, bz);
+            if (best >= 0) {
+                if (mob_is_hostile(kind)) {
+                    if (best > MOB_SPAWN_DARK_MAX) continue;
+                } else {
+                    if (best < MOB_SPAWN_LIT_MIN) continue;
+                }
+            }
+        }
+        if (!pool->nether && !mob_is_hostile(kind) && terrain->biome) {
+            const int biome =
+                terrain->biome(terrain->biome_ctx, bx, bz);
+            if (biome >= 0 && !mob_pasture_biome(biome)) continue;
+        }
 
-        /* Search a short column around the player for a surface: ground below
-           must exist and be solid, and the body the spawn is about to place
-           must actually fit there. The cell checks are the cheap reject; the
-           box check is what notices a low ceiling or a body too tall for the
-           pocket, which the cell grid alone cannot see. */
-        for (int dy = MOB_SPAWN_SCAN_UP; dy >= -MOB_SPAWN_SCAN_DOWN; --dy) {
-            const int by = base_y + dy;
-            if (!mob_cell_is_solid(terrain, bx, by - 1, bz)) continue;
-            if (mob_cell_blocks(terrain, bx, by, bz)) continue;
-            if (mob_cell_blocks(terrain, bx, by + 1, bz)) continue;
-            if (mob_box_blocked(terrain, sx, (float)by, sz, width * 0.5f,
-                                height))
-                continue;
-
-            mob_setup(mob, kind, sx, (float)by, sz);
-            mob->yaw = mob_rng_unit(pool) * (2.0f * MOB_PI);
-            mob->state_timer =
+        /* The pack: the first body plus up to three herdmates around it, the
+           era's group spawn. Each extra body refits the column on its own
+           cell; a miss only skips that herdmate. */
+        for (int member = 0; member < MOB_SPAWN_PACK_MAX; ++member) {
+            Mob *slot = member == 0 ? mob : mob_free_slot(pool);
+            if (!slot) break;
+            float mx = sx, mz = sz;
+            int my = ground_y;
+            if (member > 0) {
+                const float ma = mob_rng_unit(pool) * (2.0f * MOB_PI);
+                const float md = 1.0f + mob_rng_unit(pool) * 3.0f;
+                mx = sx + sinf(ma) * md;
+                mz = sz + cosf(ma) * md;
+                const int mbx = (int)floorf(mx);
+                const int mbz = (int)floorf(mz);
+                int found = 0;
+                for (int dy = MOB_SPAWN_SCAN_UP; dy >= -MOB_SPAWN_SCAN_DOWN;
+                     --dy) {
+                    const int by = base_y + dy;
+                    if (!mob_cell_is_solid(terrain, mbx, by - 1, mbz))
+                        continue;
+                    if (mob_cell_blocks(terrain, mbx, by, mbz)) continue;
+                    if (mob_cell_blocks(terrain, mbx, by + 1, mbz)) continue;
+                    my = by;
+                    found = 1;
+                    break;
+                }
+                if (!found) continue;
+                if (mob_box_blocked(terrain, mx, (float)my, mz,
+                                    width * 0.5f, height))
+                    continue;
+            }
+            mob_setup(slot, kind, mx, (float)my, mz);
+            slot->yaw = mob_rng_unit(pool) * (2.0f * MOB_PI);
+            slot->state_timer =
                 MOB_WANDER_MIN +
                 mob_rng_unit(pool) * (MOB_WANDER_MAX - MOB_WANDER_MIN);
             if (mob_is_hostile(kind))
-                mob->attack_cooldown = MOB_ATTACK_COOLDOWN;
-            return;
+                slot->attack_cooldown = MOB_ATTACK_COOLDOWN;
         }
+        return;
     }
 }
 
@@ -386,6 +579,117 @@ static int mob_move_horizontal(Mob *mob, const MobTerrain *terrain, float dx,
     return moved;
 }
 
+/* Graph pathfinding (bounded BFS): the greedy detour slides along walls it
+   can see around, but a pocket or a maze needs a route, not a heading. When
+   a chase runs blind (no line-of-sight) for over a second, BFS lays up to 12
+   waypoints on a 21x21 column grid around the body and the chase steers
+   through them until sight returns (path dropped) or they expire (2 s,
+   recomputed). Bounded and allocation-free: 441 cells, static scratch,
+   fixed 4-neighbourhood, column tops from the same cell test gravity uses.
+   One block up is steppable (the step lifts), drops up to 8 are allowed
+   (gravity settles them, damage and all), headroom is two free cells. */
+#define MOB_PATH_R 10
+#define MOB_PATH_W (MOB_PATH_R * 2 + 1)
+#define MOB_PATH_CELLS (MOB_PATH_W * MOB_PATH_W)
+#define MOB_PATH_MAX 12
+#define MOB_PATH_BLIND_TIME 1.5f
+#define MOB_PATH_EXPIRE_TIME 2.0f
+#define MOB_PATH_DROP 8
+
+static uint8_t path_vis[MOB_PATH_CELLS];
+static int16_t path_parent[MOB_PATH_CELLS];
+static int16_t path_qx[MOB_PATH_CELLS];
+static int16_t path_qz[MOB_PATH_CELLS];
+static int16_t path_qy[MOB_PATH_CELLS];
+
+/* Standable top surface of a column near feet y, or INT16_MIN when the
+   column offers nothing within reach (too high, too deep, no headroom). */
+static int path_column_top(const MobTerrain *terrain, int cx, int feet_y,
+                           int cz) {
+    for (int cy = feet_y + 2; cy >= feet_y - MOB_PATH_DROP; --cy) {
+        if (!mob_cell_is_solid(terrain, cx, cy, cz)) continue;
+        const int top = cy + 1;
+        if (top > feet_y + 1) return INT16_MIN;
+        if (mob_cell_blocks(terrain, cx, top, cz)) continue;
+        if (mob_cell_blocks(terrain, cx, top + 1, cz)) continue;
+        return top;
+    }
+    return INT16_MIN;
+}
+
+/* Lay waypoints from the body toward (tx, tz); returns the count stored
+   (0 = unreachable: the caller keeps the greedy heading). The target cell
+   itself must be standable; far targets outside the grid fail fast. */
+static int mob_find_path(Mob *mob, const MobTerrain *terrain, float tx,
+                         float tz) {
+    const int ox = (int)floorf(mob->x) - MOB_PATH_R;
+    const int oz = (int)floorf(mob->z) - MOB_PATH_R;
+    const int feet_y = (int)floorf(mob->y);
+    const int start_top =
+        path_column_top(terrain, (int)floorf(mob->x), feet_y,
+                        (int)floorf(mob->z));
+    if (start_top == INT16_MIN) return 0;
+    const int gx = (int)floorf(tx) - ox, gz = (int)floorf(tz) - oz;
+    if (gx < 0 || gx >= MOB_PATH_W || gz < 0 || gz >= MOB_PATH_W) return 0;
+    memset(path_vis, 0, sizeof(path_vis));
+    for (int i = 0; i < MOB_PATH_CELLS; ++i) path_parent[i] = -1;
+    int qh = 0, qt = 0;
+    path_qx[qt] = MOB_PATH_R;
+    path_qz[qt] = MOB_PATH_R;
+    path_qy[qt] = (int16_t)start_top;
+    ++qt;
+    path_vis[MOB_PATH_R * MOB_PATH_W + MOB_PATH_R] = 1;
+    static const int DX[4] = {1, -1, 0, 0};
+    static const int DZ[4] = {0, 0, 1, -1};
+    int found = -1;
+    while (qh < qt) {
+        const int cx = path_qx[qh], cz = path_qz[qh], cy = path_qy[qh];
+        ++qh;
+        if (cx == gx && cz == gz) {
+            found = cz * MOB_PATH_W + cx;
+            break;
+        }
+        for (int d = 0; d < 4; ++d) {
+            const int nx = cx + DX[d], nz = cz + DZ[d];
+            if (nx < 0 || nx >= MOB_PATH_W || nz < 0 || nz >= MOB_PATH_W)
+                continue;
+            const int ni = nz * MOB_PATH_W + nx;
+            if (path_vis[ni]) continue;
+            const int top = path_column_top(terrain, ox + nx, cy, oz + nz);
+            if (top == INT16_MIN) continue;
+            path_vis[ni] = 1;
+            path_parent[ni] = (int16_t)(cz * MOB_PATH_W + cx);
+            path_qx[qt] = (int16_t)nx;
+            path_qz[qt] = (int16_t)nz;
+            path_qy[qt] = (int16_t)top;
+            ++qt;
+        }
+    }
+    if (found < 0) return 0;
+    /* Walk parents back to the start, then store forward (cap the tail:
+       the path recomputes on expiry anyway). Y is the follower's business
+       (gravity and step-ups own it), so waypoints are horizontal. */
+    int16_t rev_x[MOB_PATH_CELLS], rev_z[MOB_PATH_CELLS];
+    int rev_n = 0;
+    for (int at = found; at >= 0 && rev_n < MOB_PATH_CELLS;
+         at = path_parent[at]) {
+        rev_x[rev_n] = (int16_t)(ox + at % MOB_PATH_W);
+        rev_z[rev_n] = (int16_t)(oz + at / MOB_PATH_W);
+        ++rev_n;
+        if (at == MOB_PATH_R * MOB_PATH_W + MOB_PATH_R) break;
+    }
+    int n = 0;
+    for (int i = rev_n - 2; i >= 0 && n < MOB_PATH_MAX; --i) {
+        mob->path_x[n] = rev_x[i];
+        mob->path_y[n] = (int16_t)feet_y;
+        mob->path_z[n] = rev_z[i];
+        ++n;
+    }
+    mob->path_n = (uint8_t)n;
+    mob->path_i = 0;
+    return n;
+}
+
 /* Wall following, one step deep. A body whose heading is blocked probes
    headings to either side and takes the first that moves, so a zombie walks
    around a tree or a fence post instead of grinding into it forever. This is
@@ -445,9 +749,33 @@ static float mob_landing_feet(const MobTerrain *terrain, const Mob *mob,
 }
 
 static void mob_apply_gravity(Mob *mob, float dt, const MobTerrain *terrain) {
+    /* Flyers never fall: the chase steers y directly, wander holds level. */
+    if (mob->kind == MOB_KIND_GHAST) {
+        mob->vy = 0.0f;
+        mob->on_ground = 0;
+        mob->fall_peak = 0.0f;
+        return;
+    }
+    /* Swimmers bob up instead of sinking: bodies float to the surface and
+       never bank fall damage in the drink. Without a water callback the
+       legacy sink applies exactly as before. */
+    if (terrain && terrain->water &&
+        terrain->water(terrain->water_ctx, (int)floorf(mob->x),
+                       (int)floorf(mob->y + 0.3f), (int)floorf(mob->z))) {
+        mob->vy = 1.5f;
+        mob->on_ground = 0;
+        mob->fall_peak = 0.0f;
+        if (!mob_box_blocked(terrain, mob->x, mob->y + mob->vy * dt, mob->z,
+                             mob->width * 0.5f, mob->height))
+            mob->y += mob->vy * dt;
+        else
+            mob->vy = 0.0f;
+        return;
+    }
     mob->vy -= MOB_GRAVITY * dt;
     if (mob->vy < -MOB_FALL_SPEED) mob->vy = -MOB_FALL_SPEED;
     const float hw = mob->width * 0.5f;
+    if (!mob->on_ground && mob->y > mob->fall_peak) mob->fall_peak = mob->y;
     if (mob->vy <= 0.0f) {
         const float feet = mob->y + mob->vy * dt;
         if (!mob_box_blocked(terrain, mob->x, feet, mob->z, hw, mob->height)) {
@@ -484,8 +812,23 @@ static int mob_can_see(const Mob *mob, float px, float py, float pz,
 
 /* --- Per-mob simulation --------------------------------------------------- */
 
-static int mob_acquire(const Mob *mob, float px, float pz) {
+static int mob_spider_calm(const Mob *mob, const MobTerrain *terrain) {
+    /* Day-shift spiders are neutral until provoked: open skylight keeps
+       them calm, dark or a grudge hunts. Blind harnesses (NULL light) keep
+       the legacy always-hostile behavior exactly. */
+    if (mob->kind != MOB_KIND_SPIDER || mob->angry) return 0;
+    if (!terrain || !terrain->light) return 0;
+    const int lamp = terrain->light(terrain->light_ctx, (int)floorf(mob->x),
+                                    (int)floorf(mob->y + mob->height),
+                                    (int)floorf(mob->z));
+    if (lamp < 0) return 0;
+    return ((lamp >> 4) & 15) >= MOB_SPIDER_CALM_SKY;
+}
+
+static int mob_acquire(const Mob *mob, float px, float pz,
+                       const MobTerrain *terrain) {
     if (!mob_is_hostile(mob->kind)) return 0;
+    if (mob_spider_calm(mob, terrain)) return 0;
     const float pdx = px - mob->x;
     const float pdz = pz - mob->z;
     return pdx * pdx + pdz * pdz <= MOB_CHASE_RANGE * MOB_CHASE_RANGE;
@@ -498,6 +841,15 @@ static int mob_update_one(MobPool *pool, Mob *mob, float dt, float px,
     if (mob->attack_cooldown > 0.0f) mob->attack_cooldown -= dt;
     if (mob->jump_cooldown > 0.0f) mob->jump_cooldown -= dt;
     if (mob->state_timer > 0.0f) mob->state_timer -= dt;
+    /* A pigman grudge pardons after half a minute without provocation; a
+       spider's grudge only lifts with distance (see the chase drop below). */
+    if (mob->angry && mob->kind == MOB_KIND_ZOMBIE_PIGMAN) {
+        mob->grudge_timer += dt;
+        if (mob->grudge_timer >= MOB_PIGMAN_FORGIVE_TIME) {
+            mob->angry = 0;
+            mob->grudge_timer = 0.0f;
+        }
+    }
 
     const float pdx = px - mob->x;
     const float pdz = pz - mob->z;
@@ -525,10 +877,24 @@ static int mob_update_one(MobPool *pool, Mob *mob, float dt, float px,
             break;
         case MOB_AI_ATTACK:
             if (mob->kind == MOB_KIND_CREEPER) {
-                if (player_h2 > (MOB_CREEPER_FUSE_RANGE + 1.5f) * (MOB_CREEPER_FUSE_RANGE + 1.5f)) {
-                    /* Player retreated: defuse back to chase */
+                /* Defuse when the target escapes past seven blocks or stays
+                   unseen for half a second; the hiss cancels back to a chase
+                   instead of hanging on a lost target. */
+                if (player_h2 > MOB_CREEPER_DEFUSE_RANGE *
+                                    MOB_CREEPER_DEFUSE_RANGE) {
                     mob->ai_state = MOB_AI_CHASE;
+                    mob->fuse_blind = 0.0f;
                     break;
+                }
+                if (!mob_can_see(mob, px, py, pz, obs)) {
+                    mob->fuse_blind += dt;
+                    if (mob->fuse_blind >= MOB_CREEPER_BLIND_DEFUSE_TIME) {
+                        mob->ai_state = MOB_AI_CHASE;
+                        mob->fuse_blind = 0.0f;
+                        break;
+                    }
+                } else {
+                    mob->fuse_blind = 0.0f;
                 }
                 if (mob->state_timer <= 0.0f) {
                     /* Detonate! The body dies, its loot drops where it stood,
@@ -558,30 +924,88 @@ static int mob_update_one(MobPool *pool, Mob *mob, float dt, float px,
             }
             break;
         case MOB_AI_CHASE: {
-            if (too_far || !mob_is_hostile(mob->kind)) {
+            if (too_far) {
+                /* Out of range the grudge lifts: pigmen forgive like the
+                   era's do when you get far enough away. */
+                mob->angry = 0;
                 mob->ai_state = MOB_AI_WANDER;
                 mob->state_timer = MOB_WANDER_MIN;
+                mob->path_n = 0;
+                mob->path_i = 0;
+                mob->nolos_timer = 0.0f;
+                mob->path_timer = 0.0f;
+                break;
+            }
+            if (!mob_is_hostile(mob->kind) && !mob->angry) {
+                mob->ai_state = MOB_AI_WANDER;
+                mob->state_timer = MOB_WANDER_MIN;
+                mob->path_n = 0;
+                mob->path_i = 0;
+                mob->nolos_timer = 0.0f;
+                mob->path_timer = 0.0f;
+                break;
+            }
+            /* Daylight calms a chasing spider that holds no grudge: it
+               drops back to a wander instead of hunting through noon. */
+            if (mob_spider_calm(mob, terrain)) {
+                mob->ai_state = MOB_AI_WANDER;
+                mob->state_timer = MOB_WANDER_MIN;
+                mob->path_n = 0;
+                mob->path_i = 0;
+                mob->nolos_timer = 0.0f;
+                mob->path_timer = 0.0f;
                 break;
             }
             mob->target_visible = (uint8_t)mob_can_see(mob, px, py, pz, obs);
             if (!mob->target_visible) {
-                /* Lost sight behind a wall: wander, do not path through it. */
-                mob->ai_state = MOB_AI_WANDER;
-                mob->state_timer = MOB_WANDER_MIN;
+                /* Blind chase: the greedy detour below only slides along
+                   what it touches, so a pocket or a maze needs the graph
+                   path (laid after a second blind, recomputed while blind).
+                   Sight returning drops it instantly below. */
+                if (mob->path_timer > 0.0f) mob->path_timer -= dt;
+                mob->nolos_timer += dt;
+                if (mob->path_n == 0 &&
+                    mob->nolos_timer >= MOB_PATH_BLIND_TIME &&
+                    mob->path_timer <= 0.0f) {
+                    mob_find_path(mob, terrain, px, pz);
+                    mob->path_timer = MOB_PATH_EXPIRE_TIME;
+                }
+                if (mob->path_n > 0 && mob->path_i < mob->path_n) {
+                    const float wx =
+                        (float)mob->path_x[mob->path_i] + 0.5f - mob->x;
+                    const float wz =
+                        (float)mob->path_z[mob->path_i] + 0.5f - mob->z;
+                    if (wx * wx + wz * wz < 0.36f) {
+                        if (++mob->path_i >= mob->path_n) {
+                            mob->path_n = 0;
+                            mob->path_i = 0;
+                        }
+                    } else {
+                        mob->yaw = atan2f(wx, wz);
+                    }
+                }
                 break;
             }
+            mob->path_n = 0;
+            mob->path_i = 0;
+            mob->nolos_timer = 0.0f;
+            mob->path_timer = 0.0f;
             mob->yaw = atan2f(pdx, pdz);
             if (mob->kind == MOB_KIND_CREEPER &&
                 player_h2 <= MOB_CREEPER_FUSE_RANGE * MOB_CREEPER_FUSE_RANGE) {
                 mob->ai_state = MOB_AI_ATTACK;
                 mob->state_timer = MOB_CREEPER_FUSE_TIME;
+                /* The hiss starts here, not at detonation: the game plays it
+                   positionally, the sim stays free of the sound vocabulary. */
+                if (obs && obs->fuse)
+                    obs->fuse(obs->fuse_ctx, mob->x, mob->y + 0.5f, mob->z);
             }
             break;
         }
         case MOB_AI_IDLE: {
             /* Stand still until the timer runs out; a hostile that acquires
                still wakes straight into the chase. */
-            if (mob_acquire(mob, px, pz) &&
+            if (mob_acquire(mob, px, pz, terrain) &&
                 mob_can_see(mob, px, py, pz, obs)) {
                 mob->ai_state = MOB_AI_CHASE;
                 mob->target_visible = 1;
@@ -602,7 +1026,7 @@ static int mob_update_one(MobPool *pool, Mob *mob, float dt, float px,
             break;
         }
         case MOB_AI_WANDER: {
-            if (mob_acquire(mob, px, pz) &&
+            if (mob_acquire(mob, px, pz, terrain) &&
                 mob_can_see(mob, px, py, pz, obs)) {
                 mob->ai_state = MOB_AI_CHASE;
                 mob->target_visible = 1;
@@ -630,11 +1054,18 @@ static int mob_update_one(MobPool *pool, Mob *mob, float dt, float px,
         }
     }
 
-    /* Walking and fleeing states travel; HURT flinches and ATTACK plants. */
+    /* Walking and fleeing states travel; HURT flinches. A lit creeper keeps
+       walking its target down at half pace instead of planting like a
+       turret, the era's following fuse. */
+    const int lit_creeper = mob->kind == MOB_KIND_CREEPER &&
+                            mob->ai_state == MOB_AI_ATTACK;
     if (mob->ai_state == MOB_AI_WANDER || mob->ai_state == MOB_AI_CHASE ||
-        mob->ai_state == MOB_AI_FLEE) {
+        mob->ai_state == MOB_AI_FLEE || lit_creeper) {
         float speed = MOB_PASSIVE_SPEED;
-        if (mob->ai_state == MOB_AI_FLEE) {
+        if (lit_creeper) {
+            speed = MOB_CREEPER_LIT_SPEED;
+            mob->yaw = atan2f(pdx, pdz);
+        } else if (mob->ai_state == MOB_AI_FLEE) {
             speed = MOB_FLEE_SPEED;
         } else if (mob->ai_state == MOB_AI_CHASE) {
             if (mob->kind == MOB_KIND_ZOMBIE)
@@ -645,6 +1076,37 @@ static int mob_update_one(MobPool *pool, Mob *mob, float dt, float px,
                 speed = MOB_CREEPER_SPEED;
             else if (mob->kind == MOB_KIND_SPIDER)
                 speed = MOB_SPIDER_SPEED;
+            else if (mob->kind == MOB_KIND_GHAST)
+                speed = MOB_GHAST_SPEED;
+            else if (mob->kind == MOB_KIND_ZOMBIE_PIGMAN)
+                speed = MOB_PIGMAN_SPEED;
+        }
+        if (mob->kind == MOB_KIND_GHAST) {
+            /* Flight: hover toward two blocks above the prey, back off
+               inside six, drift in between; the detour still slides the
+               body around rock, and gravity never touches a flyer. */
+            const float want_y = py + 2.0f;
+            float dy = want_y - mob->y;
+            const float max_climb = 2.0f * dt;
+            if (dy > max_climb) dy = max_climb;
+            else if (dy < -max_climb) dy = -max_climb;
+            const float hw = mob->width * 0.5f;
+            if (dy != 0.0f &&
+                !mob_box_blocked(terrain, mob->x, mob->y + dy, mob->z, hw,
+                                 mob->height))
+                mob->y += dy;
+            mob->vy = 0.0f;
+            mob->on_ground = 0;
+            mob->fall_peak = 0.0f;
+            if (mob->ai_state == MOB_AI_CHASE) {
+                const float gx = mob->x - px, gz = mob->z - pz;
+                const float h2 = gx * gx + gz * gz;
+                if (h2 < 36.0f) {
+                    mob->yaw = atan2f(-gx, -gz);
+                } else if (h2 > 256.0f) {
+                    mob->yaw = atan2f(gx, gz);
+                }
+            }
         }
         if (!mob_move_with_detour(mob, terrain, speed, dt)) {
             /* Both the heading and every detour probe were blocked: pick a
@@ -656,13 +1118,48 @@ static int mob_update_one(MobPool *pool, Mob *mob, float dt, float px,
 
     mob_apply_gravity(mob, dt, terrain);
 
+    /* Landing spends the tracked fall like the player's own landings do
+       (same 3-block grace): a mob walked off a cliff arrives hurt, and a
+       long enough drop kills through the observer like any other hit.
+       Water cushions the landing the way it does the player's. */
+    if (mob->alive && mob->on_ground && mob->fall_peak > 0.0f) {
+        const float fall = mob->fall_peak - mob->y;
+        mob->fall_peak = 0.0f;
+        const int wet =
+            terrain->water &&
+            terrain->water(terrain->water_ctx, (int)floorf(mob->x),
+                           (int)floorf(mob->y), (int)floorf(mob->z));
+        if (fall > MOB_FALL_DAMAGE_THRESHOLD && !wet)
+            mob_apply_hit(pool, mob, (int)(fall - MOB_FALL_DAMAGE_THRESHOLD),
+                          obs);
+    }
+
+    /* Sunburn: day-burners under open sky take a point per second (caves and
+       torchlight are safe — only skylight counts, exactly why roofs and
+       overhangs shelter). Spiders and slimes never burn. Kills drop loot
+       through the observer. */
+    if (mob->alive && mob_burns_in_sun(mob->kind) && terrain->light) {
+        const int lamp =
+            terrain->light(terrain->light_ctx, (int)floorf(mob->x),
+                           (int)floorf(mob->y + mob->height), mob->z);
+        if (lamp >= 0 && ((lamp >> 4) & 15) >= MOB_SUNBURN_SKY) {
+            if (++mob->burn_ticks >= MOB_SUNBURN_PERIOD) {
+                mob->burn_ticks = 0;
+                mob_apply_hit(pool, mob, 1, obs);
+            }
+        } else {
+            mob->burn_ticks = 0;
+        }
+    }
+
     const float dx = mob->x - px;
     const float dy = mob->y - py;
     const float dz = mob->z - pz;
     const float dist2 = dx * dx + dy * dy + dz * dz;
 
-    /* Day despawns hostiles; every kind despawns far from the player. */
-    if (mob_is_hostile(mob->kind) && !is_night) {
+    /* Day despawns the burners; spiders go neutral instead of dying and
+       every kind despawns far from the player. */
+    if (mob_despawns_by_day(mob->kind) && !is_night) {
         mob->alive = 0;
         return 0;
     }
@@ -671,7 +1168,10 @@ static int mob_update_one(MobPool *pool, Mob *mob, float dt, float px,
         return 0;
     }
 
-    if ((mob->kind == MOB_KIND_ZOMBIE || mob->kind == MOB_KIND_SPIDER) &&
+    if ((mob->kind == MOB_KIND_ZOMBIE || mob->kind == MOB_KIND_SPIDER ||
+         mob->kind == MOB_KIND_ZOMBIE_PIGMAN ||
+         mob->kind == MOB_KIND_SLIME_SMALL ||
+         mob->kind == MOB_KIND_SLIME_BIG) &&
         mob->ai_state == MOB_AI_CHASE) {
         const float h2 = dx * dx + dz * dz;
         /* A spider leaps at prey that is still a few blocks away; the leap
@@ -690,7 +1190,16 @@ static int mob_update_one(MobPool *pool, Mob *mob, float dt, float px,
             mob->attack_cooldown = MOB_ATTACK_COOLDOWN;
             mob->ai_state = MOB_AI_ATTACK;
             mob->state_timer = MOB_ATTACK_BEAT;
-            return 1;
+            /* Era contact damage by kind; small slimes are harmless. */
+            if (mob->kind == MOB_KIND_ZOMBIE)
+                return MOB_ZOMBIE_TOUCH_DAMAGE;
+            if (mob->kind == MOB_KIND_SPIDER)
+                return MOB_SPIDER_TOUCH_DAMAGE;
+            if (mob->kind == MOB_KIND_ZOMBIE_PIGMAN)
+                return MOB_PIGMAN_TOUCH_DAMAGE;
+            if (mob->kind == MOB_KIND_SLIME_BIG)
+                return MOB_SLIME_BIG_TOUCH_DAMAGE;
+            return 0;
         }
     } else if (mob->kind == MOB_KIND_SKELETON &&
                mob->ai_state == MOB_AI_CHASE &&
@@ -706,6 +1215,22 @@ static int mob_update_one(MobPool *pool, Mob *mob, float dt, float px,
             if (obs && obs->shot)
                 obs->shot(obs->shot_ctx, mob->x, mob->y + mob->height * MOB_EYE_FACTOR,
                           mob->z, px, py, pz);
+            return 0;
+        }
+    } else if (mob->kind == MOB_KIND_GHAST &&
+               mob->ai_state == MOB_AI_CHASE &&
+               mob->target_visible) {
+        const float h2 = dx * dx + dz * dz;
+        if (h2 <= MOB_GHAST_SHOOT_RANGE * MOB_GHAST_SHOOT_RANGE &&
+            mob->attack_cooldown <= 0.0f) {
+            mob->attack_cooldown = MOB_GHAST_SHOOT_COOLDOWN;
+            /* Same contract as the skeleton's shot: announce, let the game
+               fly it (nothing without a listener, which is how the module
+               tests run). The hurt arrives with the blast, not the mouth. */
+            if (obs && obs->fireball)
+                obs->fireball(obs->fireball_ctx, mob->x,
+                              mob->y + mob->height * 0.5f, mob->z, px, py,
+                              pz);
             return 0;
         }
     }
@@ -742,15 +1267,38 @@ int mobs_update(MobPool *pool, float dt, float px, float py, float pz,
 
 /* One landed hit: subtract the health, kill or flinch, and report a kill
    through the observer. The single place the two attack paths (a swing and a
-   projectile) agree about what a hit does. */
-static void mob_apply_hit(Mob *mob, int damage, const MobObserver *obs) {
+   projectile) agree about what a hit does. A killing blow on a big slime
+   splits it into small ones in the free slots, the era's divide. */
+static void mob_apply_hit(MobPool *pool, Mob *mob, int damage,
+                          const MobObserver *obs) {
+    /* A zero hit (a truncated short fall) is a non-event: no flinch, no
+       flee, no state change. Only positive damage disturbs a body. */
+    if (damage <= 0) return;
     mob->health -= (float)damage;
     if (mob->health <= 0.0f) {
+        /* The kind is read before the split below: a big slime's death
+           recycles its own slot for the first small one. */
+        const uint8_t dead_kind = mob->kind;
         mob->health = 0.0f;
         mob->alive = 0;
+        if (dead_kind == MOB_KIND_SLIME_BIG && pool) {
+            int made = 0;
+            for (int i = 0; i < MOB_LIMIT && made < 4; ++i) {
+                if (pool->mobs[i].alive) continue;
+                mob_setup(&pool->mobs[i], MOB_KIND_SLIME_SMALL,
+                          mob->x + (made % 2 == 0 ? 0.5f : -0.5f), mob->y,
+                          mob->z + (made < 2 ? 0.5f : -0.5f));
+                made++;
+            }
+        }
         if (obs && obs->drop)
-            obs->drop(obs->drop_ctx, mob->kind, mob->x, mob->y + 0.5f, mob->z);
+            obs->drop(obs->drop_ctx, dead_kind, mob->x, mob->y + 0.5f, mob->z);
         return;
+    }
+    /* A struck spider holds a grudge like a pigman: calm by day no longer. */
+    if (mob->kind == MOB_KIND_SPIDER) {
+        mob->angry = 1;
+        mob->grudge_timer = 0.0f;
     }
     if (!mob_is_hostile(mob->kind)) {
         mob->ai_state = MOB_AI_FLEE;
@@ -758,6 +1306,30 @@ static void mob_apply_hit(Mob *mob, int damage, const MobObserver *obs) {
     } else {
         mob->ai_state = MOB_AI_HURT;
         mob->state_timer = MOB_HURT_TIME;
+    }
+}
+
+/* A struck pigman turns — and everyone within 16 blocks turns with it.
+   Only player blows provoke (swings and arrows route through the two attack
+   paths below); falls, burns and blasts never do. */
+static void mob_provoke_pack(MobPool *pool, const Mob *victim) {
+    if (!pool || !victim || victim->kind != MOB_KIND_ZOMBIE_PIGMAN) return;
+    for (int i = 0; i < MOB_LIMIT; ++i) {
+        Mob *mob = &pool->mobs[i];
+        if (!mob->alive || mob->kind != MOB_KIND_ZOMBIE_PIGMAN) continue;
+        const float dx = mob->x - victim->x;
+        const float dz = mob->z - victim->z;
+        if (dx * dx + dz * dz > 16.0f * 16.0f) continue;
+        mob->angry = 1;
+        mob->grudge_timer = 0.0f;
+        if (mob->ai_state != MOB_AI_CHASE) {
+            mob->ai_state = MOB_AI_CHASE;
+            mob->target_visible = 0;
+            mob->nolos_timer = 0.0f;
+            mob->path_timer = 0.0f;
+            mob->path_n = 0;
+            mob->path_i = 0;
+        }
     }
 }
 
@@ -788,12 +1360,68 @@ int mobs_damage_at(MobPool *pool, float x, float y, float z, float radius,
         }
     }
     if (!best) return 0;
-    mob_apply_hit(best, damage, obs);
+    /* The kind is pinned before the hit: a killing blow on a big slime
+       recycles this very slot for the split, and the newborns must not
+       inherit the dead body's stagger. */
+    const uint8_t struck_kind = best->kind;
+    mob_apply_hit(pool, best, damage, obs);
+    mob_provoke_pack(pool, best);
+    /* A struck body staggers away from the impact: a short horizontal shove
+       plus a hop when grounded, the era's hit weight. Only the living
+       stagger — a killing blow leaves the loot where the body stood. */
+    if (best->alive && best->kind == struck_kind) {
+        const float px = best->x - x, pz = best->z - z;
+        const float h = sqrtf(px * px + pz * pz);
+        if (h > 0.001f) {
+            best->x += px / h * 0.4f;
+            best->z += pz / h * 0.4f;
+        }
+    }
     return damage;
 }
 
+/* A damageless shove: the closest live body in radius staggers away from
+   the point without flinching, dying or provoking. Snowballs knock without
+   wounding, the era's snow fight. A zero push only reports contact, which
+   is how a flying snowball finds flesh. Returns 1 on contact. */
+int mobs_nudge_at(MobPool *pool, float x, float y, float z, float radius,
+                  float push) {
+    if (!pool || !(radius > 0.0f) || push < 0.0f) return 0;
+    Mob *best = NULL;
+    float best_d2 = 0.0f;
+    for (int i = 0; i < MOB_LIMIT; ++i) {
+        Mob *mob = &pool->mobs[i];
+        if (!mob->alive) continue;
+        const float half = mob->width * 0.5f;
+        float cx = x, cy = y, cz = z;
+        if (cx < mob->x - half) cx = mob->x - half;
+        else if (cx > mob->x + half) cx = mob->x + half;
+        if (cy < mob->y) cy = mob->y;
+        else if (cy > mob->y + mob->height) cy = mob->y + mob->height;
+        if (cz < mob->z - half) cz = mob->z - half;
+        else if (cz > mob->z + half) cz = mob->z + half;
+        const float dx = cx - x, dy = cy - y, dz = cz - z;
+        const float d2 = dx * dx + dy * dy + dz * dz;
+        if (d2 > radius * radius) continue;
+        if (!best || d2 < best_d2) {
+            best = mob;
+            best_d2 = d2;
+        }
+    }
+    if (!best) return 0;
+    {
+        const float px = best->x - x, pz = best->z - z;
+        const float h = sqrtf(px * px + pz * pz);
+        if (push > 0.0f && h > 0.001f) {
+            best->x += px / h * push;
+            best->z += pz / h * push;
+        }
+    }
+    return 1;
+}
+
 int mobs_player_attack(MobPool *pool, float px, float py, float pz, float yaw,
-                       float reach, int damage, const MobObserver *obs) {
+                        float reach, int damage, const MobObserver *obs) {
     if (!pool || damage <= 0 || !(reach > 0.0f)) return 0;
 
     const float fx = sinf(yaw);
@@ -824,7 +1452,21 @@ int mobs_player_attack(MobPool *pool, float px, float py, float pz, float yaw,
     if (!best) return 0;
     /* A kill becomes loot through the observer; the module never names the
        item vocabulary itself. */
-    mob_apply_hit(best, damage, obs);
+    const uint8_t struck_kind = best->kind;
+    mob_apply_hit(pool, best, damage, obs);
+    mob_provoke_pack(pool, best);
+    /* Melee weight: the survivor staggers back along the blow and hops when
+       grounded; the dead stay where they fell so loot lands on the body
+       (and a split's newborns keep their footing). */
+    if (best->alive && best->kind == struck_kind) {
+        const float sx = best->x - px, sz = best->z - pz;
+        const float h = sqrtf(sx * sx + sz * sz);
+        if (h > 0.0001f) {
+            best->x += sx / h * 0.45f;
+            best->z += sz / h * 0.45f;
+        }
+        if (best->on_ground) best->vy = 2.2f;
+    }
     return damage;
 }
 

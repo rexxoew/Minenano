@@ -368,12 +368,19 @@ GameSaveProbe game_probe_save(void) {
 }
 
 /* Flushes every resident dirty column through the incremental queue before
-   the manifest is replaced. A failed column keeps its dirty flag and makes
-   the save fail without discarding anything. */
+   the manifest is replaced. A transient section fault heals inside the
+   world's bounded retries (ERROR events are not a stop); a definitive one
+   parks its column as failed with the dirty flag kept, and the save fails
+   without discarding anything. */
 static int flush_dirty_columns(Game *game) {
     int guard = 0;
     while (world_dirty_count(game->world) > 0 && guard < 100000) {
-        if (world_stream_step(game->world) == WORLD_STEP_ERROR) return 0;
+        const WorldStepResult step = world_stream_step(game->world);
+        if (step == WORLD_STEP_READY)
+            break; /* only failed dirties can remain (progress is READY) */
+        if (step == WORLD_STEP_ERROR && world_failed_count(game->world) > 0 &&
+            world_window_progress(game->world) != WORLD_STEP_PENDING)
+            break;
         ++guard;
     }
     return world_dirty_count(game->world) == 0;
@@ -383,6 +390,7 @@ int game_save(Game *game) {
     if (!game || !game->world) return 0;
     if (game->furnace_count > FURNACE_ENTITY_LIMIT) return 0;
     if (game->chest_count > CHEST_ENTITY_LIMIT) return 0;
+    if (game->dispenser_count > DISPENSER_ENTITY_LIMIT) return 0;
     if (game->health > MAX_PLAYER_HEALTH || game->food > MAX_PLAYER_FOOD)
         return 0;
     for (int i = 0; i < ITEM_ENTITY_LIMIT; ++i) {
@@ -390,7 +398,26 @@ int game_save(Game *game) {
             !item_entity_record_is_valid(&game->items[i]))
             return 0;
     }
+    /* Falling blocks settle before anything writes: the save names blocks
+       and drops, never mid-air — and settling first means the flush below
+       carries the landed blocks to the region files. */
+    game_falling_settle(game);
+    /* Vehicles park as items for the same reason: the pool never saves. */
+    game_vehicles_park(game);
     if (!flush_dirty_columns(game)) return 0;
+    /* Item manifest compaction: item_count is a high-water mark, so dead
+       slots can sit below live ones after pickups or merges — and the loader
+       rightly requires every entry below the count to be alive. Compacting
+       the live entries first (relative order preserved, tail zeroed) keeps
+       the fixed-size layout while making every save loadable; a pool with
+       no dead slots writes byte-identical bytes. */
+    ItemEntity manifest_items[ITEM_ENTITY_LIMIT];
+    uint8_t manifest_item_count = 0;
+    memset(manifest_items, 0, sizeof(manifest_items));
+    for (int i = 0; i < ITEM_ENTITY_LIMIT; ++i) {
+        if (!game->items[i].alive) continue;
+        manifest_items[manifest_item_count++] = game->items[i];
+    }
 
     char path[PATH_LIMIT];
     if (!world_manifest_path(path, sizeof(path))) return 0;
@@ -423,9 +450,10 @@ int game_save(Game *game) {
         write_bytes(file, &game->day_phase, sizeof(game->day_phase)) &&
         write_bytes(file, &game->health, sizeof(game->health)) &&
         write_bytes(file, &game->food, sizeof(game->food)) &&
-        write_bytes(file, &game->item_count, sizeof(game->item_count)) &&
-        /* Fixed-size pools keep the manifest layout stable. */
-        write_bytes(file, game->items, sizeof(game->items)) &&
+        write_bytes(file, &manifest_item_count, sizeof(manifest_item_count)) &&
+        /* Fixed-size pools keep the manifest layout stable: the compacted
+           live items first, then zeroes (see the compaction above). */
+        write_bytes(file, manifest_items, sizeof(manifest_items)) &&
         write_bytes(file, &game->furnace_count, sizeof(game->furnace_count)) &&
         write_bytes(file, game->furnaces, sizeof(game->furnaces)) &&
         /* Appended after the furnace block; an older MNR2 manifest simply
@@ -451,7 +479,34 @@ int game_save(Game *game) {
         write_bytes(file, &game->has_bed_spawn, sizeof(game->has_bed_spawn)) &&
         write_bytes(file, &game->bed_x, sizeof(game->bed_x)) &&
         write_bytes(file, &game->bed_y, sizeof(game->bed_y)) &&
-        write_bytes(file, &game->bed_z, sizeof(game->bed_z));
+        write_bytes(file, &game->bed_z, sizeof(game->bed_z)) &&
+        /* Appended last: remaining hits per worn armor piece. A manifest
+           ending at the bed predates armor wear and loads every worn piece
+           at full below; older builds ignore these trailing bytes. */
+        write_bytes(file, game->armor_durability,
+                    sizeof(game->armor_durability)) &&
+        /* Appended after the armor wear: dispenser records beside the
+           blocks. A manifest ending at the wear predates dispensers and
+           loads with none; older builds ignore the tail. */
+        write_bytes(file, &game->dispenser_count,
+                    sizeof(game->dispenser_count)) &&
+        write_bytes(file, game->dispensers, sizeof(game->dispensers)) &&
+        /* Appended after dispenser storage: the dimension (0 overworld,
+           -1 Nether) and the overworld portal cell for the way back. A
+           manifest ending at the dispensers predates dimensions and loads
+           as overworld; older builds ignore the tail. */
+        write_bytes(file, &game->dimension, sizeof(game->dimension)) &&
+        write_bytes(file, &game->return_x, sizeof(game->return_x)) &&
+        write_bytes(file, &game->return_y, sizeof(game->return_y)) &&
+        write_bytes(file, &game->return_z, sizeof(game->return_z)) &&
+        /* Appended last: the linked portal network beside the return cell.
+           A manifest ending at the return cell predates links and travels
+           legacy (mapped point plus fresh ring); older builds ignore the
+           trailing bytes. */
+        write_bytes(file, &game->portal_link_count,
+                    sizeof(game->portal_link_count)) &&
+        write_bytes(file, game->portal_links,
+                    sizeof(game->portal_links));
     if (write_ok) {
         (void)sync_file(file);
         fclose(file);
@@ -573,6 +628,60 @@ static int read_manifest_tail(FILE *file, uint8_t *game_mode, Game *game) {
                 (armor[i] >= ITEM_LEATHER_HELMET && armor[i] <= ITEM_DIAMOND_BOOTS)
                     ? armor[i]
                     : 0;
+        /* Armor wear is its own tail read: a manifest ending at the bed
+           predates it and every worn piece loads at full. A piece whose
+           stored wear exceeds its max is clamped, never honoured. */
+        {
+            uint16_t worn[4];
+            memset(worn, 0, sizeof(worn));
+            if (read_bytes(file, worn, sizeof(worn))) {
+                for (int i = 0; i < 4; ++i) {
+                    const uint16_t max = armor_max_durability(game->armor[i]);
+                    if (game->armor[i] == 0 || max == 0)
+                        game->armor_durability[i] = 0;
+                    else if (worn[i] == 0 || worn[i] > max)
+                        game->armor_durability[i] = max;
+                    else
+                        game->armor_durability[i] = worn[i];
+                }
+            } else {
+                for (int i = 0; i < 4; ++i)
+                    game->armor_durability[i] =
+                        armor_max_durability(game->armor[i]);
+            }
+        }
+        /* Dispenser storage is its own tail read after the wear: absent in
+           older manifests (which simply load with none), validated like
+           chest storage when present. */
+        {
+            uint8_t dispenser_count = 0;
+            DispenserEntity dispensers[DISPENSER_ENTITY_LIMIT];
+            memset(dispensers, 0, sizeof(dispensers));
+            if (read_bytes(file, &dispenser_count, sizeof(dispenser_count)) &&
+                dispenser_count <= DISPENSER_ENTITY_LIMIT &&
+                read_bytes(file, dispensers, sizeof(dispensers))) {
+                int keep = 1;
+                for (uint8_t i = 0; keep && i < dispenser_count; ++i) {
+                    DispenserEntity *d = &dispensers[i];
+                    if (d->x < 0 || d->x >= WORLD_WIDTH || d->y < 0 ||
+                        d->y >= WORLD_HEIGHT || d->z < 0 ||
+                        d->z >= WORLD_DEPTH) {
+                        keep = 0;
+                        break;
+                    }
+                    for (int s = 0; s < DISPENSER_SLOT_COUNT; ++s) {
+                        InvSlot *slot = &d->slots[s];
+                        if (slot->count == 0 || !chest_slot_is_valid(slot))
+                            memset(slot, 0, sizeof(*slot));
+                    }
+                }
+                if (keep) {
+                    memcpy(game->dispensers, dispensers,
+                           sizeof(game->dispensers));
+                    game->dispenser_count = dispenser_count;
+                }
+            }
+        }
         if (has_bed && bed_x >= 0 && bed_x < WORLD_WIDTH && bed_y >= 0 &&
             bed_y < WORLD_HEIGHT && bed_z >= 0 && bed_z < WORLD_DEPTH) {
             game->has_bed_spawn = 1;
@@ -583,6 +692,59 @@ static int read_manifest_tail(FILE *file, uint8_t *game_mode, Game *game) {
             game->has_bed_spawn = 0;
             game->bed_x = game->bed_y = game->bed_z = 0;
         }
+        /* Dimension tail: absent in older manifests (overworld, no return).
+           A present-but-impossible value is corruption: refuse the world
+           rather than stranding the player in the wrong dimension. */
+        {
+            int8_t dimension = 0;
+            int16_t rx = 0, ry = 0, rz = 0;
+            const int have_tail =
+                read_bytes(file, &dimension, sizeof(dimension)) &&
+                read_bytes(file, &rx, sizeof(rx)) &&
+                read_bytes(file, &ry, sizeof(ry)) &&
+                read_bytes(file, &rz, sizeof(rz));
+            if (!have_tail) {
+                game->dimension = 0;
+                game->return_x = game->return_y = game->return_z = 0;
+            } else if (dimension != 0 && dimension != -1) {
+                return 0;
+            } else {
+                game->dimension = dimension;
+                game->return_x = rx;
+                game->return_y = ry;
+                game->return_z = rz;
+            }
+        }
+        /* Portal-link tail: absent in older manifests (legacy travel). A
+           link outside the world is corruption: drop the whole network
+           rather than crossing into a wall, like dispenser storage does. */
+        {
+            uint8_t link_count = 0;
+            PortalLink links[PORTAL_LINK_LIMIT];
+            memset(links, 0, sizeof(links));
+            game->portal_link_count = 0;
+            memset(game->portal_links, 0, sizeof(game->portal_links));
+            if (read_bytes(file, &link_count, sizeof(link_count)) &&
+                link_count <= PORTAL_LINK_LIMIT &&
+                read_bytes(file, links, sizeof(links))) {
+                int keep = 1;
+                for (uint8_t i = 0; keep && i < link_count; ++i) {
+                    const PortalLink *link = &links[i];
+                    if (link->ox < 0 || link->ox >= WORLD_WIDTH ||
+                        link->oy < 0 || link->oy >= WORLD_HEIGHT ||
+                        link->oz < 0 || link->oz >= WORLD_DEPTH ||
+                        link->nx < 0 || link->nx >= WORLD_WIDTH ||
+                        link->ny < 0 || link->ny >= WORLD_HEIGHT ||
+                        link->nz < 0 || link->nz >= WORLD_DEPTH)
+                        keep = 0;
+                }
+                if (keep) {
+                    memcpy(game->portal_links, links,
+                           sizeof(game->portal_links));
+                    game->portal_link_count = link_count;
+                }
+            }
+        }
     }
     return 1;
 }
@@ -592,21 +754,45 @@ static int read_manifest_tail(FILE *file, uint8_t *game_mode, Game *game) {
 static void game_resume_loaded_world(Game *game, uint32_t seed, float x,
                                      float z, uint8_t game_mode) {
     /* Region records are keyed by this seed from here on: columns stamped
-       by a previous world read back as missing and regenerate. */
-    game_note_region_key(seed, MINENANO_WORLDGEN_VERSION);
+       by a previous world read back as missing and regenerate. A Nether
+       save resumes under the Nether identity (same xored seed the crossing
+       used), never the overworld one. */
+    if (game->dimension == -1) {
+        const uint32_t nether = seed ^ NETHER_SEED_XOR;
+        game_note_region_key(nether, MINENANO_NETHER_VERSION);
+    } else {
+        game_note_region_key(seed, MINENANO_WORLDGEN_VERSION);
+    }
     /* Mobs never persist: a load starts with a clean pool seeded by the world,
        exactly like a new world. */
     mobs_init(&game->mobs, seed);
+    game->mobs.nether = game->dimension == -1 ? 1 : 0;
     game->step_pip = 0;
     game->walk_phase = 0.0f;
     game->held_swing = 0.0f;
-    world_set_seed(game->world, seed);
+    /* A Nether save resumes under the Nether identity (retarget, not just
+       re-seed: version and section callback change too). */
+    if (game->dimension == -1) {
+        world_retarget(game->world, seed ^ NETHER_SEED_XOR,
+                       MINENANO_NETHER_VERSION, worldgen_nether_callback,
+                       NULL, worldgen_biome_at);
+    } else {
+        world_set_seed(game->world, seed);
+    }
     world_request_window(game->world, (int)x >> 4, (int)z >> 4);
     game->mining_progress = 0.0f;
     game->mining_x = game->mining_y = game->mining_z = -1;
     game->mining_block = BLOCK_AIR;
     /* Fired arrows are transient: a load starts with a clear sky. */
     memset(game->arrows, 0, sizeof(game->arrows));
+    /* Vehicles never load either (they parked as items on save). */
+    memset(game->vehicles, 0, sizeof(game->vehicles));
+    game->riding = 0;
+    /* Falling blocks never load mid-air either, but unlike arrows they must
+       not vanish: game_save settles every live one into the world (or a
+       drop) before writing, so by load time there is nothing to restore —
+       and nothing stale to keep. */
+    memset(game->falling, 0, sizeof(game->falling));
     game->paused = 0;
     game->inventory_open = 0;
     /* The pane cursors are screen state: a load starts with no mark (an index
@@ -617,6 +803,7 @@ static void game_resume_loaded_world(Game *game, uint32_t seed, float x,
     game->catalog_index = 0;
     game->furnace_open = 0;
     game->chest_open = 0;
+    game->chest_open_second = 0;
     game->crafting_open = 0;
     game->exit_requested = 0;
     game->menu_confirm = 0;
@@ -764,19 +951,31 @@ int game_load(Game *game) {
             }
             /* Furnace slots were never range-checked on load: a corrupt
                manifest could park an impossible id there and the old code
-               indexed the inventory arrays with it. Sanitize to empty. */
-            if (f->input_count == 0 ||
-                (f->input_id != BLOCK_IRON_ORE &&
-                 f->input_id != BLOCK_GOLD_ORE &&
-                 f->input_id != BLOCK_SAND &&
-                 f->input_id != BLOCK_COBBLESTONE) ||
-                f->input_count > 64u) {
-                f->input_id = 0;
-                f->input_count = 0;
+               indexed the inventory arrays with it. Sanitize to empty.
+               Material inputs ride the high bit (FURNACE_INPUT_MATERIAL
+               packing in game.c); blocks pass through. */
+            {
+                const int is_material =
+                    (f->input_id & 0x80u) != 0;
+                const uint8_t in_id =
+                    (uint8_t)(f->input_id & (uint8_t)~0x80u);
+                const int input_ok =
+                    (!is_material &&
+                     (in_id == BLOCK_IRON_ORE || in_id == BLOCK_GOLD_ORE ||
+                      in_id == BLOCK_SAND || in_id == BLOCK_COBBLESTONE ||
+                      in_id == BLOCK_CACTUS || in_id == BLOCK_WOOD)) ||
+                    (is_material &&
+                     (in_id == ITEM_PORK || in_id == ITEM_CLAY_BALL));
+                if (f->input_count == 0 || !input_ok ||
+                    f->input_count > 64u) {
+                    f->input_id = 0;
+                    f->input_count = 0;
+                }
             }
             if (f->fuel_count == 0 ||
-                ((f->fuel_id != ITEM_COAL && f->fuel_id != ITEM_STICK &&
-                  f->fuel_id != BLOCK_PLANKS && f->fuel_id != BLOCK_WOOD)) ||
+                ((f->fuel_id != ITEM_COAL && f->fuel_id != ITEM_CHARCOAL &&
+                  f->fuel_id != ITEM_STICK && f->fuel_id != BLOCK_PLANKS &&
+                  f->fuel_id != BLOCK_WOOD)) ||
                 f->fuel_count > 64u) {
                 f->fuel_id = 0;
                 f->fuel_count = 0;
@@ -785,7 +984,11 @@ int game_load(Game *game) {
                 (f->output_id != ITEM_IRON_INGOT &&
                  f->output_id != ITEM_GOLD_INGOT &&
                  f->output_id != BLOCK_GLASS &&
-                 f->output_id != BLOCK_STONE)) {
+                 f->output_id != BLOCK_STONE &&
+                 f->output_id != ITEM_COOKED_PORK &&
+                 f->output_id != ITEM_BRICK &&
+                 f->output_id != ITEM_CHARCOAL &&
+                 f->output_id != ITEM_CACTUS_GREEN)) {
                 f->output_id = 0;
                 f->output_count = 0;
             }

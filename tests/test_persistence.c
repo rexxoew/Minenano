@@ -428,8 +428,52 @@ int main(void) {
     CHECK(game_inv_count(&c, RECIPE_BLOCK, BLOCK_DIRT) == 100);
     CHECK(game_inv_count(&c, RECIPE_MATERIAL, ITEM_STICK) == 70);
     CHECK(game_hotbar_block(&c, 8) == BLOCK_TORCH);
+
+    /* --- Session D: drops with a dead slot below the high-water mark --- */
+    /* item_count is a high-water mark: after a pickup or merge, dead slots
+       can sit below live ones. The saver compacts the live entries first
+       (order preserved); the loader still requires every entry below the
+       count to be alive. A save taken in that state must load. */
+    {
+        int spawned = 0;
+        for (int i = 0; i < 3; ++i) {
+            if (game_spawn_item(&c, RECIPE_BLOCK, BLOCK_DIRT, 1,
+                                c.x + (float)i, c.y, c.z))
+                ++spawned;
+        }
+        CHECK(spawned == 3);
+        /* Simulate a partial pickup: the middle slot dies while a higher
+           slot stays live (dead below high-water). */
+        int top = -1;
+        for (int i = 0; i < ITEM_ENTITY_LIMIT; ++i)
+            if (c.items[i].alive) top = i;
+        CHECK(top >= 2);
+        c.items[top - 1].alive = 0;
+        c.items[top - 1].count = 0;
+        CHECK(game_save(&c) == 1);
+        CHECK(game_save_progress(&c) == SAVE_COMPLETE);
+    }
     game_close_storage();
     game_free(&c);
+
+    /* --- Session E: the compacted manifest loads with live drops intact - */
+    {
+        Game d;
+        memset(&d, 0, sizeof(d));
+        CHECK(game_alloc(&d));
+        CHECK(game_load(&d) == 1);
+        int live = 0;
+        for (int i = 0; i < ITEM_ENTITY_LIMIT; ++i) {
+            if (!d.items[i].alive) continue;
+            ++live;
+            CHECK(d.items[i].kind == RECIPE_BLOCK);
+            CHECK(d.items[i].id == BLOCK_DIRT);
+            CHECK(d.items[i].count == 1);
+        }
+        CHECK(live == 2);
+        game_close_storage();
+        game_free(&d);
+    }
 
     (void)printf(
         "persistence: seed 0x%08x, %d + %d edits, %d spawn + 2 boundary "

@@ -9,6 +9,14 @@ implementation.
 Nothing in this phase touched the raycaster, LOD1, LOD2, the section skip, the
 section-entry test, water, or any performance code.
 
+> **Update 2026-10-09.** The catalog has grown since this report (46 → 105 rows).
+> The model it audits — recipe-first, `pattern` as picture only, enum as the
+> table's index list, the `_Static_assert` guard — is unchanged; only the counts
+> printed below are historical. One structural note since: cake made the
+> ingredient array four wide (`ingredients[4]`, older rows use three or fewer).
+> See `docs/RECIPE_AUDIT_REPORT.md` for the current
+> numbers and `docs/CRAFTING_RECIPES.md` for the added batches.
+
 ---
 
 ## 1. Audit: the model already is the requested model

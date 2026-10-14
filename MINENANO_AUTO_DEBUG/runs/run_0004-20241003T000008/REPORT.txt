@@ -1,0 +1,288 @@
+MINENANO AUTO DEBUG VERSION - AUTONOMOUS DIAGNOSTIC RUN
+======================================================
+run id          : run_0004-20241003T000008
+build           : MineNano Auto Debug Version
+build id        : autodebug-exp-a-20261013-224831-d22f90f
+source revision : d22f90f
+work tree       : experimental
+started         : 2024-10-03T00:00:08
+clock quality   : wall clock trusted (20241003)
+durations       : monotonic clock (CLOCK_MONOTONIC); wall dates are decoration only
+platform        : linux
+seed            : 0x51ed2701 (fixed and documented)
+res profile     : AUTO (adaptive ladder 240/200/176/160/144/120, shared policy)
+res policy      : AUTO steps one rung per 30 frames when avg render > 32 ms (down) or < 17 ms (up); NATIVE_240 never steps
+res output      : 240x240 (screenshots stay at output size)
+persistent base : /media/sdcard
+run directory   : /media/sdcard/MINENANO_AUTO_DEBUG/runs/run_0004-20241003T000008
+world directory : /media/sdcard/MINENANO_AUTO_DEBUG/runs/run_0004-20241003T000008/world
+storage check   : writable=yes free=14338336 KiB
+save dir active : /media/sdcard/MINENANO_AUTO_DEBUG/runs/run_0004-20241003T000008/world
+sandbox isolated: YES
+
+DIAGNOSTIC RESOLUTION: profile=AUTO internal=240x240 output=240x240 adaptive=ON (shared AUTO policy)
+PREFLIGHT
+  screenshot      : framebuffer capture available (renderer output)
+  res profile     : AUTO
+  res output      : 240x240 (framebuffer; screenshots stay here)
+  res internal    : 240x240 (renderer; AUTO steps 240/200/176/160/144/120)
+  res adaptive    : ON (shared AUTO policy, evaluated every frame)
+  instrumentation : frame time, percentiles, streaming counters, I/O counters, pool accounting, RSS
+  metric limits   : RSS is a process figure and the pool bytes are exact by construction; they are never the same number and are never added together
+  kernel          : Linux version 4.14.14-funkey (root@LAPTOP-DAVID) (gcc version 10.2.0 (Buildroot 2020.11-341-g1f59bd3b48)) #1 SMP Sun Jan 18 03:17:24 CET 2026 
+  cpu             : ARMv7 Processor rev 5 (v7l)
+  total ram       : 56164 KiB
+  free ram        : 23592 KiB
+  rss initial     : 2636 KiB
+  save isolation  : PROVEN (/media/sdcard/MINENANO_AUTO_DEBUG/runs/run_0004-20241003T000008/world
+[00] PREFLIGHT              PASS             frames=0 steps=0 net=0.0 path=0.0
+      frame ms mean/p50/p90/p95/p99/max = 0.00 0.00 0.00 0.00 0.00 0.00 (frames>250ms: 0)
+      stream steps=0 sections=0 publishes=0 relights=0 errors=0 holds=0 gate=0 queue_max=0 oldest_age=0 req->ready mean=0.00 worst=0
+      resident bytes=0 peak=0  rss start/peak/end=2636/2636/2636 KiB  mobs=0 (peak 0) items=0  dirty 0->0
+      phase means: simulate 0.000 ms  stream 0.000 ms  render 0.000 ms per frame
+      resolution internal: init=240 final=240 min=240 max=240 changes=0 (output 240x240, profile AUTO)
+      waits: none classified
+      note: environment recorded; capture present
+  adaptive suspended: window streaming (loading screens excluded from the 30-frame windows)
+  adaptive resumed: accumulator reset; next window holds scene samples only
+  resolution change: 240 -> 200 (avg render 310.41 ms, frame 305.29 ms, avg>up)
+  resolution change: 200 -> 176 (avg render 218.05 ms, frame 240.27 ms, avg>up)
+[01] BOOT_BASELINE          PASS             frames=381 steps=336 net=0.7 path=0.7
+      frame ms mean/p50/p90/p95/p99/max = 107.98 82.34 240.27 306.64 364.80 671.63 (frames>250ms: 37)
+      stream steps=336 sections=200 publishes=25 relights=95 errors=0 holds=0 gate=0 queue_max=1 oldest_age=7 req->ready mean=8.00 worst=8
+      resident bytes=0 peak=2477400  rss start/peak/end=2652/4808/4808 KiB  mobs=0 (peak 0) items=0  dirty 0->0
+      phase means: simulate 0.001 ms  stream 63.990 ms  render 41.943 ms per frame
+      resolution internal: init=240 final=176 min=176 max=240 changes=2 (output 240x240, profile AUTO)
+      waits: none classified
+      note: startup 24198.0 ms; 320 frames to the first ready window; internal 176x176 output 240x240 profile AUTO; seed 0x51ed2701
+  resolution change: 176 -> 160 (avg render 136.51 ms, frame 139.91 ms, avg>up)
+  resolution change: 160 -> 144 (avg render 112.33 ms, frame 114.96 ms, avg>up)
+  resolution change: 144 -> 120 (avg render 91.46 ms, frame 94.31 ms, avg>up)
+[02] WORLD_GENERATION       PASS             frames=1340 steps=471 net=0.0 path=0.0
+      frame ms mean/p50/p90/p95/p99/max = 80.36 79.83 94.31 114.78 138.74 209.43 (frames>250ms: 0)
+      stream steps=471 sections=160 publishes=20 relights=286 errors=0 holds=0 gate=0 queue_max=1 oldest_age=7 req->ready mean=8.00 worst=8
+      resident bytes=2477400 peak=2477400  rss start/peak/end=4808/4816/4816 KiB  mobs=0 (peak 0) items=0  dirty 0->0
+      phase means: simulate 0.001 ms  stream 1.281 ms  render 78.505 ms per frame
+      resolution internal: init=176 final=120 min=120 max=176 changes=3 (output 240x240, profile AUTO)
+      waits: none classified
+      note: fresh window generated in 1340 frames; player chunk resident=yes
+  leg east_px      cardinal  walk=270 steer=85 frontiers=1 walked=17.2 holds=0 gate=0 queue_max=0 age=0 p95=156.75ms max=195.08ms (MOVED)
+  leg west_nx      cardinal  walk=270 steer=170 frontiers=1 walked=17.2 holds=0 gate=0 queue_max=0 age=0 p95=129.09ms max=195.08ms (MOVED)
+  leg south_pz     cardinal  walk=270 steer=83 frontiers=2 walked=17.2 holds=0 gate=0 queue_max=0 age=0 p95=123.73ms max=195.08ms (MOVED)
+  leg north_nz     cardinal  walk=270 steer=170 frontiers=1 walked=15.8 holds=0 gate=0 queue_max=0 age=0 p95=123.73ms max=195.08ms (MOVED)
+  leg diag_px_pz   diagonal  walk=270 steer=131 frontiers=1 walked=17.2 holds=0 gate=0 queue_max=0 age=0 p95=123.73ms max=195.08ms (MOVED)
+  leg diag_nx_nz   diagonal  walk=270 steer=170 frontiers=0 walked=17.2 holds=0 gate=0 queue_max=0 age=0 p95=123.73ms max=195.08ms (MOVED)
+[03] TRAVERSAL_DIRECTIONS   PASS             frames=2429 steps=607 net=1.8 path=101.9
+      frame ms mean/p50/p90/p95/p99/max = 74.50 70.70 101.81 123.73 167.26 195.08 (frames>250ms: 0)
+      stream steps=607 sections=0 publishes=0 relights=0 errors=0 holds=0 gate=0 queue_max=0 oldest_age=0 req->ready mean=0.00 worst=8
+      resident bytes=2477400 peak=2477400  rss start/peak/end=4816/5044/5092 KiB  mobs=22 (peak 22) items=0  dirty 0->0
+      phase means: simulate 0.376 ms  stream 7.216 ms  render 68.294 ms per frame
+      resolution internal: init=120 final=120 min=120 max=120 changes=0 (output 240x240, profile AUTO)
+      waits: none classified
+      note: six legs: four cardinal, two diagonal; direction changes and frontier crossings measured
+[04] ZIGZAG_STOP_RESUME     PASS             frames=517 steps=129 net=21.5 path=21.5
+      frame ms mean/p50/p90/p95/p99/max = 84.89 79.31 122.98 143.70 172.01 185.96 (frames>250ms: 0)
+      stream steps=129 sections=0 publishes=0 relights=0 errors=0 holds=0 gate=0 queue_max=0 oldest_age=0 req->ready mean=0.00 worst=8
+      resident bytes=2477400 peak=2477400  rss start/peak/end=5092/5092/5092 KiB  mobs=24 (peak 24) items=0  dirty 0->0
+      phase means: simulate 0.436 ms  stream 7.229 ms  render 76.164 ms per frame
+      resolution internal: init=120 final=120 min=120 max=120 changes=0 (output 240x240, profile AUTO)
+      waits: none classified
+      note: stop/resume, two frontier crossings and a 180 degree reversal; queue_max=0 age=0 holds=0
+  lap 1 outbound: rss=5156 KiB resident=2477400 bytes holds=0 age=0 p95=75.59ms (cumulative)
+  lap 1 return  : rss=5156 KiB resident=2477400 bytes holds=0 age=0 p95=128.75ms (cumulative)
+  lap 2 outbound: rss=5156 KiB resident=2477400 bytes holds=0 age=0 p95=131.98ms (cumulative)
+  lap 2 return  : rss=5156 KiB resident=2477400 bytes holds=0 age=0 p95=127.52ms (cumulative)
+  lap 3 outbound: rss=5156 KiB resident=2477400 bytes holds=0 age=0 p95=126.47ms (cumulative)
+  lap 3 return  : rss=5156 KiB resident=2477400 bytes holds=0 age=0 p95=126.47ms (cumulative)
+[05] REVISIT_MEMORY         PASS             frames=1570 steps=401 net=2.1 path=51.6
+      frame ms mean/p50/p90/p95/p99/max = 71.71 67.60 81.85 126.47 144.34 168.48 (frames>250ms: 0)
+      stream steps=401 sections=0 publishes=0 relights=1 errors=0 holds=0 gate=0 queue_max=0 oldest_age=0 req->ready mean=0.00 worst=8
+      resident bytes=2477400 peak=2477400  rss start/peak/end=5092/5156/5156 KiB  mobs=24 (peak 24) items=0  dirty 0->0
+      phase means: simulate 0.434 ms  stream 3.175 ms  render 65.294 ms per frame
+      resolution internal: init=120 final=120 min=120 max=120 changes=0 (output 240x240, profile AUTO)
+      waits: none classified
+      note: 3 out-and-back laps; marker intact; rss 5092->5156 KiB; resident 2477400 bytes
+[06] STREAM_PRESSURE        PASS             frames=770 steps=508 net=52.0 path=52.0
+      frame ms mean/p50/p90/p95/p99/max = 57.99 56.70 73.68 75.57 83.47 101.08 (frames>250ms: 0)
+      stream steps=508 sections=184 publishes=23 relights=189 errors=0 holds=0 gate=0 queue_max=1 oldest_age=5 req->ready mean=8.00 worst=8
+      resident bytes=2477400 peak=2477400  rss start/peak/end=5156/5312/5312 KiB  mobs=24 (peak 24) items=0  dirty 0->0
+      phase means: simulate 0.412 ms  stream 1.415 ms  render 54.968 ms per frame
+      resolution internal: init=120 final=120 min=120 max=120 changes=0 (output 240x240, profile AUTO)
+      waits: none classified
+      note: sprint demand with lighting for 770 frames; sections=0 (0.0/s) publishes=0 queue_max=1 age=5 holds=0 gate=0
+  spawner population at scenario start: 24 live mobs
+  typical leg: mobs=24 items=8 (player health 19/20)
+  adaptive suspended: window streaming (loading screens excluded from the 30-frame windows)
+  adaptive resumed: accumulator reset; next window holds scene samples only
+[07] ENTITIES_ITEMS         PASS             frames=1110 steps=0 net=43.0 path=43.0
+      frame ms mean/p50/p90/p95/p99/max = 51.52 59.28 67.69 71.80 87.68 99.95 (frames>250ms: 0)
+      stream steps=0 sections=0 publishes=0 relights=0 errors=0 holds=0 gate=0 queue_max=1 oldest_age=7 req->ready mean=0.00 worst=8
+      resident bytes=2477400 peak=2477400  rss start/peak/end=5312/5320/5320 KiB  mobs=0 (peak 24) items=55  dirty 0->0
+      phase means: simulate 0.226 ms  stream 1.726 ms  render 33.520 ms per frame
+      resolution internal: init=120 final=120 min=120 max=120 changes=0 (output 240x240, profile AUTO)
+      telemetry resets so far: 5 (a reload restarts the streaming counters; deltas are floors)
+      waits: none classified
+      note: mobs simulated this leg: 24 peak / 0 alive at the end; item stress leg 55->55; save=ok load=ok; live items persisted=yes
+  ingredients before: planks=24 sticks=8 logs=8
+  mining leg begins: changed_blocks=2
+  mining leg: changed_blocks +3, 57 live item entities, inventory dirt/grass=29
+[08] INVENTORY_CRAFT        PASS             frames=227 steps=0 net=0.0 path=0.0
+      frame ms mean/p50/p90/p95/p99/max = 57.44 45.83 106.30 111.40 120.29 131.65 (frames>250ms: 0)
+      stream steps=0 sections=0 publishes=0 relights=0 errors=0 holds=0 gate=0 queue_max=0 oldest_age=0 req->ready mean=0.00 worst=0
+      resident bytes=2477400 peak=2477400  rss start/peak/end=5320/5332/5332 KiB  mobs=0 (peak 0) items=57  dirty 0->0
+      phase means: simulate 0.320 ms  stream 11.027 ms  render 45.418 ms per frame
+      resolution internal: init=120 final=120 min=120 max=120 changes=0 (output 240x240, profile AUTO)
+      telemetry resets so far: 10 (a reload restarts the streaming counters; deltas are floors)
+      waits: none classified
+      note: pane verbs over real input; planks=21 sticks=6; mined=3 blocks; save=ok load=ok; pool intact (21->21)
+  adaptive suspended: window streaming (loading screens excluded from the 30-frame windows)
+  fixtures under /media/sdcard/MINENANO_AUTO_DEBUG/runs/run_0004-20241003T000008/fixtures (block 548,428 -> region 2,1 column 2,10)
+  save/load round trip: edit=ok save=ok probe=VALID in-memory change=applied load=ok
+  after the reload: marker read=ok block=45 (BRICKS=45 expected); player at 548.5,84.6,428.4; window 32,24 ready=25 pending=0; marker column state=2 sections=8; player column state=2 sections=8
+  on storage: world.dat=6122 B (present=yes), /media/sdcard/MINENANO_AUTO_DEBUG/runs/run_0004-20241003T000008/world/r.2.1.mnr=35524 B (present=yes)
+  the game's own region file: 8/8 sections readable (first non-OK status: none; at least one must read OK — the marker's column was flushed by the save above)
+  damaged copy (magic byte flipped): open=CORRUPT read=INVALID (CORRUPT expected: a damaged header must never be served as OK)
+  empty region root: open=OK read=MISSING (MISSING expected: an absent record regenerates, it is not corruption)
+  unwritable region root (/media/sdcard/MINENANO_AUTO_DEBUG/runs/run_0004-20241003T000008/fixtures/absent/nested): open=IO_ERROR (IO_ERROR expected; a refused root must fail the operation, not silently succeed)
+[09] STORAGE_FAULTS         PASS             frames=260 steps=251 net=0.0 path=0.0
+      frame ms mean/p50/p90/p95/p99/max = 35.86 33.46 33.57 33.60 33.69 649.55 (frames>250ms: 1)
+      stream steps=251 sections=200 publishes=25 relights=26 errors=0 holds=0 gate=0 queue_max=1 oldest_age=7 req->ready mean=8.00 worst=8
+      resident bytes=0 peak=2477400  rss start/peak/end=5332/5332/5332 KiB  mobs=0 (peak 0) items=57  dirty 0->0
+      phase means: simulate 0.004 ms  stream 2.620 ms  render 0.380 ms per frame
+      resolution internal: init=120 final=120 min=120 max=120 changes=0 (output 240x240, profile AUTO)
+      telemetry resets so far: 10 (a reload restarts the streaming counters; deltas are floors)
+      waits: none classified
+      note: round trip + 4 fixture probes on copies; findings bitmask=0x00; the live world parked 0 columns; a full card / read-only mount stays NOT VERIFIED
+  combined fixtures: 32 items, marker at 549,82,428
+  adaptive resumed: accumulator reset; next window holds scene samples only
+  mid-scenario save/load: ok (items and marker kept)
+  adaptive suspended: window streaming (loading screens excluded from the 30-frame windows)
+  adaptive resumed: accumulator reset; next window holds scene samples only
+[10] COMBINED_LOAD          PASS             frames=1541 steps=425 net=6.6 path=65.2
+      frame ms mean/p50/p90/p95/p99/max = 39.74 36.34 44.74 55.74 97.58 130.43 (frames>250ms: 0)
+      stream steps=425 sections=80 publishes=10 relights=201 errors=0 holds=0 gate=0 queue_max=1 oldest_age=7 req->ready mean=8.00 worst=8
+      resident bytes=2477400 peak=2477400  rss start/peak/end=5332/5364/5364 KiB  mobs=4 (peak 6) items=63  dirty 0->0
+      phase means: simulate 0.278 ms  stream 2.506 ms  render 29.246 ms per frame
+      resolution internal: init=120 final=120 min=120 max=120 changes=0 (output 240x240, profile AUTO)
+      telemetry resets so far: 10 (a reload restarts the streaming counters; deltas are floors)
+      waits: none classified
+      note: combined generation/traversal/entities/items/lighting/persistence: marker intact, mobs=0 (peak 6) items=0, queue_max=1
+  soak lap 1 outbound: edit+save done, rss=5364 KiB
+  soak lap 1 out     : rss=5364 KiB holds=0 queue_max=0 resident=2477400 bytes
+  soak lap 1 back    : rss=5364 KiB holds=0 queue_max=0 resident=2477400 bytes
+  soak lap 2 outbound: edit+save done, rss=5364 KiB
+  soak lap 2 out     : rss=5364 KiB holds=0 queue_max=0 resident=2477400 bytes
+  soak lap 2 back    : rss=5364 KiB holds=0 queue_max=0 resident=2477400 bytes
+  soak lap 3 outbound: edit+save done, rss=5364 KiB
+  soak lap 3 out     : rss=5364 KiB holds=0 queue_max=0 resident=2477400 bytes
+  soak lap 3 back    : rss=5364 KiB holds=0 queue_max=0 resident=2477400 bytes
+  soak comparison:
+    lap 1: start rss=5364 KiB p95=0.00ms holds_at_start=0
+    lap 2: start rss=5364 KiB p95=92.28ms holds_at_start=0
+    lap 3: start rss=5364 KiB p95=99.79ms holds_at_start=0
+[11] SOAK_X3                PASS             frames=2460 steps=641 net=4.2 path=103.2
+      frame ms mean/p50/p90/p95/p99/max = 47.90 41.07 83.99 99.79 110.63 132.96 (frames>250ms: 0)
+      stream steps=641 sections=0 publishes=0 relights=3 errors=0 holds=0 gate=0 queue_max=0 oldest_age=0 req->ready mean=0.00 worst=8
+      resident bytes=2477400 peak=2477400  rss start/peak/end=5364/5364/5364 KiB  mobs=24 (peak 24) items=63  dirty 0->0
+      phase means: simulate 0.404 ms  stream 5.926 ms  render 41.498 ms per frame
+      resolution internal: init=120 final=120 min=120 max=120 changes=0 (output 240x240, profile AUTO)
+      telemetry resets so far: 10 (a reload restarts the streaming counters; deltas are floors)
+      waits: none classified
+      note: 3 laps of the same out-and-back with an edit and a save each; rss 5364->5364 KiB, peak 5364 KiB, holds 0, path 103.2 blocks
+
+FINAL CHECKS
+  scenarios accounted for: 13/13
+  world present            : yes
+  player chunk resident    : yes
+  parked columns           : 0
+  dirty columns at end     : 0
+  save isolation at end    : intact (/media/sdcard/MINENANO_AUTO_DEBUG/runs/run_0004-20241003T000008/world)
+  world manifest in sandbox: present (6122 bytes)
+  final screenshots on disk: 19 (scene 19 + anomaly 0)
+  final save               : ok
+[12] FINALIZE               PASS             frames=0 steps=0 net=0.0 path=0.0
+      frame ms mean/p50/p90/p95/p99/max = 0.00 0.00 0.00 0.00 0.00 0.00 (frames>250ms: 0)
+      stream steps=0 sections=0 publishes=0 relights=0 errors=0 holds=0 gate=0 queue_max=0 oldest_age=0 req->ready mean=0.00 worst=8
+      resident bytes=2477400 peak=0  rss start/peak/end=5364/5364/5396 KiB  mobs=24 (peak 0) items=63  dirty 0->0
+      phase means: simulate 0.000 ms  stream 0.000 ms  render 0.000 ms per frame
+      resolution internal: init=120 final=120 min=120 max=120 changes=0 (output 240x240, profile AUTO)
+      telemetry resets so far: 10 (a reload restarts the streaming counters; deltas are floors)
+      waits: none classified
+      note: final invariants, manifests and summary checked
+
+SCENARIO TABLE
+  [00] PREFLIGHT              PASS             frames=0      steps=0      environment recorded; capture present
+  [01] BOOT_BASELINE          PASS             frames=381    steps=336    startup 24198.0 ms; 320 frames to the first ready window; internal 176x176 output 240x240 profile AUTO; seed 0x51ed2701
+  [02] WORLD_GENERATION       PASS             frames=1340   steps=471    fresh window generated in 1340 frames; player chunk resident=yes
+  [03] TRAVERSAL_DIRECTIONS   PASS             frames=2429   steps=607    six legs: four cardinal, two diagonal; direction changes and frontier crossings measured
+  [04] ZIGZAG_STOP_RESUME     PASS             frames=517    steps=129    stop/resume, two frontier crossings and a 180 degree reversal; queue_max=0 age=0 holds=0
+  [05] REVISIT_MEMORY         PASS             frames=1570   steps=401    3 out-and-back laps; marker intact; rss 5092->5156 KiB; resident 2477400 bytes
+  [06] STREAM_PRESSURE        PASS             frames=770    steps=508    sprint demand with lighting for 770 frames; sections=0 (0.0/s) publishes=0 queue_max=1 age=5 holds=0 gate=0
+  [07] ENTITIES_ITEMS         PASS             frames=1110   steps=0      mobs simulated this leg: 24 peak / 0 alive at the end; item stress leg 55->55; save=ok load=ok; live items persisted=yes
+  [08] INVENTORY_CRAFT        PASS             frames=227    steps=0      pane verbs over real input; planks=21 sticks=6; mined=3 blocks; save=ok load=ok; pool intact (21->21)
+  [09] STORAGE_FAULTS         PASS             frames=260    steps=251    round trip + 4 fixture probes on copies; findings bitmask=0x00; the live world parked 0 columns; a full card / read-only mount stays NOT VERIFIED
+  [10] COMBINED_LOAD          PASS             frames=1541   steps=425    combined generation/traversal/entities/items/lighting/persistence: marker intact, mobs=0 (peak 6) items=0, queue_max=1
+  [11] SOAK_X3                PASS             frames=2460   steps=641    3 laps of the same out-and-back with an edit and a save each; rss 5364->5364 KiB, peak 5364 KiB, holds 0, path 103.2 blocks
+  [12] FINALIZE               PASS             frames=0      steps=0      final invariants, manifests and summary checked
+
+SUMMARY
+  FUNCTIONAL_STATUS  : PASS (game correctness + safety invariants)
+  PERFORMANCE_STATUS : FAIL (frame tail vs 250 ms anomaly threshold; profile AUTO; NOT a playability claim)
+  OVERALL STATUS     : PASS (legacy alias of FUNCTIONAL_STATUS)
+  SCENARIOS          : 13 pass / 0 fail / 0 incomplete / 0 not verified / 0 not implemented
+  STARTUP            : 24198.0 ms (320 frames to the first ready window; monotonic clock)
+  CLOCK              : wall clock trusted (20241003)
+  RES PROFILE        : AUTO
+  RES OUTPUT         : 240x240 (framebuffer; screenshots)
+  RES INTERNAL MIN/MAX: 120 / 240 (renderer; AUTO ladder 240/200/176/160/144/120)
+  RES CHANGES        : 5 (see resolution.csv for old->new, avg render, frame ms, reason)
+  RES FRAMES PER RUNG:
+    240: 351 frames
+    200: 30 frames
+    176: 30 frames
+    160: 30 frames
+    144: 30 frames
+    120: 12164 frames
+  FRAME TIME P95/P99/MAX (scenario 01): 306.64 / 364.80 / 671.63 ms
+  STREAM HOLDS       : 0 (gate blocks 0; a gate block is the safety gate working, not a defect)
+  MAX QUEUE AGE      : 7 steps
+  STREAM ERRORS      : 0 definitive classifications
+  RSS INITIAL/PEAK/FINAL: 2636 / 5364 / 5396 KiB
+  EVENTS             : 52 total = 50 functional + 2 terminal (SUMMARY, VALIDATION); fixtures 12, negative probes 3/3 as expected
+  EXPECTED NEGATIVES : 3 of 3 (storage CORRUPT/MISSING/IO_ERROR probes that behaved as specified)
+  UNEXPECTED ERRORS  : 0 (ERROR lines only; fixtures are logged too and are not errors)
+  SCREENSHOTS        : 19 scene + 0 anomaly + 0 missed (limits 24/6; missed = readiness never met, never a loading screen filed as evidence)
+  ADAPT SUSPENSIONS  : 4 resumes, 1478 frames skipped (non-representative loading/menu frames frozen out of the 30-frame windows; see ADAPT events)
+  OUTPUT DIRECTORY   : /media/sdcard/MINENANO_AUTO_DEBUG/runs/run_0004-20241003T000008
+  FRAMES TOTAL       : 12605 tick over 12604 ticked + 31 nontick == 12635 device (12635 rendered; multitick remainder 1: transition frames ticking twice, see CONSISTENCY CHECKS)
+  SAVE DIR USED      : /media/sdcard/MINENANO_AUTO_DEBUG/runs/run_0004-20241003T000008/world
+  NORMAL SAVES       : untouched by construction: this build only ever resolved MINENANO_SAVE_DIR into its own sandbox, and the guard above aborts otherwise
+
+RUN CLOSED
+  finished          : 2024-10-03T00:13:25
+  duration          : 797.5 s (monotonic clock)
+  functional status : PASS
+  performance status: FAIL (profile AUTO)
+  overall status    : PASS (alias of functional)
+  output directory  : /media/sdcard/MINENANO_AUTO_DEBUG/runs/run_0004-20241003T000008
+  CONSISTENCY CHECKS (before manifest):
+    screenshots on disk == counters: 19 == 19 ok (+0 missed, honestly absent)
+    scenarios terminal: 13/13 ok
+    events total consistent: 51 ok
+    events file == counters == functional+1: 51 == 51 == 50+1 ok; final total 52 (+VALIDATION)
+    frames reconciled: tick 12605 over 12604 ticked + 31 nontick == device 12635 == rung sum 12635 ok (rendered 12635, multitick remainder 1)
+    errors subset of events: 0 of 51 ok
+    REPORT.txt present (23195 bytes) ok
+    summary.json present (9645 bytes) ok
+    SUMMARY.txt present (657 bytes) ok
+    environment.json present (1560 bytes) ok
+    scenarios.csv present (3324 bytes) ok
+    frames.csv present (1587 bytes) ok
+    streaming.csv present (894 bytes) ok
+    memory.csv present (738 bytes) ok
+    events.csv present (5830 bytes) ok
+    traversals.csv present (541 bytes) ok
+    resolution.csv present (335 bytes) ok
+    progress.txt present (340 bytes) ok
+    functional=PASS performance=FAIL profile=AUTO
+    validation: all consistency checks passed (19 screenshots, 13 scenarios)

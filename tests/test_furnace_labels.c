@@ -49,26 +49,36 @@ static int label_is(int slot, uint8_t id, const char *want) {
 }
 
 int main(void) {
-    /* --- INPUT: the four ids furnace_input_valid() accepts --------------- */
+    /* --- INPUT: the ids furnace_input_valid() accepts ------------------- */
     CHECK(label_is(SLOT_INPUT, BLOCK_IRON_ORE, "IRON ORE"));
     CHECK(label_is(SLOT_INPUT, BLOCK_GOLD_ORE, "GOLD ORE"));
     CHECK(label_is(SLOT_INPUT, BLOCK_SAND, "SAND"));
     CHECK(label_is(SLOT_INPUT, BLOCK_COBBLESTONE, "COBBLESTONE"));
+    CHECK(label_is(SLOT_INPUT, BLOCK_CACTUS, "CACTUS"));
+    CHECK(label_is(SLOT_INPUT, BLOCK_WOOD, "WOOD"));
+    CHECK(label_is(SLOT_INPUT, ITEM_PORK, "PORK"));
+    CHECK(label_is(SLOT_INPUT, ITEM_CLAY_BALL, "CLAY BALL"));
 
-    /* --- FUEL: the three ids furnace_fuel_ticks() pays for --------------
+    /* --- FUEL: the ids furnace_fuel_ticks() pays for --------------------
        Note 6: `furnace_fuel_ticks` tests BLOCK_PLANKS before ITEM_STICK and
        they are the same number, so the fuel slot's 6 is planks. The label has
        to agree with the logic that consumed the fuel, not with the enum that
        happens to share the value. */
     CHECK(label_is(SLOT_FUEL, ITEM_COAL, "COAL"));
+    CHECK(label_is(SLOT_FUEL, ITEM_CHARCOAL, "CHARCOAL"));
     CHECK(label_is(SLOT_FUEL, BLOCK_PLANKS, "PLANKS"));
     CHECK(label_is(SLOT_FUEL, BLOCK_WOOD, "WOOD"));
+    CHECK(label_is(SLOT_FUEL, ITEM_LAVA_BUCKET, "LAVA BKT"));
 
-    /* --- OUTPUT: the four ids the smelt switch produces ---------------- */
+    /* --- OUTPUT: the ids the smelt switch produces --------------------- */
     CHECK(label_is(SLOT_OUTPUT, ITEM_IRON_INGOT, "IRON"));
     CHECK(label_is(SLOT_OUTPUT, ITEM_GOLD_INGOT, "GOLD"));
     CHECK(label_is(SLOT_OUTPUT, BLOCK_GLASS, "GLASS"));
     CHECK(label_is(SLOT_OUTPUT, BLOCK_STONE, "STONE"));
+    CHECK(label_is(SLOT_OUTPUT, ITEM_COOKED_PORK, "COOKED PK"));
+    CHECK(label_is(SLOT_OUTPUT, ITEM_BRICK, "BRICK"));
+    CHECK(label_is(SLOT_OUTPUT, ITEM_CHARCOAL, "CHARCOAL"));
+    CHECK(label_is(SLOT_OUTPUT, ITEM_CACTUS_GREEN, "CACTUS GRN"));
 
     /* --- The four ids that used to collide, stated on their own --------
        The bug was precisely that these four shared one label. Asserting the

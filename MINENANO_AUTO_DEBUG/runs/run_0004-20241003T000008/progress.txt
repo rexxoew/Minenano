@@ -1,0 +1,15 @@
+run=run_0004-20241003T000008
+updated=2024-10-03T00:13:25
+state=FINALIZE
+last_scenario=FINALIZE
+last_status=PASS
+functional=PASS
+performance=FAIL
+overall=PASS
+res_profile=AUTO
+frames=12605
+rendered_frames=12635
+errors_unexpected=0
+events=50
+events_functional=0
+world_dir=/media/sdcard/MINENANO_AUTO_DEBUG/runs/run_0004-20241003T000008/world

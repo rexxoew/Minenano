@@ -12,6 +12,75 @@
 } while (0)
 
 int main(void) {
+    /* The vocabulary is pinned: breakout, place, step, hurt, craft, pickup
+       (6) + 4 break + 4 step material variants (8) + explode, shoot,
+       mob-hurt (3) + splash, portal, fuse (3) = 20. A new event without a
+       buffer is a crash, so the count failing here means the tables above
+       drifted. */
+    CHECK(MINENANO_SOUND_COUNT == 20);
+    CHECK(MINENANO_SOUND_SPLASH == 17);
+    CHECK(MINENANO_SOUND_PORTAL == 18);
+    CHECK(MINENANO_SOUND_FUSE == 19);
+#ifdef MINENANO_TESTING
+    /* 16 kHz budget: every duration derives from the rate, so the lengths
+       are pinned as rate fractions, not magic numbers. */
+    CHECK(minenano_audio_test_rate() == 16000);
+    const int rate = minenano_audio_test_rate();
+    CHECK(minenano_audio_test_len(MINENANO_SOUND_BREAK) == rate / 10);
+    CHECK(minenano_audio_test_len(MINENANO_SOUND_PLACE) == rate * 3 / 50);
+    CHECK(minenano_audio_test_len(MINENANO_SOUND_STEP) == rate / 20);
+    CHECK(minenano_audio_test_len(MINENANO_SOUND_HURT) == rate * 13 / 100);
+    CHECK(minenano_audio_test_len(MINENANO_SOUND_CRAFT) ==
+          rate * 7 / 100 + rate * 9 / 100);
+    CHECK(minenano_audio_test_len(MINENANO_SOUND_PICKUP) == rate * 6 / 100);
+    CHECK(minenano_audio_test_len(MINENANO_SOUND_EXPLODE) == rate * 4 / 10);
+    CHECK(minenano_audio_test_len(MINENANO_SOUND_SHOOT) == rate / 20);
+    CHECK(minenano_audio_test_len(MINENANO_SOUND_MOB_HURT) == rate * 12 / 100);
+    CHECK(minenano_audio_test_len(MINENANO_SOUND_SPLASH) == rate / 4);
+    CHECK(minenano_audio_test_len(MINENANO_SOUND_PORTAL) == rate * 45 / 100);
+    CHECK(minenano_audio_test_len(MINENANO_SOUND_FUSE) == rate / 2);
+    CHECK(minenano_audio_test_len(-1) == -1);
+    CHECK(minenano_audio_test_len(MINENANO_SOUND_COUNT) == -1);
+    CHECK(minenano_audio_test_data(-1) == 0);
+    CHECK(minenano_audio_test_data(MINENANO_SOUND_COUNT) == 0);
+    /* The bakes are deterministic (fixed phase, fixed noise seed): fill
+       twice and every byte must match. */
+    minenano_audio_test_fill();
+    unsigned first_sum = 0;
+    for (int sound = 0; sound < MINENANO_SOUND_COUNT; ++sound) {
+        const int n = minenano_audio_test_len(sound);
+        const unsigned char *data = minenano_audio_test_data(sound);
+        CHECK(n > 0);
+        CHECK(data != 0);
+        for (int i = 0; i < n; ++i) first_sum = first_sum * 31u + data[i];
+    }
+    minenano_audio_test_fill();
+    unsigned second_sum = 0;
+    for (int sound = 0; sound < MINENANO_SOUND_COUNT; ++sound) {
+        const int n = minenano_audio_test_len(sound);
+        const unsigned char *data = minenano_audio_test_data(sound);
+        for (int i = 0; i < n; ++i) second_sum = second_sum * 31u + data[i];
+    }
+    CHECK(first_sum == second_sum);
+    /* Every voice is click-free (edges at exactly 128), never clips, and
+       never bakes silence. */
+    for (int sound = 0; sound < MINENANO_SOUND_COUNT; ++sound) {
+        const int n = minenano_audio_test_len(sound);
+        const unsigned char *data = minenano_audio_test_data(sound);
+        CHECK(data[0] == 128);
+        CHECK(data[n - 1] == 128);
+        int loud = 0;
+        for (int i = 0; i < n; ++i) {
+            CHECK(data[i] >= 1 && data[i] <= 254);
+            const int dev = (int)data[i] - 128;
+            if (dev < -6 || dev > 6) ++loud;
+        }
+        CHECK(loud * 20 >= n);
+    }
+#else
+    /* Without MINENANO_TESTING the fill inspection does not exist; the
+       contract checks below still run. */
+#endif
     /* Silent by default: init alone must never open the device. */
     minenano_audio_init();
     minenano_audio_init();
@@ -25,6 +94,17 @@ int main(void) {
     minenano_audio_event(MINENANO_SOUND_COUNT);
     minenano_audio_event(999);
 
+    /* Volume-scaled events obey the same contract: full, halved, muted,
+       and out of range, all silent without a device. */
+    for (int sound = 0; sound < MINENANO_SOUND_COUNT; ++sound) {
+        minenano_audio_event_vol(sound, 255u);
+        minenano_audio_event_vol(sound, 128u);
+        minenano_audio_event_vol(sound, 0u);
+    }
+    minenano_audio_event_vol(-1, 255u);
+    minenano_audio_event_vol(MINENANO_SOUND_COUNT, 255u);
+    minenano_audio_event_vol(999, 100u);
+
     /* Enabling is idempotent and best-effort: with no /dev/dsp the driver
        stays silent instead of failing. */
     minenano_audio_set_enabled(1);
@@ -34,6 +114,8 @@ int main(void) {
 
     for (int sound = 0; sound < MINENANO_SOUND_COUNT; ++sound) {
         for (int i = 0; i < 500; ++i) minenano_audio_event(sound);
+        minenano_audio_event_vol(sound, 255u);
+        minenano_audio_event_vol(sound, 0u);
     }
     minenano_audio_event(-1);
     minenano_audio_event(MINENANO_SOUND_COUNT);

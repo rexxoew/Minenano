@@ -11,6 +11,19 @@
    model pixel lands where the same math would put a billboard pixel. */
 
 #define MOB_NEAR_PLANE 0.25f
+/* The world's per-pixel ray is dir = fw + rt*Sx + up*Sy with Sx,Sy in [-1,1]
+   (voxel_renderer.c:7220-7250), and its rt/up carry the 0.68 — so a world
+   point whose coordinates against the UNIT basis are (a, b, c) lands at
+       px = half_w + (a/c) * (half_w / 0.68).
+   MobCam's rt/up carry that same 0.68, so the model sees a' = 0.68*a and the
+   inverse becomes px = half_w + (a'/c) * (half_w / 0.68^2): the tangent has
+   to be divided out twice, once for the basis and once for the focal. The
+   model used half_w/half_h straight, which put every mob at 0.46 of its
+   screen size and pulled it toward the frame centre — the floating-sprite
+   look (measured: a sheep's feet sat 92 rows above the ground it stood on).
+   Same bug, same factor, in the break-particle overlay. */
+#define MOB_FOV_TAN 0.68f
+#define MOB_FOCAL_SCALE (MOB_FOV_TAN * MOB_FOV_TAN)
 #define MOB_MAX_FACES 96
 #define MOB_MODEL_MAX_PARTS 16
 
@@ -67,6 +80,17 @@ static const float MOB_SWING[8] = {0.0f, 0.25f,  0.35f,  0.25f,
 #define SPIDER_HEAD 0x2e231eu
 #define SPIDER_EYES 0xd8443cu
 #define SPIDER_LEGS 0x2a201cu
+#define GHAST_BODY 0xe8e8e0u
+#define GHAST_DARK 0xb8b8a8u
+#define GHAST_EYES 0x2a2a2au
+#define PIGMAN_SKIN 0xd8a080u
+#define PIGMAN_SHIRT 0x3a6e8cu
+#define PIGMAN_PANTS 0x5a4a6bu
+#define PIGMAN_EYES 0x2a2028u
+#define PIGMAN_SWORD 0xe8c832u
+#define SLIME_BODY 0x6fc46fu
+#define SLIME_CORE 0x3f9f3fu
+#define SLIME_EYES 0x1a2a1au
 
 typedef struct {
     float minx, miny, minz, maxx, maxy, maxz;
@@ -78,12 +102,18 @@ typedef struct {
 typedef struct {
     float wx, wy, wz;
     float cx, cy, cz;
+    float lx, ly, lz; /* part-space corner (post-swing, pre-yaw): stable UVs */
 } Vert;
 
 typedef struct {
     float cx[4], cy[4], cz[4];
     float depth;
     uint32_t color;
+    /* Textured faces carry their tile seed, per-corner UVs and the float
+       shade; flat faces (details, hurt flash) use color only. */
+    uint32_t tex;
+    float u[4], v[4];
+    float shade;
 } Face;
 
 static int stat_boxes, stat_faces, stat_pixels;
@@ -313,6 +343,94 @@ static int build_spider(Part *parts, float swing) {
     return n;
 }
 
+/* Ghast: a wailing 3.2-cube with four dangling strands. Faces +z; the eyes
+   and the mouth plate stay flat (detail cubes at 2-3 px). */
+static int build_ghast(Part *parts, float swing) {
+    int n = 0;
+    (void)swing;
+    parts[n++] =
+        (Part){-1.60f, 0.40f, -1.60f, 1.60f, 3.60f, 1.60f, 0, 0, 0, 0,
+               GHAST_BODY};
+    parts[n++] =
+        (Part){-0.90f, 2.30f, 1.60f, -0.30f, 2.90f, 1.72f, 0, 0, 0, 0,
+               GHAST_EYES};
+    parts[n++] =
+        (Part){0.30f, 2.30f, 1.60f, 0.90f, 2.90f, 1.72f, 0, 0, 0, 0,
+               GHAST_EYES};
+    parts[n++] =
+        (Part){-0.45f, 1.55f, 1.60f, 0.45f, 2.05f, 1.72f, 0, 0, 0, 0,
+               GHAST_EYES};
+    const float tx[4] = {-1.10f, -0.40f, 0.40f, 1.10f};
+    for (int i = 0; i < 4; ++i)
+        parts[n++] = (Part){tx[i] - 0.14f, 0.0f, -0.14f, tx[i] + 0.14f,
+                            0.60f, 0.14f, 0, 0, 0, 0, GHAST_DARK};
+    return n;
+}
+
+/* Slime: a translucent-looking cube with a darker core and two eyes on the
+   +z face. `half` is the half-width (0.3 small, 0.6 big); the hop squash the
+   era loved is simplified away — the body slides. Faces +z. */
+static int build_slime(Part *parts, float swing, float half) {
+    int n = 0;
+    (void)swing;
+    const float h = half * 2.0f;
+    parts[n++] = (Part){-half, 0.0f, -half, half, h, half, 0, 0, 0, 0,
+                        SLIME_BODY};
+    const float c = half * 0.6f;
+    parts[n++] = (Part){-c, half * 0.4f, -c, c, h - half * 0.2f, c, 0, 0, 0,
+                        0, SLIME_CORE};
+    const float ey = h * 0.62f;
+    const float ex = half * 0.38f;
+    parts[n++] = (Part){-ex - half * 0.08f, ey, half + 0.005f,
+                        -ex + half * 0.08f, ey + half * 0.16f, half + 0.02f,
+                        0, 0, 0, 0, SLIME_EYES};
+    parts[n++] = (Part){ex - half * 0.08f, ey, half + 0.005f,
+                        ex + half * 0.08f, ey + half * 0.16f, half + 0.02f,
+                        0, 0, 0, 0, SLIME_EYES};
+    return n;
+}
+
+/* Zombie pigman: the zombie's frame with a snout, and a gold sword held in
+   the right fist (flat: a 0.06-thin glint, not a hide). */
+static int build_pigman(Part *parts, float swing, int attacking) {
+    int n = 0;
+    parts[n++] =
+        (Part){-0.24f, 0.0f, -0.14f, -0.03f, 0.85f, 0.14f, -0.135f, 0.85f,
+               0, swing, PIGMAN_PANTS};
+    parts[n++] =
+        (Part){0.03f, 0.0f, -0.14f, 0.24f, 0.85f, 0.14f, 0.135f, 0.85f, 0,
+               -swing, PIGMAN_PANTS};
+    parts[n++] =
+        (Part){-0.26f, 0.85f, -0.14f, 0.26f, 1.45f, 0.14f, 0, 0, 0, 0,
+               PIGMAN_SHIRT};
+    const float arm_ang =
+        attacking ? ZOMBIE_ARM_ATTACK : (ZOMBIE_ARM_REST + swing * 0.5f);
+    parts[n++] =
+        (Part){-0.42f, 0.90f, -0.11f, -0.26f, 1.40f, 0.11f, -0.34f, 1.35f,
+               0, arm_ang, PIGMAN_SHIRT};
+    parts[n++] =
+        (Part){0.26f, 0.90f, -0.11f, 0.42f, 1.40f, 0.11f, 0.34f, 1.35f, 0,
+               attacking ? ZOMBIE_ARM_ATTACK : (ZOMBIE_ARM_REST - swing * 0.5f),
+               PIGMAN_SHIRT};
+    parts[n++] =
+        (Part){-0.19f, 1.45f, -0.17f, 0.19f, 1.80f, 0.17f, 0, 0, 0, 0,
+               PIGMAN_SKIN};
+    parts[n++] =
+        (Part){-0.08f, 1.52f, 0.17f, 0.08f, 1.64f, 0.26f, 0, 0, 0, 0,
+               PIGMAN_SKIN};
+    parts[n++] =
+        (Part){-0.13f, 1.60f, 0.17f, -0.05f, 1.70f, 0.25f, 0, 0, 0, 0,
+               PIGMAN_EYES};
+    parts[n++] =
+        (Part){0.05f, 1.60f, 0.17f, 0.13f, 1.70f, 0.25f, 0, 0, 0, 0,
+               PIGMAN_EYES};
+    /* Gold sword upright in the right fist. */
+    parts[n++] =
+        (Part){0.36f, 0.90f, 0.05f, 0.42f, 1.70f, 0.11f, 0, 0, 0, 0,
+               PIGMAN_SWORD};
+    return n;
+}
+
 void mob_model_bounds(uint8_t kind, float *min_x, float *min_y,
                       float *min_z, float *max_x, float *max_y,
                       float *max_z) {
@@ -330,6 +448,10 @@ void mob_model_bounds(uint8_t kind, float *min_x, float *min_y,
         {-0.32f, 0.0f, -0.35f, 0.32f, 1.25f, 0.56f}, /* COW */
         {-0.18f, 0.0f, -0.18f, 0.18f, 0.65f, 0.26f}, /* CHICKEN */
         {-0.71f, 0.0f, -0.55f, 0.71f, 0.85f, 0.51f}, /* SPIDER */
+        {-1.60f, 0.0f, -1.60f, 1.60f, 3.60f, 1.60f}, /* GHAST */
+        {-0.42f, 0.0f, -0.17f, 0.48f, 1.80f, 0.47f}, /* PIGMAN */
+        {-0.30f, 0.0f, -0.30f, 0.30f, 0.60f, 0.32f}, /* SLIME_SMALL */
+        {-0.60f, 0.0f, -0.60f, 0.60f, 1.20f, 0.62f}, /* SLIME_BIG */
     };
     const float *b =
         bounds[kind < MOB_KIND_COUNT ? kind : MOB_KIND_NONE];
@@ -391,6 +513,68 @@ static int clip_near(float in_out[8][3]) {
     return m;
 }
 
+/* Mob skin tiles, procedural and deterministic: an 8x8 two-tone noise over
+   the part's base colour, stretched per face like the block shader stretches
+   a tile over a shape-box face. No atlas, no pipeline, no save state: the
+   texel is a pure function of (seed, tx, ty), so every frame and every device
+   paints the same hide. Seed 0 (eyes, mouths, beaks, combs, noses) stays
+   flat: detail cubes read better solid at 2-3 px. */
+static uint32_t mob_tile_for(uint32_t color) {
+    /* Detail cubes read better solid at 2-3 px. Values repeat across kinds
+       (every eye is dark), so this is an if-chain, not a switch. */
+    if (color == PIG_EYES || color == SHEEP_EYES || color == ZOMBIE_EYES ||
+        color == CREEPER_FACE || color == SKELETON_EYES ||
+        color == COW_EYES || color == COW_NOSE || color == CHICKEN_EYES ||
+        color == CHICKEN_BEAK || color == CHICKEN_COMB ||
+        color == SPIDER_EYES || color == GHAST_EYES ||
+        color == PIGMAN_EYES || color == PIGMAN_SWORD || color == SLIME_EYES)
+        return 0;
+    return color;
+}
+
+/* One texel of the procedural hide, shaded. Tones: 5/8 base, 2/8 pressed
+   (x0.90), 1/8 speckle (x0.78) — hide grain, not confetti. The tone index
+   per texel is cached per seed (the palette is ~20 colours, computed once);
+   shading is per face, so the raster preshades one 8x8 per face and the
+   inner loop is a fetch plus a store. */
+static const uint8_t *mob_tone_tile(uint32_t seed) {
+    /* Single-threaded renderer: one tiny cache, no locks. Deep-suite
+       parallelism is process-level, so no sharing. */
+    static uint32_t cache_seed[24];
+    static uint8_t cache_tone[24][64];
+    static int cache_n = 0;
+    for (int i = 0; i < cache_n; ++i)
+        if (cache_seed[i] == seed) return cache_tone[i];
+    if (cache_n >= 24) return NULL;
+    const int slot = cache_n++;
+    cache_seed[slot] = seed;
+    for (int ty = 0; ty < 8; ++ty) {
+        for (int tx = 0; tx < 8; ++tx) {
+            uint32_t h = (uint32_t)(tx * 73 + ty * 149) ^
+                         (seed * 0x9e3779b1u);
+            h ^= h >> 13;
+            h *= 0x5bd1e995u;
+            h ^= h >> 15;
+            const unsigned pick = h & 7u;
+            cache_tone[slot][ty * 8 + tx] =
+                (uint8_t)(pick >= 5u ? (pick == 7u ? 2u : 1u) : 0u);
+        }
+    }
+    return cache_tone[slot];
+}
+
+static uint32_t mob_shaded_texel(uint32_t seed, unsigned tone, float shade) {
+    static const float TONE_MUL[3] = {1.0f, 0.90f, 0.78f};
+    const float mul = shade * TONE_MUL[tone > 2u ? 2u : tone];
+    float r = (float)((seed >> 16) & 255u) * mul;
+    float g = (float)((seed >> 8) & 255u) * mul;
+    float b = (float)(seed & 255u) * mul;
+    if (r > 255.0f) r = 255.0f;
+    if (g > 255.0f) g = 255.0f;
+    if (b > 255.0f) b = 255.0f;
+    return ((uint32_t)r << 16) | ((uint32_t)g << 8) | (uint32_t)b;
+}
+
 static void fill_tri(uint32_t *target, int w, int h, int x0, int y0, int x1,
                      int y1, int x2, int y2, uint32_t color, int *npix) {
     int minx = x0, maxx = x0, miny = y0, maxy = y0;
@@ -424,6 +608,55 @@ static void fill_tri(uint32_t *target, int w, int h, int x0, int y0, int x1,
     }
 }
 
+/* Textured triangle: same integer coverage as fill_tri (same edge math, so
+   geometry is untouched — only the colour varies), with float barycentrics
+   for the UVs. One 8x8 procedural hide per face,nearest texel, shade
+   multiplied. */
+static void fill_tri_textured(uint32_t *target, int w, int h, int x0, int y0,
+                              int x1, int y1, int x2, int y2, float u0,
+                              float v0, float u1, float v1, float u2,
+                              float v2, const uint32_t *tile, int *npix) {
+    int minx = x0, maxx = x0, miny = y0, maxy = y0;
+    if (x1 < minx) minx = x1;
+    if (x1 > maxx) maxx = x1;
+    if (x2 < minx) minx = x2;
+    if (x2 > maxx) maxx = x2;
+    if (y1 < miny) miny = y1;
+    if (y1 > maxy) maxy = y1;
+    if (y2 < miny) miny = y2;
+    if (y2 > maxy) maxy = y2;
+    if (minx < 0) minx = 0;
+    if (miny < 0) miny = 0;
+    if (maxx >= w) maxx = w - 1;
+    if (maxy >= h) maxy = h - 1;
+    if (minx > maxx || miny > maxy) return;
+    const int area =
+        (x1 - x0) * (y2 - y0) - (x2 - x0) * (y1 - y0);
+    if (area == 0) return;
+    const float inv_area = 1.0f / (float)area;
+    for (int y = miny; y <= maxy; ++y) {
+        for (int x = minx; x <= maxx; ++x) {
+            const int w0 = (x1 - x0) * (y - y0) - (x - x0) * (y1 - y0);
+            const int w1 = (x2 - x1) * (y - y1) - (x - x1) * (y2 - y1);
+            const int w2 = (x0 - x2) * (y - y2) - (x - x2) * (y0 - y2);
+            if ((w0 >= 0 && w1 >= 0 && w2 >= 0) ||
+                (w0 <= 0 && w1 <= 0 && w2 <= 0)) {
+                const float a0 = (float)w0 * inv_area;
+                const float a1 = (float)w1 * inv_area;
+                const float a2 = (float)w2 * inv_area;
+                float uu = a0 * u0 + a1 * u1 + a2 * u2;
+                float vv = a0 * v0 + a1 * v1 + a2 * v2;
+                int txx = (int)(uu * 8.0f);
+                int tyy = (int)(vv * 8.0f);
+                if ((unsigned)txx > 7u) txx = txx < 0 ? 0 : 7;
+                if ((unsigned)tyy > 7u) tyy = tyy < 0 ? 0 : 7;
+                target[(size_t)y * w + x] = tile[(size_t)tyy * 8 + (size_t)txx];
+                ++*npix;
+            }
+        }
+    }
+}
+
 #ifdef MINENANO_MOB_PROFILE
 #error "MINENANO_MOB_PROFILE is retired: use mob_model_profile_enable()."
 #endif
@@ -437,6 +670,10 @@ void mob_model_draw(uint32_t *target, int w, int h, const MobCam *cam,
     const float center_depth =
         dx0 * cam->fw_x + dy0 * cam->fw_y + dz0 * cam->fw_z;
     if (center_depth <= 0.5f || center_depth > max_depth) return;
+    /* px per unit of the basis the caller passed — see MOB_FOCAL_SCALE: the
+       0.68 is in rt/up already, so it comes out twice. */
+    const float focal_w = cam->half_w / MOB_FOCAL_SCALE;
+    const float focal_h = cam->half_h / MOB_FOCAL_SCALE;
     /* Frustum pre-check: skip the whole model when its bounding sphere
        projects fully off-screen. */
     {
@@ -444,9 +681,9 @@ void mob_model_draw(uint32_t *target, int w, int h, const MobCam *cam,
         const float uu =
             dx0 * cam->up_x + dy0 * cam->up_y + dz0 * cam->up_z;
         const float rad =
-            (mob->height * 0.68f * cam->half_h / center_depth) * 0.75f + 4.0f;
-        const float sx = cam->half_w + (rr / center_depth) * cam->half_w;
-        const float sy = cam->half_h - (uu / center_depth) * cam->half_h;
+            (mob->height * focal_h / center_depth) * 0.75f + 4.0f;
+        const float sx = cam->half_w + (rr / center_depth) * focal_w;
+        const float sy = cam->half_h - (uu / center_depth) * focal_h;
         if (sx < -rad || sx > cam->half_w * 2.0f + rad || sy < -rad ||
             sy > cam->half_h * 2.0f + rad)
             return;
@@ -478,6 +715,14 @@ void mob_model_draw(uint32_t *target, int w, int h, const MobCam *cam,
         part_count = build_chicken(parts, swing);
     else if (mob->kind == MOB_KIND_SPIDER)
         part_count = build_spider(parts, swing);
+    else if (mob->kind == MOB_KIND_GHAST)
+        part_count = build_ghast(parts, swing);
+    else if (mob->kind == MOB_KIND_ZOMBIE_PIGMAN)
+        part_count = build_pigman(parts, swing, attacking);
+    else if (mob->kind == MOB_KIND_SLIME_SMALL)
+        part_count = build_slime(parts, swing, 0.3f);
+    else if (mob->kind == MOB_KIND_SLIME_BIG)
+        part_count = build_slime(parts, swing, 0.6f);
     else
         return;
     const float cos_y = cosf(mob->yaw);
@@ -519,6 +764,9 @@ void mob_model_draw(uint32_t *target, int w, int h, const MobCam *cam,
             v[i].wx = wx;
             v[i].wy = wy;
             v[i].wz = wz;
+            v[i].lx = x;
+            v[i].ly = y;
+            v[i].lz = z;
             v[i].cx = ox * cam->rt_x + oz * cam->rt_z;
             v[i].cy = ox * cam->up_x + oy * cam->up_y + oz * cam->up_z;
             v[i].cz = ox * cam->fw_x + oy * cam->fw_y + oz * cam->fw_z;
@@ -561,8 +809,44 @@ void mob_model_draw(uint32_t *target, int w, int h, const MobCam *cam,
                 dst->cz[k] = vv->cz;
             }
             dst->depth = pcz * 0.25f;
+            /* Face-local UVs from part-space corners: the two spanning
+               components normalized by the part's own extent, so the hide
+               sticks to the box under any yaw or swing. */
+            {
+                const int ax = nx != 0.0f ? 0 : (ny != 0.0f ? 1 : 2);
+                for (int k = 0; k < 4; ++k) {
+                    const Vert *vv = &v[FACE_IDX[f][k]];
+                    float cu, du, cv, dv, c0, c1;
+                    if (ax == 0) {
+                        c0 = vv->lz;
+                        c1 = vv->ly;
+                        du = pt->maxz - pt->minz;
+                        dv = pt->maxy - pt->miny;
+                        cu = du > 0.0f ? (c0 - pt->minz) / du : 0.0f;
+                        cv = dv > 0.0f ? (c1 - pt->miny) / dv : 0.0f;
+                    } else if (ax == 1) {
+                        c0 = vv->lx;
+                        c1 = vv->lz;
+                        du = pt->maxx - pt->minx;
+                        dv = pt->maxz - pt->minz;
+                        cu = du > 0.0f ? (c0 - pt->minx) / du : 0.0f;
+                        cv = dv > 0.0f ? (c1 - pt->minz) / dv : 0.0f;
+                    } else {
+                        c0 = vv->lx;
+                        c1 = vv->ly;
+                        du = pt->maxx - pt->minx;
+                        dv = pt->maxy - pt->miny;
+                        cu = du > 0.0f ? (c0 - pt->minx) / du : 0.0f;
+                        cv = dv > 0.0f ? (c1 - pt->miny) / dv : 0.0f;
+                    }
+                    dst->u[k] = cu < 0.0f ? 0.0f : (cu > 1.0f ? 1.0f : cu);
+                    dst->v[k] = cv < 0.0f ? 0.0f : (cv > 1.0f ? 1.0f : cv);
+                }
+            }
             if (hurt) {
                 dst->color = 0xffffffu;
+                dst->tex = 0;
+                dst->shade = 1.0f;
             } else {
                 float shade;
                 if (wny > 0.5f) {
@@ -580,6 +864,8 @@ void mob_model_draw(uint32_t *target, int w, int h, const MobCam *cam,
                         wnz * (cam_z - pwz) * il2;
                     shade = facing > 0.0f ? SHADE_FRONT : SHADE_SIDE;
                 }
+                dst->shade = shade;
+                dst->tex = mob_tile_for(pt->color);
                 dst->color = shade_rgb(pt->color, shade);
             }
             ++face_count;
@@ -614,13 +900,36 @@ void mob_model_draw(uint32_t *target, int w, int h, const MobCam *cam,
         for (int k = 0; k < n; ++k) {
             const float inv = 1.0f / poly[k][2];
             sx[k] = (int)floorf(cam->half_w +
-                                (poly[k][0] * inv) * cam->half_w + 0.5f);
+                                (poly[k][0] * inv) * focal_w + 0.5f);
             sy[k] = (int)floorf(cam->half_h -
-                                (poly[k][1] * inv) * cam->half_h + 0.5f);
+                                (poly[k][1] * inv) * focal_h + 0.5f);
         }
-        for (int k = 1; k + 1 < n; ++k)
-            fill_tri(target, w, h, sx[0], sy[0], sx[k], sy[k], sx[k + 1],
-                     sy[k + 1], faces[f].color, &pixels);
+        for (int k = 1; k + 1 < n; ++k) {
+            /* Textured only for intact quads: near-plane clipping rebuilds
+               positions without UVs, so a clipped face falls back to its
+               flat shade (extreme close-ups only). The tile is preshaded
+               once per face (64 texels); the inner loop is fetch+store. */
+            if (faces[f].tex != 0 && n == 4) {
+                const uint8_t *tones = mob_tone_tile(faces[f].tex);
+                uint32_t tile[64];
+                if (tones != NULL) {
+                    for (int t = 0; t < 64; ++t)
+                        tile[t] = mob_shaded_texel(faces[f].tex, tones[t],
+                                                   faces[f].shade);
+                } else {
+                    for (int t = 0; t < 64; ++t) tile[t] = faces[f].color;
+                }
+                const int i0 = 0, i1 = k, i2 = k + 1;
+                fill_tri_textured(target, w, h, sx[i0], sy[i0], sx[i1],
+                                  sy[i1], sx[i2], sy[i2], faces[f].u[i0],
+                                  faces[f].v[i0], faces[f].u[i1],
+                                  faces[f].v[i1], faces[f].u[i2],
+                                  faces[f].v[i2], tile, &pixels);
+            } else {
+                fill_tri(target, w, h, sx[0], sy[0], sx[k], sy[k], sx[k + 1],
+                         sy[k + 1], faces[f].color, &pixels);
+            }
+        }
     }
     if (prof_on) {
         prof_raster_ns += now_ns() - t2;

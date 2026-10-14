@@ -1,0 +1,11 @@
+MINENANO AUTO DEBUG VERSION - SHORT SUMMARY
+run        : run_0001-20241002T161517
+finished   : 2024-10-02T16:53:30
+OVERALL    : PASS
+scenarios  : 13 pass / 0 fail / 13 total
+startup_ms : 23786.9
+frames     : 12455
+errors     : 0 of 41 events
+screenshots: 18
+output     : /media/sdcard/MINENANO_AUTO_DEBUG/runs/run_0001-20241002T161517
+details    : REPORT.txt

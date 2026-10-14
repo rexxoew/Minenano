@@ -1,5 +1,329 @@
 # Changelog
 
+## MineNano Auto Debug Version — build autônoma de diagnóstico (2026-10-13, pré-release)
+
+Build separada e OPK próprio (`dist/minenano-autodebug.opk`, entrada
+`MineNano Auto Debug Version` no launcher, `Exec=minenano-autodebug`, ícone com
+moldura âmbar): ao ser iniciada ela roda sozinha uma bateria de 13 cenários pelo
+**caminho real do jogo** — `game_new_world`, `game_update` com palavras de
+input, o streaming do `main.c` (1 seção + catch-up de 2 andando), inventário e
+persistência via `game_save`/`game_load`/`game_set_block` —, mede ambiente,
+frame time (intervalo real medido na fronteira do frame, com sim/stream/render
+separados), holds, fila, idade, RSS e bytes residentes, tira screenshots em
+marcos (≤24 cena + ≤6 evento, 1 por tag, PNG truecolour de blocos deflate
+armazenados, ~173 KiB), escreve `REPORT.txt`/`SUMMARY.txt`/`summary.json`/
+`environment.json`/`scenarios.csv`/`frames.csv`/`streaming.csv`/`memory.csv`/
+`events.csv`/`traversals.csv`/`progress.txt`/`MANIFEST.txt` e termina sozinha.
+**Isolamento provado, não prometido:** o sandbox é criado antes da primeira
+resolução de `game_save_dir()` (que é lazy), `MINENANO_SAVE_DIR` aponta para
+`<base>/MINENANO_AUTO_DEBUG/runs/<id>/world`, e uma guarda de caminho (namespace
++ prefixo da execução) é reavaliada a cada passo destrutivo — o
+`tests/test_autodebug.c` planta um save de isca byte a byte e exige que ele
+continue idêntico depois da bateria. Cenário 09 roda no root da própria
+execução e em **cópias** em `fixtures/`: round trip real (esperando a coluna do
+jogador ficar READY), 8/8 seções legíveis no arquivo que o jogo escreveu,
+header corrompido→`CORRUPT`, registro ausente→`MISSING`, raiz impossível→
+`IO_ERROR`, e o que um host não injeta (cartão cheio, montagem RO) como
+`NOT VERIFIED`. Correções de instrumentação achadas por essa bateria: frame time
+publicava o passo nominal (16,67 ms em todo frame), `UNEXPECTED ERRORS` contava
+fixtures (532 → 0 reais), delta de telemetria estourava 2³² após um reload
+(agora piso + `telemetry_resets`), orçamento contado só em ticks deixava o
+cenário 09 girar, a fixture da volta de soak reaplicava a cada quadro, e as
+capturas repetiam a mesma cena até esgotar os 24 espaços (agora 1 por tag e ≤6
+por cenário). Gate de host em `tests/test_autodebug.c` (headless ~8 s, 51
+checks; `--render` ~3 min) no tier Deep do `run.ps1`/`run.sh`. Build:
+`build-autodebug.ps1`/`scripts/build-autodebug.sh`, empacote
+`build-opk-autodebug.*`/`scripts/build-opk-autodebug.sh`, verificação
+`verify-opk-autodebug.*`/`scripts/verify-opk-autodebug.sh` (que também falha se
+`dist/minenano.opk` mudar de hash). Tudo atrás de `#ifdef MINENANO_AUTO_DEBUG`:
+o binário ARM shipping reconstruído é **byte a byte idêntico** ao de antes das
+mudanças (`7e8686f9…`) e não contém nenhum marcador de diagnóstico. Aparelho:
+**NOT VERIFIED** (nenhuma medição física; inicialização do OPK, FPS, RSS, térmica
+e extração do cartão seguem sem prova).
+
+## Instrumentação, slide direcional e save de drops (2026-10-13, instrumentação)
+
+Telemetria de baixo custo (contadores inteiros no mundo: passos, seções,
+publicações, relights, erros por causa, latência pedido→pronto em passos,
+idade da fila; holds/blocos do gate; anel p95 de 128 frames + linha de
+streaming `LD/AGE/ERR` no overlay; overhead zero mensurável). Corpus
+`tests/traverse_bench.c` (boot, eixos, diagonal, strafe, revisita, pressão,
+entidades, inventário, combinado, soak, armazenamento) com CSV/JSON,
+invariantes de segurança por frame e `scripts/compare_bench.py`
+(PASS→FAIL com pisos anti-jitter). Achados com prova: slide destruía o
+lado −x/−z (janela zerada + dirty perdido; agora 1 coluna em toda direção),
+prefetch com viés travava a cauda (183 holds com janela cheia; agora
+centrado no jogador, 0 holds), save recusava load com drop morto abaixo do
+high-water (manifesto compacta vivos). Prova: benches A/B, `test_world`
+direcional, `test_persistence` D/E, `test_fall_death_respawn`, fast/deep
+verdes, ARM/OPK. Aparelho e QEMU: NOT VERIFIED.
+
+## Recuperação de falha de streaming + pausas por fase (2026-10-13, P1)
+
+Falha definitiva não cunha mais a janela: causa explícita (`GENERATE` /
+`STORAGE_READ` / `STORAGE_WRITE`), coluna estacionada pulada pelo picker,
+janela completa com buracos segurados pelo gate, `LOAD FAILED` distinto de
+`LOADING`, retries limitados (3, mesmos buffers), `world_clear_error` e
+despejo-e-retorno como recuperação, saída andando sem teleporte, save
+honesto com dirty preservado. Pausas dissecadas por fase no host
+(seção 0,26 ms sendo 96% geração; publicação 0,18; relight 0,08 em fase 2;
+slice LOD ~6 ms já fora dos frames com movimento): holds são vazão, não
+soluço — nenhuma mudança arquitetural sem número do aparelho (streaming
+congelado por recomendação). Prova: `tests/test_stream_recovery.c` (6/6,
+incluindo `r.0.1.mnr` corrompido de verdade) + fast/deep verdes + ARM/OPK.
+Aparelho: NOT VERIFIED (procedimento em `docs/CHUNK_STREAMING_AUDIT.md`
+§11).
+
+## Contrato da transição de chunks — holds, sufocamento residente, Beta 1.7.3 (2026-10-13)
+
+Caminhar para chunk não-pronto já segurava na borda (gate `loading_window`);
+a auditoria P0 reproduziu os dois furos laterais e fechou ambos sem mudar o
+streaming (1 seção 16³ por passo, janela 5×5, sem threads): o gate a pé agora
+checa a pegada 2×2 atual + 2×2 de destino (diagonal nunca arrasta um canto
+para o desconhecido); carrinho e barco seguram na borda não-pronta em vez de
+avançar — barco rápido estourava (`shatter`) na parede fantasma; sufocamento
+exige célula residente (olho no desconhecido não sangra mais). Queda segue
+`ceil(fall - 3)` como a era; sem invencibilidade paliativa (precipício real
+ainda cobra `ceil(6-3) = 3`). Prova: `tests/test_chunk_crossing.c` (17
+verificações: eixos, diagonal, caindo, precipício, espera indefinida, falha
+de geração, ida-e-volta, persistência da edição, bordas, sufocamento ±,
+barco/carrinho) — falha sem cada guarda, verde com elas — mais fast (299 s)
+e deep (593 s) inteiros verdes, ARMv7 e OPK verificados. Divergências
+deliberadas vs Beta 1.7.3 (ausente = parede, não ar; sem void; `READY` único):
+`docs/CHUNK_STREAMING_AUDIT.md`. Aparelho: NOT VERIFIED.
+
+## Paridade Beta — 105 receitas, mobs, redstone e veículos (2026-10-09)
+
+O maior lote de fidelidade desde a fundação: 25 receitas novas (ouro em
+ferramentas, tijolo, neve, papel/açúcar/livro/tigela/ensopado/bolo/maçã
+dourada, tintas, lã de corda, estante, tábuas de bétula/pinheiro, pistão e
+pistão grudento, carrinho e barco), dano de espada/mão da era (2/5/7/9/11),
+pão 5, porco cru 3 + cozido 8 no forno (mais argila→tijolo, tora→carvão,
+cacto→corante, carvão vegetal como combustível), argila→4 bolas, neve→bolas,
+gelo derrete, teia→cordão, grama→semente, arbusto→gravetos, maçã só de
+carvalho, muda 1/16, queda com `ceil`, andar 4,3, respawn no spawn mundial,
+porta de ferro que fecha, placas que sentem, repetidor clicável 1-4, fio com
+níveis 0-15, bloco musical na borda, lava/fogo/cacto/sufocamento queimando,
+nado segurado, escada, sneak (L+baixo), bolo por fatia, lã tingível,
+bola de neve que empurra, aranha neutra de dia, spawn em anel 24-128 com
+packs, creeper com defuse e perseguição acesa, fireball defletível, pigman
+que perdoa, slimes de pântano que dividem, danos de contato da era, mobs que
+flutuam, agricultura com luz/hidratação/pisoteio, chuva que apaga e trovoada
+que incendeia, neve que acumula e congela, fonte 2x2, carrinhos e barcos
+dirigíveis com trilho detector e casco que quebra. A mira voltou ao alcance
+cheio na diagonal (o DDA quebrava antes de testar a célula de entrada).
+Prova: suíte fast
+inteira verde (catálogo 105, fundição, veículos e mobs novos). Aparelho: NOT
+VERIFIED. Divergências deliberadas: sprint mantido, drops de ghast mantidos,
+sem pesca/moedas de masmorra, lã tingida perde a cor ao quebrar (como lajes).
+
+## Sensação Beta — dig-tick, splash, knockback, ambiente, HUD de ar/armadura (2026-10-09)
+
+Lote de feel sem custo de frame e sem mecânica nova: cavar dureza agora
+bate som a cada quatro lascas (a voz do material, na célula); entrar e sair
+da água chapinha uma vez por borda; golpe desloca o sobrevivente 0,45 bloco
+com pulinho (o morto fica onde caiu, o loot não anda); chuva chia a cada
+0,9 s, o trovão ronca a cada 13 s e o mob mais próximo a até 12 blocos rosna
+a cada 7 s — tudo com vozes existentes atenuadas por distância, nenhum
+sample e nenhum enum novo; cabeça submersa mostra 10 bolhas drenando com
+`air_timer`, armadura vestida mostra 4 placas douradas sobre os corações, e
+a mão aprofunda o golpe com o `mining_progress`. Metais do atlas viraram
+cubos com bevel e rebites e o TNT ganhou mottle (só bytes do atlas, 0 CPU
+de frame). Prova: `test_mobs` (recuo + pulo no sobrevivente), probe
+descartável (tick 0..3, bordas de splash, timers), gate fast inteiro verde.
+Aparelho: NOT VERIFIED.
+
+## TNT aceso + ouro fechando o catálogo — 80 receitas (2026-10-09)
+
+O catálogo passou de 75 para 80 sem inserir nada no meio: as cinco linhas
+entraram no fim da tabela e no fim do enum (as checagens de contagem do
+build continuam valendo). O ouro fecha os quatro materiais de armadura da
+era — elmo 5, peitoral 8, perneiras 7, botas 4, com defesa 2/5/3/1 e
+durabilidade 77/112/105/91 — e o TNT traz o bloco que estava
+colocável-mas-inerte desde o catálogo: pederneira acende o pavio de 4 s, a
+explosão esburaca como a do creeper e encadeia o TNT vizinho em vez de
+apagá-lo (a detonação removia o próprio bloco antes da varredura, sem o que
+o chain reacendia o centro em loop). Prova: `test_recipe_catalog` (80
+linhas) + `tests/test_tnt.c` (pavio, buraco, recusa sem segundo gasto,
+cancelamento ao minerar e chain) — 42 verificações, 0 falhas — mais o gate
+fast inteiro verde. Aparelho: NOT VERIFIED.
+
+## Receitas de conclusão — armaduras, redstone e abóbora-lanterna (2026-10-09)
+
+O catálogo passou de 65 para 75 receitas sem inserir nada no meio: as dez
+linhas entraram no fim da tabela e no fim do enum (as duas checagens de
+contagem do build continuam valendo). Couro e diamante ganharam o resto do
+conjunto — elmo 5, perneiras 7, botas 4, a mesma geometria que o ferro já
+usava — e os seis itens já existiam no rol com defesa e durabilidade
+próprias, então receita e item fecharam juntos. Entraram mais quatro blocos
+que o programa já implementa: dispensador (7 pedregulho + arco + pó),
+repetidor (3 pedra + 2 tocha de redstone + pó, com o pó entre as tochas e a
+pedra embaixo), trilho detector (6 ferro + placa de pedra + pó, ×6) e
+abóbora-lanterna (abóbora sobre tocha); nada inerte, nada de bloco novo.
+Toda a cadeia de ingredientes já era obtível no jogo (couro de vaca,
+diamante de minério, arco, placa de pedra, tocha de redstone, abóbora do
+mundo). Padrões e quantidades conferidos em referências publicadas
+(DigMinecraft; Wiki Beta 1.5 para o trilho detector, onde a receita entrou).
+Item 5 do roadmap — receitas restantes: fechado. Segue aberto, por depender
+de item/valor novo: armadura de ouro (4 itens + durabilidade Beta),
+TNT (bloco existe e não acende), bolo/livro/pintura (sem açúcar, papel ou
+item). Prova: `test_recipe_catalog` — 75 linhas contra o snapshot, 7495
+verificações, 0 falhas — mais o gate fast inteiro verde. Aparelho: NOT
+VERIFIED.
+
+## LOD2 ligado + LOD3/LOD4 derivadas + janela 7x7 (2026-10-09)
+
+O fallback distante saiu do protótipo: streaming fatiado (16 fatias de
+512 células por chunk), supressão da janela detalhada (prune, como o LOD1),
+e LOD2 só no tempo ocioso do LOD1 (nunca mais de 1 fatia/frame — sem
+regressão de streaming por construção). Derivação rápida só-alturas
+(pedra/ar/água, sem oráculo): fatia indetectável no host (era 20 ms),
+bytes provados idênticos ao caminho direto em 401408 células, silhueta
+inalterada (só o que o fog satura). LOD3 (densa) e LOD4 (cantos) como
+derivação pura + walker com orçamentos 64/16 atrás de switch default OFF
+(medido 79,5k células/~350 ms na cena `far` por pixels que o fog satura —
+vira reserva testada, não custo). Renderer default ON (harnesses sem cache
+seguem byte-idênticos). Prova: `test_lod2` (fatia/prune/oráculo),
+`test_lod34`, equivalência restart/early em 777600 raios, 0 mismatch,
+`lod2_image` sem violações. Janela 7x7 como switch de compilação
+(`MINENANO_WIDE_WINDOW`) + A/B em `docs/WINDOW77_AB_REPORT.md`: 49/49
+residente, saves idênticos, prune 40/9; default segue 5x5 (o flip espera o
+aparelho). Aparelho: NOT VERIFIED (frame +2 ms host na pior cena).
+
+## Nether ligado — rede de portais, lágrima, barganha, fortalezas (2026-10-09)
+
+Travessia virou rede: `PortalLink[16]` emparelha cada portal do overworld
+com seu gêmeo (dedupe por célula, farthest-replace cheio, cauda
+append-only no manifesto — sem bump de versão), a chegada adota um frame
+aceso num raio de 16 antes de construir, e o pouso conta portal como
+respirável (antes subia para o telhado do frame e a volta nunca
+reacendia). Ghast larga 0-2 sulphur + 0-1 `ITEM_GHAST_TEAR` (nomeado,
+estocável, come 6); pigman calmo troca 1 ouro em mão por 6 linhas de
+pagamento (nunca ouro; irado não troca; `STATUS_BARTERED`); ouro entrou em
+`game_item_is_hand_item`. `BLOCK_NETHER_BRICK` (Beta 112, tile 45, dureza
+2.5, picareta de madeira) + ruínas de fortaleza em 1/8 dos chunks (deck,
+muralhas, lampiões, pilares, pátio — só sobrescreve ar); geração v109→v110.
+Prova: `tests/test_nether.c` (link registra/atualiza/reutiliza/adota/duplica,
+barganha calma/irada, lágrima, ruína determinística, cauda com 2 links).
+Aparelho: NOT VERIFIED.
+
+## Áudio 16 kHz — vozes harmônicas + 3 eventos (2026-10-09)
+
+`MINENANO_AUDIO_RATE` 8→16 kHz; o beeper quadrado virou síntese
+determinística (tom harmônico com glide + ruído filtrado de seed fixo,
+envelope sem clique), mesmos call sites e mesmo orçamento de vozes.
+Vocabulário 17→20, pinado no `test_audio`: `SPLASH` (balde enche/derrama
+água), `PORTAL` (chegada da travessia) e `FUSE` (pavio do creeper via
+`MobFuseFn` novo no observer, posicional como `SHOOT`). Fills
+compartilhados entre plataformas e verificados no host
+(`MINENANO_TESTING`: durações, determinismo, bordas em 128, sem clip,
+nunca silêncio). `.bss` ~46 KiB. `run.sh`: `test_audio`/`test_mobs`/
+`test_farming` voltaram a linkar só o que exercem (`world_sim.c` chama
+`game.c` e quebrava o link direto). Amostras gravadas seguem abertas;
+aparelho: NOT VERIFIED.
+
+## Lote catálogo — FUTURE_ADDITIONS zerado menos fora-de-escopo (2026-10-08)
+
+Tudo do catalogo que nao era explicitamente fora de escopo (fome 1.8,
+multiplayer, renderer GPU/SIMD, bebe/estacao, bau em donkey) foi feito,
+medido ou avaliado com numero. Suite fast + Deep verdes, ARM + OPK
+verificados (`4181a3cc`).
+
+**Sobrevivencia (A)**
+- **Bau duplo.** Dois baus lado a lado abrem 36 slots (18+18) + pool, mesmo
+  cursor e mesmos verbos; cada metade persiste no proprio registro, quebrar
+  uma metade guarda a outra.
+- **Durabilidade de armadura.** Peca gasta 1 por golpe (tabela da era),
+  quebra com aviso, troca preserva o restante sem fundir, persiste no save
+  (append sem bump de versao).
+- **Pederneira (flint-and-steel).** Item novo + receita (silex + ferro);
+  acende fogo na mira (consome 1) e o gancho do portal (`try_portal_ignite`)
+  para a etapa do Nether.
+- **Repetidor como atraso.** 2 batches de atraso nas duas bordas, com
+  contagem no meta; entrada le fontes e fios sustentados por outrem (sem
+  latch), repetidores vizinhos nao contam.
+- **Porta/pistao/dispenser.** Porta de madeira alterna na mao, ambas no fio
+  (ferro so no fio); pistao empurra 1 bloco (grudento puxa de volta, sem
+  corrente); dispenser com 9 slots, UI propria, dispara flecha/balde/item na
+  borda de subida, persiste e derrama ao quebrar.
+- **Balde de lava na fornalha.** 20000 ticks, o balde vazio volta ao pool.
+- **Flecha cravada volta.** O teste do arco agora prova a coleta (a
+  conversao em item ja existia; faltava a prova).
+
+**Desempenho (B).** Corte vertical: prototipo medido e recusado (+15-23%
+mais lento, 4760 px de divergencia, zero skips); pool esgotado per
+reprofile (99,3% outband) — direcao e baratear inspecoes. Hitch: streaming
+limitado no host (p95 8 ms, max 28 ms em 1 chamada) com o desenho atual
+(1+2 catch-up + conserve); corte por wall-clock estacionado sem numero do
+Nano.
+
+**Visual (C).** Formas parciais ja desenhavam certo (FASE shapes) — linha
+aposentada e blindada com `shapes_image_gate` na suite. Mobs com textura:
+hide procedural 8x8 por parte (gate de grao, raster ~15-35 us). Post-fog
+cap decidido e embarcado (ON). Agua/LONG: sem referencia/aparelho, nada a
+codificar — registrado.
+
+**Audio (D).** `EXPLODE` (creeper), `SHOOT` (arco/esqueleto/dispenser),
+`MOB_HURT` (corpo-a-corpo + flechada); distancia por volume (cheio ate 8,
+mudo alem de 24); vocabulario pinado em 17. Amostras reais seguem
+pendentes (precisam de gravacao).
+
+**Entidades (E).** BFS limitado para CHASE cego (grade 21x21, 12 waypoints,
+teste do bolso-U); spawn por luz (hostis <=7, animais >=9) e pasto (sem
+deserto/oceano/gelo/montanha) + queima solar por skylight; areia/cascalho
+caem como entidade animada (mini-cubo com oclusao, pousa ou dropa, flush no
+save); dano de queda em mobs (graca de 3, com loot na morte).
+
+**Infra (F).** Hitch edit→commit revalidado (edit ~= controle). `run.sh`
+com tiers (default fast, `DEEP=1`/`AUDIT=1`) + job Deep no CI (semanal +
+manual); PR segue so fast.
+
+**Nether.** Moldura 4x5 + pederneira acende 2x3; travessia de 4 s a 8:1 com
+plataforma de chegada; geracao propria (bedrock/lagos de lava/areia das
+almas/glowstone, versao 109); Ghast voador com fireball + Pigman neutro com
+alerta em bando; ceu/nevoeiro vermelhos; save com dimensao + retorno.
+Prova: `tests/test_nether.c`. Aparelho: NOT VERIFIED (tudo aqui e host).
+
+## Mob 3D — correção de projeção, contato com o chão, oclusão e partículas (2026-10-08)
+
+Fechamento do pipeline 3D (Etapas 5–8): sem billboard, sem redesenho, sem
+sistema gráfico novo. O que mudou, com prova:
+
+- **Escala de projeção corrigida** (`src/renderer/mob_model.c`: `MOB_FOV_TAN`,
+  `MOB_FOCAL_SCALE`). A base rt/up da câmera já carrega o fator 0.68, então a
+  focal correta é `half/(0.68²)`; o modelo usava `half` direto e desenhava
+  todo mob a 0.46 do tamanho real, puxado para o centro do quadro (sprite
+  flutuante: pés da ovelha 92 linhas acima do chão). Mesmo fator aplicado em
+  `draw_break_particles` — o entulho agora sai do bloco minerado, não de um
+  ponto puxado ao centro.
+- **Contato com o chão com gate** (`tests/mob3d_scene.c`:
+  `ground_contact_ok()`): o pé projetado é comparado com a projeção do mundo
+  (±1 px). O bug acima falharia aqui em vez de embarcar.
+- **Oclusão por 5 amostras** (`draw_mobs` em `src/renderer/voxel_renderer.c`):
+  pés/meio/cabeça no centro + um ombro de cada lado, com altura em fração do
+  corpo (nunca offset fixo) e largura dos ombros vinda de
+  `mob_model_bounds`. Qualquer amostra livre desenha o mob. Trade explícito e
+  documentado: sem depth buffer, um mob meio atrás do muro desenha inteiro —
+  por isso o modelo fica ancorado onde está em vez de deslizar para os pixels
+  do muro.
+- **Testes de oclusão corrigidos** (`tests/test_mob_render.c`,
+  `tests/mob3d_scene.c`, `tests/mob3d_bench.c`). O rescale da projeção moveu
+  as silhuetas e dois gates ficaram vazios: o caso 6 comparava fundo com fundo
+  (ovelha a 14.5 não encostava mais no porco na coluna 120) e o bench media
+  23 mobs visíveis alegando 24 (1 fora do frustum). Ovelha aproximada para
+  12.5 (sobreposição real 171–181, filete da ovelha em 158, margem ≥5 px),
+  probes com pin anti-fundo, grid do bench dentro do frustum em todas as
+  profundidades. Parcial (muro 2 blocos da plataforma: pés bloqueados, cabeça
+  livre, pixels > 0) vs completo (pixels == 0) distinguidos com traço de raio.
+- **Custo real medido no host** (`docs/MOB3D_COST_REPORT.md` §2 re-medido):
+  ~17–23 µs/mob total (transform ~0.2 + projeção ~2 + rasterização ~15–21 µs),
+  raster-dominado, dentro da referência 11–25 µs. Deltas de frame seguem no
+  ruído (±0.4 ms num frame de ~20 ms). Gargalo por estágio no relatório.
+- **ARM + OPK refeitos**: `build\armv7\minenano` (ARM ELF válido),
+  `dist\minenano.opk` íntegro verificado (`verify-opk.ps1`),
+  SHA256 `7600b6df…` (282.624 B). Números de aparelho continuam
+  **NOT VERIFIED** — host não é Nano.
+
 ## Lote sobrevivência — o que faltava do Beta, ponto a ponto (2026-10-08)
 
 O levantamento do usuário (LIMITATIONS + IMPROVEMENT_PLAN + SWEDENMC_AUDIT +

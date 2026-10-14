@@ -56,6 +56,15 @@ static int cloud_field_ready;
 /* See sky.h: storm dimmer for Beta weather. Plain float, default clear. */
 static float sky_overcast;
 
+/* Nether palette switch (see sky.h): when set, prepare() paints the bloody
+   dark instead of the day cycle. Plain int, default 0, so every existing
+   capture is bit-identical. */
+static int sky_nether;
+
+void voxel_sky_set_nether(int nether) {
+    sky_nether = nether ? 1 : 0;
+}
+
 void voxel_sky_set_overcast(float amount) {
     if (!(amount > 0.0f)) amount = 0.0f;
     if (amount > 1.0f) amount = 1.0f;
@@ -202,6 +211,20 @@ void voxel_sky_prepare(float day_phase, VoxelSkyFrame *frame) {
                                   twilight * 0.82f);
     frame->ground_horizon = lerp_rgb(night_ground, day_ground, frame->daylight);
     frame->fog_color = frame->sky_horizon;
+
+    /* Nether override: no day cycle down here — a fixed bloody dark. The
+       fog color rides along (haze is fog-colored), the light stays dim and
+       directionless enough that lava emission carries the scene. */
+    if (sky_nether) {
+        frame->sky_zenith = 0x1a0505u;
+        frame->sky_horizon = 0x4a0f0fu;
+        frame->ground_horizon = 0x330a0au;
+        frame->fog_color = 0x4a0f0fu;
+        frame->daylight = 0.12f;
+        frame->night = 1.0f;
+        frame->cloud_opacity = 0.0f;
+        frame->star_visibility = 0.0f;
+    }
 
     /* Prepare directional lighting for all six face normals once per frame.
        Daylight models the faces from the sun; at night the moon takes over

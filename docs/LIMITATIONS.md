@@ -21,10 +21,13 @@
   `L` places on release and is the modifier only while a chord partner is
   pressed during the press, with an explicit state machine and host tests; how
   that split feels on the physical shoulder still needs device testing.
-* Movement has terrain collision, jump, gravity, step-up and water physics,
-  plus falling damage, drowning, health/food and a recovery-based respawn.
-  There is still no full AABB physics (collision is leading-edge plus body
-  clearance) and no hunger drain.
+* Movement has terrain collision, jump, gravity, step-up and water physics
+  (walk 4.3, swim-up and sink at 2, ladders climb, sneak crawls at 1.3 and
+  refuses edges), plus era-rounded fall damage, drowning with bubbles,
+  lava/fire/cactus/suffocation burns, health/food and a world-spawn respawn
+  behind a loading screen. Sprint (L+B) stays as the Nano stand-in for
+  double-tap. There is still no full AABB physics (collision is leading-edge
+  plus body clearance) and no hunger drain.
 * There is a **startup title screen** with continue / new world / game mode /
   settings / quit, and a **Survival/Creative** mode switch (creative is
   invincible, breaks in one hit and places for free). Creative has no flight
@@ -41,10 +44,11 @@
    Device-side throughput is no longer in that list: the device's own calibration
    screen has measured it (`NANO_PERFORMANCE_PROFILE.md` §2). Region compaction
    and the 7x7 window still are.
-* **The distance beyond the window is LOD1 only.** 2x2x2 cells derived
-   straight from the seed (805,984 bytes, 224x224 blocks) extend the horizon
-   under the FAR preset, but LOD2/LOD3/LOD4 do not exist yet — the plan stops
-   after LOD1 by agreement. At that resolution caves are not resolved, and
+ * **The distance beyond the window is LOD1 plus an LOD2 fallback.** 2x2x2 cells derived
+    straight from the seed (805,984 bytes, 224x224 blocks) extend the horizon
+   under the FAR preset, and 4x4x4 height-rule cells (392 KiB, 448x448, LOD1-idle
+   streaming, window-suppressed) answer LOD1's gaps; LOD3/LOD4 exist as pure
+   derivation behind a harness-only switch (off in shipping). At that resolution caves are not resolved, and
    water, foliage and structures aggregate into a single dominant block. The
    distant walk now has the same empty-section skip the detailed walk has, and
    it is byte-identical to the plain walk; measured, it removed 49% of the
@@ -68,20 +72,23 @@
    but whether a 250 ms shoulder press and a deliberate chord feel right on the
    RG Nano still needs hands-on testing; the states are exercised by
    `tests/test_input_tap_hold.c` and `tests/test_lod_input.c`.
-* The inventory browser lists placeable block types, thirteen material counts
-  and every tool in the pool. Tools live in pool slots (one per tool, each
-  with its own wear: wood 60 uses, stone 132, iron 251, diamond 1562; shears
+* The inventory browser lists placeable block types, materials and
+  every tool in the pool. Tools live in pool slots (one per tool, each
+  with its own wear: wood 60 uses, stone 132, iron 251, diamond 1562, gold
+  33; shears
   238, hoe shares its tier's durability) and are held by pointing a hotbar
   shortcut at their slot — the hand follows the focused shortcut, so a tool
   in hand cannot place blocks and a block in hand mines by hand. Every
-  tool exists in all four tiers plus shears in iron. The hoe tills grass/dirt
+  tool exists in all five tiers plus shears in iron. The hoe tills grass/dirt
   into farmland on a top-face click; seeds planted on farmland grow through
-  eight stages on a bounded random tick, and a mature crop drops wheat plus
+  eight stages on a bounded random tick with light 9+ and faster on wet
+  soil, a hard landing tramples soil back to dirt, and a mature crop drops wheat plus
   seeds (bread bakes from 3 wheat, no furnace). Crafting a tool stocks
-  another copy in the pool (a full pool drops it at the player's feet). A contextual furnace accepts iron/gold ore, sand
-  and cobblestone plus coal, planks/logs or sticks as fuel, then produces ingots,
-  glass or stone; up to 16 sparse furnace records persist in v10+ saves.
-  Crafting is a recipe-first browser of 54 selectable recipes across five
+  another copy in the pool (a full pool drops it at the player's feet). A contextual furnace accepts iron/gold ore, sand,
+  cobblestone, raw pork, clay balls, logs and cactus plus coal, charcoal,
+  planks/logs or sticks as fuel, then produces ingots,
+  glass, stone, cooked pork, brick, charcoal or dye; up to 16 sparse furnace records persist in v10+ saves.
+  Crafting is a recipe-first browser of 105 selectable recipes across five
   categories (tools, weapons, building, utility, materials) with per-family
   variants, not the Beta 2x2/3x3 grid. The 97 internal IDs map to Beta IDs 0–96, but many
   textures, metadata/states, geometry, collision rules, mining drops and
@@ -97,6 +104,8 @@
   falls into the cell below and evaporates when no source is left within three
   blocks; water meeting lava sets the lava into obsidian (a source) or
   cobblestone (a flowing cell), and lava sets a flammable neighbour alight.
+  Still water settling between two sources becomes a source itself (the 2x2
+  spring; lava never renews).
   The step is the deferred, hashed one in `src/game/world_sim.c`, not a
   per-cell scheduled tick: a few columns near the player per batch, so a
   poured ocean drains a beach slowly rather than instantly, and a cave lake
@@ -119,73 +128,108 @@
   - texturing normalizes the tile to the struck box (`face_uv_box`,
     `src/renderer/voxel_renderer.c:2055`, called from `:4740`).
 
-  **What is still missing is only the drawn geometry.** The struck face is
-  textured at the cell boundary rather than at the box it belongs to, so a
-  bottom slab's top surface is painted at y+1 instead of y+0.5 and its side
-  shows the whole tile compressed into half a block. Geometry, hits and
-  collision are already per-box; the *rendered* silhouette is not.
+  **Partial shapes draw their own geometry.** Rays stop at box faces
+  (`ray_box_entry`) with box-normalized UVs, gated by
+  `tests/shapes_image_gate.c` — collision, aim and drawing agree per box.
 * **The survival additions have an honest ceiling, and these are its edges.**
-  The chest is a single block holding 18 slots (the era's single chest holds
-  27), up to 16 chests persist per world, and there is no double chest, chest
-  cart or chest on a donkey. Armor is four slots and damage reduction by
-  defense points (`game_armor_defense_total`); a worn piece does not wear out
-  yet, and there are no enchantments or armor stands. A bucket fills from the
-  aimed cell and pours onto the ground ahead — milk is drunk, not poured — and
-  there is no dispenser, cauldron or bucket-in-furnace use. The bow fires on
-  the press (no charge time) out of a fixed arrow pool shared with skeletons,
-  and a spent arrow comes back as an item where it stopped. Sand and gravel
-  move a whole stack down to its first supported cell in one step: there is no
-  falling-block animation, no crush damage, and no gravity for any other block.
-  A bed sleeps instantly through to dawn and anchors the respawn; there is no
-  sleep animation, no "bed is obstructed" rule, and no change to where monsters
-  may spawn. Redstone conducts and inverts (the wire meta bit, a torch
-  inverting its support, a lever or button toggling) but does not actuate:
-  pistons, doors and dispensers ignore a powered wire, and a lit repeater is a
-  source rather than a delay. Fire is lit by lava setting a flammable neighbour
-  alight — there is no flint-and-steel use verb — and spread and burnout are the
-  bounded hashed pass in `src/game/world_sim.c`, so a forest fire eats a few
-  cells per batch rather than running on the era's per-chunk tick.
+  A chest holds 18 slots (the era’s single chest holds
+  27); two adjacent chests open one 36-slot double, up to 16 records
+  persist per world, and there is no chest cart or chest on a donkey.
+  Armor is four slots with era-table wear per hit (breaking with a
+  toast) and damage reduction by defense points
+  (`game_armor_defense_total`); there are no enchantments or armor
+  stands. A bucket fills from the aimed cell and pours onto the ground
+  ahead — milk is drunk, not poured — and lava buckets smelt (20000
+  ticks, pail back); dispensers pour from stock, but there is no
+  cauldron. The bow fires on the press (no charge time) out of a fixed
+  arrow pool shared with skeletons, and a spent arrow comes back as an
+  item where it stopped (walk over it to pick it up); eggs hatch and
+  snowballs shove. Sand and gravel
+  fall as animated entities (one mini-cube each, landing back into the
+  world or dropping as an item); there is no crush damage, and no
+  gravity for any other block. Flint and steel (flint + iron) lights
+  fires, portals and TNT. A bed sleeps instantly through to dawn and
+  anchors the respawn; there is no sleep animation, no "bed is
+  obstructed" rule. Monster spawn reads the candidate's own light in a
+  24–128 ring with packs of four (caves breed hostiles at noon,
+  lamplight shelters at midnight); spiders are neutral by day and never
+  burn, slimes breed in swamp dark and split, pigmen forgive after 30 s,
+  and contact damage follows the era table. Redstone carries levels 0–15
+  with attenuation, inverts, delays 1–4 clicks on the repeater, feels
+  plates (wood hears drops too) and sings the note block on the edge;
+  doors open and shut on power (wire opens both, hand only wood),
+  pistons push one block with sticky pull-back, dispensers fire on the
+  rising edge, and detector rails read hulls live; there is no piston
+  chaining and no torch burnout. Fire spreads and burns out in the
+  bounded hashed pass in `src/game/world_sim.c`, so a forest fire eats a
+  few cells per batch rather than running on the era's per-chunk tick;
+  netherrack burns forever, rain beats fire down, lightning strikes in
+  storms, and snow accumulates and skins water with ice. Lava, fire,
+  cactus and suffocation burn the body; water can be swum upward and
+  ladders climbed; sneak (L+down) crawls at 1.3 and refuses edges.
+  Minecarts run flat rails (powered track boosts, detector reads) and
+  boats sail water and shatter on fast walls; both board with Select.
 * There is **no multiplayer**, and the entities are the fixed-pool item drops
-  plus a fixed pool of 24 mobs. Eight kinds exist: pig, sheep, cow and chicken
-  by day, zombie, skeleton, creeper and spider by night (the hostiles despawn at
-  dawn). Cows give leather and milk (a bucket in hand plus a press), chickens
+  plus a fixed pool of 24 mobs. Twelve kinds exist: pig, sheep, cow and chicken
+  by day, zombie, skeleton, creeper and spider by night (day-burners despawn at
+  dawn; spiders go neutral instead), slimes in swamp dark, pigmen and ghasts
+  in the Nether. A hurt pigman turns its pack
+  within 16 blocks and forgives after 30 s; ghasts burst deflectable
+  fireballs. Cows give leather and milk (a bucket in hand plus a press), chickens
   lay and can be made to throw an egg, spiders climb and leap, skeletons shoot
   arrows from the same fixed arrow pool the player's bow uses, and a creeper
-  that closes to melee range detonates instead of biting. A hurt animal flees
-  (`MOB_AI_FLEE`) rather than standing in its hurt state. Contact damage is
-  routed through the same respawn path as falls. Mob movement
-  resolves collisions per axis, so a body blocked diagonally slides along the
-  free axis instead of stopping dead, and its clearance reads the same partial
-  shape boxes the player collides against: a slab is a half-block step, stairs
-  are two half steps, a fence blocks only its post and a torch blocks nothing
-  (`tests/test_mob_shapes.c`, `tests/test_game.c`). Audio is
-  **off by default**: the driver is a best-effort mono 8-bit 8 kHz path on
-  `/dev/dsp` behind a SOUND toggle (settings v6), and a silent driver was
-  chosen over the always-on square-wave beeper, which is not the target sound
-  either. Events (break, place, step, hurt, craft, pickup) are centralised and
-  cost ~1 ns while off (docs/SYSTEM_COST_REPORT.md). On a 240x240 screen the
-  only feedback for
-  break and place used to be the pixels, and
-  the refusal toasts exist precisely because "nothing happened" is invisible.
-  Those toasts are now drawn by the panels as well as by the world HUD — a
-  refusal raised from inside the inventory, the craft pane or the furnace takes
-  the panel's own hint line, because before that it expired under a panel that
-  covered the only place it could appear.
+   that closes to 3 blocks lights a 1.5 s fuse, follows while lit and defuses
+   past 7 blocks or half a second blind. A hurt animal flees
+   (`MOB_AI_FLEE`) rather than standing in its hurt state. A struck survivor
+   staggers 0.45 blocks along the blow and hops when grounded; the dead do
+   not move, so loot lands on the body. Contact damage follows the era table
+   (zombie 3, spider 2, pigman 6, big slime 3) and is
+   routed through the same respawn path as falls. Mob movement
+   resolves collisions per axis, so a body blocked diagonally slides along the
+   free axis instead of stopping dead, and its clearance reads the same partial
+   shape boxes the player collides against: a slab is a half-block step, stairs
+   are two half steps, a fence blocks only its post and a torch blocks nothing
+   (`tests/test_mob_shapes.c`, `tests/test_game.c`). Mobs are low-poly 3D
+   models, and mob-vs-world occlusion is ray sampling, not a per-pixel depth
+   buffer: five rays vote (feet/mid/head plus one per shoulder) and any clear
+   sample draws the whole mob, so a mob half behind a wall still draws whole.
+   Audio is
+   **off by default**: the driver is a best-effort mono 8-bit 16 kHz path on
+   `/dev/dsp` behind a SOUND toggle (settings v6), playing deterministic
+   harmonic-plus-noise voices baked at open (20 events), and a silent
+   driver was
+   chosen over the always-on square-wave beeper, which is not the target sound
+   either. Events (break, place, step, hurt, craft, pickup) are centralised and
+   cost ~1 ns while off (docs/SYSTEM_COST_REPORT.md). On a 240x240 screen the
+   only feedback for
+   break and place used to be the pixels, and
+   the refusal toasts exist precisely because "nothing happened" is invisible.
+   Those toasts are now drawn by the panels as well as by the world HUD — a
+   refusal raised from inside the inventory, the craft pane or the furnace takes
+   the panel's own hint line, because before that it expired under a panel that
+   covered the only place it could appear. Holding mine on hardness also ticks
+   the material's dig voice every fourth flake; water crossings splash once per
+   edge; rain patters, thunder rumbles and nearby mobs idly call, all on
+   existing attenuated voices.
 * **Health is drawn; food heals instead of filling a bar.** The strip above
   the hotbar carries ten hearts (`draw_heart`/`draw_health`) reflecting
-  `game->health`, with half hearts for odd values. Beta 1.7.3 has no hunger:
-  eating an apple (from leaf blocks; the inventory pane eats one with `Y`)
-  restores `APPLE_HEAL` health directly; bread (`BREAD_HEAL`) and pork
-  (`PORK_HEAL`) from the farm and the hunt work the same way, smallest heal
-  first. There is no hunger bar, no saturation,
+  `game->health`, with half hearts for odd values. A submerged head adds ten
+  air bubbles draining with `air_timer`, and worn armor adds four gold pips
+  above the hearts — both rows exist only in their state, so bare-body
+  captures are unchanged. Beta 1.7.3 has no hunger:
+  eating an apple (oak leaves; the inventory pane eats one with `Y`)
+  restores `APPLE_HEAL` health directly; bread (`BREAD_HEAL`), raw and cooked
+  pork, stew (bowl back), cake by the slice and golden apple work the same
+  way, smallest heal first. There is no hunger bar, no saturation,
   no stamina and no thirst, and `game->food` is kept in the save only for
   compatibility.
 * **Weather is 3D.** Rain and snow are world-space particles projected through
   the camera basis (`draw_precip`), so looking up or down moves them and near
   drops are larger than far ones; a per-column top check keeps caves, houses
   and overhangs dry. The earlier version was a screen-space filter that
-  ignored the camera. There is no thunder, no lightning, no sound and no
-  snow *layer* accumulation or melting.
+  ignored the camera. Thunder rumbles on a clock and lightning sets
+  flammables alight; snow accumulates layers and skins water with ice in
+  the cold. There is no thunder flash, and ice never melts.
 * **There is no calibration screen.** `CALIBRATE` is not a game feature: no
   menu entry, button, `Game` field or flow. `src/game/calib.c` and the
   renderer's `voxel_renderer_calibrate_*` stages survive as harness code — a
@@ -213,7 +257,38 @@
   nearest columns land (the window shift is deferred while anything is dirty),
   behind a `LOADING` banner: measured at 20 frames (0.33 s) on open ground on
   the host, and the 7x7 cache that would hide it stays disabled pending the
-  device benchmark.
+  device benchmark. Shifts cost one column (40 sections) in every direction
+  since the slide-order fix; the window centres on the player chunk (never a
+  movement lead), so the body footprint is always resident and the hold gate
+  cannot wedge against an evicted tail column. The hold covers the whole 2x2
+  body footprint (current and lead corners), not just the centre ahead, and
+  riding holds the same way: a cart or boat waits at an unready border instead
+  of driving into it (a fast boat used to shatter on the phantom wall). While
+  terrain a move needs is unready the player can neither fall through it nor
+  be billed for it:
+  unloaded cells block like bedrock but never suffocate (suffocation needs a
+  resident solid cell). Fall damage stays the era's `ceil(fall - 3)`.
+  Contract, Beta 1.7.3 comparison and host timings:
+  `docs/CHUNK_STREAMING_AUDIT.md`. No RG Nano frame/RAM number exists.
+* **Saves compact the live item drops first.** `item_count` is a high-water
+  mark, so dead slots can sit below live ones after pickups or merges; the
+  manifest now carries the live entries (order preserved, tail zeroed) with
+  the live count, because the loader rightly requires every entry below the
+  count to be alive. Without this, any save taken with a dead slot below a
+  live drop refused to load at all.
+* **A definitive streaming failure parks the column instead of wedging the
+  window.** Generation refusals park at once (deterministic inputs); corrupt
+  or I/O section faults get three bounded retries in the same buffers and
+  then park with the cause latched (`WORLD_STREAM_GENERATE/READ/WRITE`).
+  Healthy columns keep streaming, the window completes with holes (still
+  gate-held, never air), and the HUD shows `LOAD FAILED` once per completion
+  instead of the plain `LOADING` hold. Recovery is walk-away (a recycled slot
+  restarts clean), explicit `world_clear_error` (resumes from the partial
+  data), or fixing the media and returning — never an endless silent retry,
+  never an arbitrary teleport. A parked dirty column keeps its RAM edits and
+  makes the save fail honestly instead of discarding them. Proof:
+  `tests/test_stream_recovery.c` (6/6, including a truly corrupted
+  `r.0.1.mnr` end to end). Device-side fault rates: NOT VERIFIED.
 * Host benchmark numbers do not establish RG Nano FPS and were measured on a
   shared workstation with a few percent of run-to-run variance. Peak application
   RAM and compatibility across OS variants are unknown. The post-audit
@@ -225,7 +300,40 @@
   (`docs/POST_AUDIT_HARDENING.md`).
 * The SwedenMC codebase is reference-only because its repository has no
   redistribution license and describes a decompiled-source origin.
-* **The Nether dimension is deferred and documented as pending.** Nether generation,
-  Obsidian portal ignition (`BLOCK_NETHER_PORTAL`), dimension transitions, Ghasts,
-  and Zombie Pigmen are planned and documented in `docs/NETHER_ROADMAP.md`.
+ * **The Nether exists and is linked: obsidian frames light with flint and steel, standing inside crosses at 8:1 after 4 s, and the far side reuses a recorded twin (or adopts a standing frame within 16 before building new).** Generation is its own lineage (bedrock shell, lava lakes, soul sand, glowstone, fortress ruins in one chunk in eight, version 110) sharing the region files by seed+version stamp; Ghasts fly and burst fireballs (0-2 sulphur plus 0-1 tear, edible for 6), Zombie Pigmen stay neutral until struck (then the pack within 16 turns) and a calm one trades one held gold ingot for Nether goods (never gold; the angry do not trade). Limits that remain: 16 portal links, no tear uses beyond eating, and fortress ruins no bigger than bridge plus court. Proof: `tests/test_nether.c`.
 
+
+* **MineNano Auto Debug Version is a host-validated diagnostic build, not a
+  device-validated one.** The separate OPK
+  (`dist/minenano-autodebug.opk`, launcher entry `MineNano Auto Debug
+  Version`) compiles, packages and verifies, and its battery runs green on the
+  host (`tests/test_autodebug.c`, headless and `--render`). Everything the
+  battery measures there is host evidence: the RG Nano has never launched it.
+  NOT VERIFIED on hardware: OPK launch from the OpenDingux menu, the full
+  battery running to `REPORT.txt` on the device, physical FPS/RSS, PNG capture
+  inside the real framebuffer path, writes to the SD card, thermals/battery,
+  and the automatic self-termination. The report the device writes marks those
+  lines `NOT VERIFIED` itself; nothing in the pipeline upgrades them. Proof and
+  scope: `docs/AUTO_DEBUG_VERSION.md` §11, extraction steps:
+  `docs/AUTO_DEBUG_RUNBOOK.md`.
+* **The diagnostic build has its own isolation guarantee, proven on the host
+  only.** It refuses any save directory that is not explicitly re-pointed at
+  its sandbox (`MINENANO_SAVE_DIR` is set by the build itself to
+  `<run>/sandbox`), it creates the world fresh per run, and the host test
+  plants a decoy "normal" save directory and asserts it is byte-identical
+  after the whole battery (hashes of `world.dat` and `r.0.0.mnr` compared
+  before/after). The same guarantee on the RG Nano — that launching the
+  auto-debug OPK can never touch the normal game's `world.dat` — follows from
+  the same code path but has not been observed on the device.
+* **The autopilot drives the game through the public game API, not through
+  simulated key events.** That is deliberate (it exercises real movement,
+  collision, streaming, persistence and rendering instead of a key injector),
+  but it means the physical buttons, the input mapper and the event path are
+  *not* covered by the battery. Device input remains covered by
+  `tests/test_input_events.c` on host and by manual play on hardware.
+* **Screenshots are point-in-time, not per frame.** The collector writes PNGs
+  only at scenario milestones, at error boundaries and up to a small capped
+  set of abnormal frames, because per-frame capture on 64 MB of RAM would
+  spend memory and SD bandwidth for no diagnostic gain. A failure that leaves
+  no capture behind can therefore only be reconstructed from the CSVs and the
+  event log.

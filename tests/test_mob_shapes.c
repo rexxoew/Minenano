@@ -127,7 +127,8 @@ static int sw_box_free(void *ctx, float min_x, float min_y, float min_z,
 }
 
 static MobTerrain sw_terrain(ShapeWorld *world) {
-    const MobTerrain terrain = {sw_solid, world, sw_box_free, world};
+    const MobTerrain terrain = {sw_solid, world, sw_box_free, world,
+                                NULL, NULL, NULL, NULL, NULL, NULL};
     return terrain;
 }
 
@@ -148,6 +149,7 @@ static int clear_los(void *ctx, float x0, float y0, float z0, float x1,
 }
 
 static const MobObserver clear_observer = {clear_los, NULL, NULL, NULL,
+                                          NULL, NULL, NULL, NULL,
                                           NULL, NULL, NULL, NULL};
 
 /* The spawner is parked for every case: this file measures the bodies it

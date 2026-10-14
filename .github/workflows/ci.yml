@@ -2,11 +2,15 @@ name: CI
 
 # The host suite is the gate: the same checks tests/run.sh drives locally.
 # It cross-compiles with Zig to x86_64-linux-gnu, so no device is required.
+# PRs and pushes run the fast gate; the slow correctness gates run on
+# schedule and on demand (they take ~10 minutes and never gate a PR).
 on:
   push:
     branches: [main]
   pull_request:
   workflow_dispatch:
+  schedule:
+    - cron: '0 4 * * 1'
 
 jobs:
   tests:
@@ -24,5 +28,25 @@ jobs:
         with:
           python-version: '3.x'
 
-      - name: Run the host test suite
+      - name: Run the host test suite (fast gate)
         run: ./tests/run.sh
+
+  deep:
+    # Weekly slow gates, plus manual runs. Same script, DEEP=1.
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Zig 0.13.0
+        uses: mlugg/setup-zig@v1
+        with:
+          version: 0.13.0
+
+      - name: Install Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.x'
+
+      - name: Run the host test suite (deep gates)
+        run: DEEP=1 ./tests/run.sh

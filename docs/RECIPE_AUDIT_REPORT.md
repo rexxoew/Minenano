@@ -13,6 +13,16 @@ The proof is executable: `tests/test_recipe_catalog.c`, registered in
 `tests/run.ps1` and `tests/run.sh`. The matrix in §3 is printed by that test
 (`--matrix`), not transcribed.
 
+> **Update 2026-10-09.** The catalog has grown since this audit (46 → 105 rows:
+> the farming set, the survival set, the completion batch, gold armor and
+> TNT, the tool/food/material batch (gold tools, brick/snow blocks, paper,
+> sugar, book, bowl, stew, cake, golden apple, dyes, wool, bookshelf,
+> species planks) and pistons plus rideables. The
+> report's method is unchanged and still runs: the test is dynamic — it derives
+> the count from the table, and every new row was added to the snapshot, so the
+> audit's guarantee ("no recipe changes without this file changing too") still
+> holds. Only the counts printed in this document are historical.
+
 Nothing in this phase touched the renderer, LOD1, LOD2, streaming or worldgen.
 No UX was redesigned and no crafting functionality was added.
 

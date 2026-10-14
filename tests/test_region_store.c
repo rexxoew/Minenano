@@ -8,15 +8,29 @@
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #include <direct.h>
+#include <io.h>
 #define MKDIR(path) _mkdir(path)
 #define PATH_SEP '\\'
 #define PATH_JOIN(out, size, base, name) snprintf(out, size, "%s\\%s", base, name)
+/* Portable truncation for the short-file cases below. */
+static int truncate_file_to(const char *path, long len) {
+    FILE *file = fopen(path, "r+b");
+    if (!file) return 1;
+    const int fd = _fileno(file);
+    const int result = (fd < 0 || _chsize(fd, len) != 0) ? 1 : 0;
+    fclose(file);
+    return result;
+}
 #else
 #include <sys/stat.h>
 #include <sys/types.h>
+#include <unistd.h>
 #define MKDIR(path) mkdir(path, 0755)
 #define PATH_SEP '/'
 #define PATH_JOIN(out, size, base, name) snprintf(out, size, "%s/%s", base, name)
+static int truncate_file_to(const char *path, long len) {
+    return truncate(path, (off_t)len) != 0;
+}
 #endif
 
 #define CHECK(condition) do { \
@@ -221,6 +235,54 @@ int main(void) {
         CHECK(status == REGION_OK || status == REGION_CORRUPT);
         if (status == REGION_OK) CHECK(rb[0] == 5);
         region_store_close(store);
+    }
+
+    /* --- Truncated files are errors, never air and never silent --------- */
+    {
+        RegionStore *store = NULL;
+        CHECK(region_store_open(root, 0, 2, &store) == REGION_OK);
+        uint8_t blocks[8][4096], meta[8][4096];
+        uint8_t rb[4096], rm[4096];
+        fill_pattern(blocks, meta);
+        CHECK(write_column(store, 6, 6, blocks, meta) == 0);
+        CHECK(verify_column(store, 6, 6, blocks, meta) == 0);
+        region_store_close(store);
+        store = NULL;
+        char path[320];
+        PATH_JOIN(path, sizeof(path), root, "r.0.2.mnr");
+        /* Layout, see region_store.c: header 24 B + index 256*2*32 B, then
+           records. Pattern data defeats RLE, so the record is kilobytes. */
+        FILE *size_probe = fopen(path, "rb");
+        CHECK(size_probe != NULL);
+        CHECK(fseek(size_probe, 0, SEEK_END) == 0);
+        const long full_size = ftell(size_probe);
+        fclose(size_probe);
+        CHECK(full_size > 24 + 256 * 2 * 32 + 512);
+        /* Cut 64 bytes into the payload area: the header and the whole
+           index stay intact (open succeeds), but the record's own prefix is
+           short, so every section read errors instead of serving partial
+           bytes or silently regenerating. */
+        CHECK(truncate_file_to(path, 24 + 256 * 2 * 32 + 64) == 0);
+        CHECK(region_store_open(root, 0, 2, &store) == REGION_OK);
+        for (int sy = 0; sy < 8; ++sy) {
+            const RegionStatus status =
+                region_store_read_section(store, 6, 6, sy, rb, rm);
+            CHECK(status == REGION_IO_ERROR || status == REGION_CORRUPT);
+        }
+        region_store_close(store);
+        store = NULL;
+        /* Cut inside the header: the open itself must refuse. */
+        CHECK(truncate_file_to(path, 10) == 0);
+        CHECK(region_store_open(root, 0, 2, &store) != REGION_OK);
+        CHECK(store == NULL);
+        /* Leave no debris: later blocks reopen this region fresh. */
+        {
+            char tmp[320], gone[320];
+            PATH_JOIN(tmp, sizeof(tmp), root, "r.0.2.mnr.tmp");
+            PATH_JOIN(gone, sizeof(gone), root, "r.0.2.mnr");
+            (void)remove(tmp);
+            (void)remove(gone);
+        }
     }
 
     /* --- Furnace payload round trip ------------------------------------ */

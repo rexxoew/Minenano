@@ -4,13 +4,14 @@
 
 `tests/run.ps1` has three tiers. The default is the gate you run after every
 change; `-Deep` adds the expensive correctness gates; `-Audit` adds the
-report-only instruments. `tests/run.sh` is the same suite on Linux, with the
-report instruments behind `AUDIT=1`.
+report-only instruments. `tests/run.sh` is the same suite on Linux, with the same three tiers
+(`DEEP=1` for the expensive gates, `AUDIT=1` for the report
+instruments); CI runs the fast default on PR and `DEEP=1` on schedule.
 
 | | what it runs | measured |
 |---|---|---|
-| `run.ps1` | the correctness tests: game logic, world/cache/streaming, region store, worldgen derivation, collision, sky, lighting, cave lighting, shapes, crafting, recipe catalog, hotbar, the inventory/hotbar/crafting flow script (`test_inventory_flow`), plant targeting, renderer smoke, the mob-visibility render check, the shade gate, the streaming-black canary (400 frames/leg), the substep-streaming decision gate, the input and menu integration tests, and the Python atlas checks | **~75 s** (warm) |
-| `run.ps1 -Deep` | everything above **plus** the world-building correctness gates (`test_game`, `test_craft_recipe`, `test_lod2_save`, `test_worldgen`, `test_streaming_order`, `test_lod_temporal`, `test_lod2`, the LOD1 streaming/invalidation/worldgen contracts, the 54-seed worldgen integrity sweep, the floating-structure census, `sky_probe`, the full streaming-black A/B route (1.300 frames/leg), the reach census, and the scripted playtest) | **~7 min** |
+| `run.ps1` | the correctness tests: game logic, world/cache/streaming, the chunk-crossing contract (`test_chunk_crossing`: ±X/±Z/diagonal walks, falling, precipice, unready hold, generation failure, return trip, edit persistence, borders, suffocation rule, boat/cart hold), stream failure recovery (`test_stream_recovery`: transient heal, persistent isolation, dead generator, write-fail/clear, evict-and-return, corrupted-region end to end), region store, worldgen derivation, collision, sky, lighting, cave lighting, shapes, crafting, recipe catalog, hotbar, the inventory/hotbar/crafting flow script (`test_inventory_flow`), plant targeting, renderer smoke, the mob-visibility render check, the shade gate, the streaming-black canary (400 frames/leg), the substep-streaming decision gate, the input and menu integration tests, and the Python atlas checks | **~75 s** (warm) |
+| `run.ps1 -Deep` | everything above **plus** the world-building correctness gates (`test_game`, `test_craft_recipe`, `test_lod2_save`, `test_worldgen`, `test_streaming_order`, `test_lod_temporal`, `test_lod2`, the LOD1 streaming/invalidation/worldgen contracts, the 54-seed worldgen integrity sweep, the floating-structure census, `sky_probe`, the full streaming-black A/B route (1.300 frames/leg), the reach census, the scripted playtest, and the autonomous diagnostic battery `test_autodebug` in both of its variants) | **~10 min** |
 | `run.ps1 -Audit` | the report instruments, which measure and print but gate nothing: the LOD2 prototype benchmark and image/safety classification, the BETA173 lighting/fog/fog-distance reports, the system-cost report for mobs/drops/UI/audio, and a host smoke of the post-audit device-validation harness (`tests/device_hardening.c`; the device run itself is in `docs/POST_AUDIT_HARDENING.md`). LOD2 is default-OFF in shipping, and together these are the single largest cost in the tree (the LOD2 benchmark alone is ~8 min). | ~25 min |
 
 **The Deep tier runs its independent tests in parallel.** The heavy tests are
@@ -410,6 +411,19 @@ The automated release script additionally checks that:
   `benchmark_renderer` and `profile_stages` (with real `/dev/fb0` present) for
   the RG Nano and the exact commands to run them on the device. Not yet run on
   hardware.
+- `./run-performance-suite.ps1` (and `.sh`) runs the render benchmark plus
+  the traversal corpus: `tests/traverse_bench.c` walks boot, ±X/±Z/diagonal/
+  strafe, revisit, pressure, entities, inventory, combined, soak and storage
+  over the real loop with per-frame distributions, scheduler telemetry and
+  per-frame safety invariants. CSV to stdout (`build/traverse-<mode>.csv`),
+  JSON summary (`--json`), optional per-frame trace (`--per-frame`).
+  `scripts/compare_bench.py <baseline> <candidate>` judges with
+  PASS/WARNING/REGRESSION/FAIL/NOT VERIFIED/INCONCLUSIVE verdicts and
+  absolute floors against host jitter; `--baseline` wires it into the run.
+  Numbers and method: `docs/PERF_BASELINE.md`. Host only — never device FPS.
+- The in-game PERF OVERLAY adds `P95` (128-frame ring, `--` until full) and a
+  `LD pending AGE / F failed + cause` streaming line beside FPS/MS, RAM,
+  STALL and IO: the panel a device session is measured with.
 
 ## Status
 
@@ -440,3 +454,72 @@ device instrument the shipping game exposes is `START` → `PERF OVERLAY`.
 microSD save latency, region compaction and the
 7x7 cache remain NOT RUN / NOT MEASURED. A successful host suite and a valid OPK
 are not device validation.
+
+## The autonomous diagnostic battery (`test_autodebug`)
+
+`tests/test_autodebug.c` is the host gate for **MineNano Auto Debug Version**:
+it runs the whole battery against the real world, streaming, persistence and
+renderer, and then validates every artifact the battery claims to have produced.
+It is the only test that exercises the diagnostic build, and it lives in the
+**Deep** tier because it needs a second build of the engine
+(`-DMINENANO_AUTO_DEBUG`) and the `--render` variant costs a few minutes in the
+raycaster.
+
+```bash
+# one-off, quick loop (build once, then run as often as needed)
+zig cc -target x86_64-windows-gnu -O2 -Wall -Wextra \
+  -DMINENANO_TESTING -DMINENANO_AUTO_DEBUG \
+  -I include -I src/game -I src/renderer -I src/platform/rg_nano \
+  tests/test_autodebug.c src/game/autodebug.c src/game/game.c src/game/save.c \
+  src/game/world.c src/game/region_store.c src/game/worldgen.c src/game/lod.c \
+  src/game/lod2.c src/game/shapes.c src/game/mobs.c src/game/farming.c \
+  src/game/world_sim.c src/renderer/sky.c src/renderer/mob_model.c \
+  src/renderer/voxel_renderer.c -lm -o build/tests/test_autodebug.exe
+
+build/tests/test_autodebug.exe                                   # headless, ~8 s
+build/tests/test_autodebug.exe --render assets/minenano-atlas.ppm # ~3 min
+```
+
+What each variant proves:
+
+* **headless** — the battery reaches a terminal state inside its frame cap; the
+  scenario table is complete; `REPORT.txt`/`SUMMARY.txt`/`summary.json`/
+  `environment.json`/the six CSVs/`progress.txt`/`MANIFEST.txt` exist and carry
+  the fields the report promises; the isolated world really was created and
+  persisted (`world.dat` + at least one `r.*.mnr` inside the sandbox); and the
+  **decoy save directory the test planted is byte-identical afterwards** (hashes
+  of `world.dat` and `r.0.0.mnr` compared before and after), which is the
+  machine-checked form of "the diagnostic build never reads or writes normal
+  saves".
+* **`--render`** — everything above, plus the capture path: at least three PNGs,
+  the on-disk count matching what the report claims, the manifest listing them,
+  and **every PNG opened and validated** (signature, chunk CRCs, zlib wrapper,
+  stored-deflate block walk, adler32 over the scanlines, exact 240×240 scanline
+  count, filter bytes, not a blank frame) plus the check that the captures differ
+  from one another.
+
+What it deliberately does **not** prove: anything about the RG Nano. Frame
+times, RSS, streaming holds and the screenshots here are host numbers; the
+report marks the device-only items `NOT VERIFIED`. See
+[docs/AUTO_DEBUG_VERSION.md](AUTO_DEBUG_VERSION.md) §11 and
+[docs/LIMITATIONS.md](LIMITATIONS.md).
+
+The artifacts of a suite run land in
+`build/tests/par/test_autodebug/autodebug-artifacts` and
+`build/tests/par/test_autodebug_render/autodebug-render` (one run directory
+each), which is also the fastest way to look at a real report without a device.
+
+### Recorded run (2026-10-13)
+
+* `tests/run.ps1` (fast): **passed in 287,4 s**.
+* `tests/run.ps1 -Deep`: **passed in 580,4 s**, including `test_autodebug`
+  (9,8 s, headless) and `test_autodebug_render` (180,9 s, `--render`).
+* ARMv7 rebuild via `build-autodebug.ps1` → `build/armv7/minenano-autodebug`,
+  `build-opk-autodebug.ps1` → `dist/minenano-autodebug.opk`,
+  `verify-opk-autodebug.ps1` **passed** (gzip SquashFS, ARM EABI5 hard-float
+  static ELF, the four launcher files present, no `minenano` entry inside,
+  diagnostic markers in the image, `Name=MineNano Auto Debug Version`, and
+  `dist/minenano.opk` still hashing `03c31099…`).
+* Shipping parity: `minenano` rebuilt from the current tree is **byte-identical**
+  to the binary inside `dist/minenano.opk` (`7e8686f9…`), and none of the
+  diagnostic markers appear in it.

@@ -52,10 +52,14 @@ void voxel_renderer_set_lod_enabled(int enabled);
 /* Biome-border tint blending (default ON). Off restores the single-column
    tint so a test can prove interiors identical and count border pixels. */
 void voxel_renderer_set_biome_blend(int enabled);
-/* LOD2 gap fallback (PROTOTYPE, DEFAULT OFF). Off (shipping) the frame is
-   bit-identical to the frozen LOD1 baseline: the flag is checked only on the
-   LOD1 haze path. On, LOD1 cache gaps get a second chance in LOD2 space.
-   The game never calls this; only harnesses and (later) a distance preset. */
+/* LOD2 gap fallback (shipping, DEFAULT ON). Off, the frame is bit-identical
+   to the frozen LOD1 baseline: the flag is checked only on the LOD1 haze
+   path. On, LOD1 cache gaps get a second chance in LOD2 space (sliced
+   streaming, window suppression, idle-time fill — see lod2.h). Past the
+   LOD2 window the ray accepts the haze unless the harness-only LOD34 switch
+   continues it in pure derivation space. The game enables the cache when
+   this is on (main.c); harnesses that never create one render exactly as
+   before. */
 void voxel_renderer_set_lod2_enabled(int enabled);
 int voxel_renderer_lod2_enabled(void);
 /* Prototype counters (not part of LodStats, so the frozen LOD1 accounting is
@@ -69,6 +73,28 @@ typedef struct {
 } Lod2Stats;
 void voxel_renderer_reset_lod2_stats(void);
 void voxel_renderer_get_lod2_stats(Lod2Stats *out);
+/* LOD3/LOD4 counters (same shape, separate struct so the frozen LOD1/LOD2
+   accounting is untouched): entries, pure cells derived, and terrain hits
+   per level. Expect single digits on real scenes — the fog cap admits only
+   climbing rays past the LOD2 window. */
+typedef struct {
+    uint64_t rays3;
+    uint64_t cells3;
+    uint64_t hits3;
+    uint64_t rays4;
+    uint64_t cells4;
+    uint64_t hits4;
+} Lod34Stats;
+void voxel_renderer_reset_lod34_stats(void);
+void voxel_renderer_get_lod34_stats(Lod34Stats *out);
+/* LOD3/LOD4 sampling switch (harness only, DEFAULT OFF). On, rays past the
+   LOD2 window continue in pure-derivation space; off, they accept the haze
+   exactly as before the levels existed (one integer check). Shipping leaves
+   it off: measured 79.5k pure cells (~350 ms host) on the `far` scene for
+   pixels the fog saturates anyway — the derivation stays as tested reserve
+   for a future fog extension. The game never calls this. */
+void voxel_renderer_set_lod34_enabled(int enabled);
+int voxel_renderer_lod34_enabled(void);
 /* LOD2 early handoff (FASE 2, ADOPTED as the LOD2 path, DEFAULT ON).
    OFF (A) = restart fallback: LOD2 re-walks from the camera. ON (B) =
    continuation from the LOD1 giveup cell (entry rewind + fresh per-cell
@@ -155,6 +181,16 @@ const char *voxel_renderer_calibrate_name(int stage);
 const char *voxel_renderer_calibrate_unit(int stage);
 /* Key the profile writer uses for the stage, e.g. "texture_ns". */
 const char *voxel_renderer_calibrate_key(int stage);
+
+#ifdef MINENANO_AUTO_DEBUG
+/* One line of the autonomous build's on-panel progress strip, on the same dark
+   backing bar as the HUD labels. Declared and defined only when the diagnostic
+   macro is defined, so the shipping build's renderer is unchanged (see
+   build-autodebug.ps1); the only caller is src/game/autodebug.c. */
+void voxel_renderer_draw_diagnostic_bar(Fbdev *fb, int x, int y,
+                                        const char *text, uint32_t color,
+                                        int scale);
+#endif
 
 #ifdef MINENANO_TESTING
 #include <stdint.h>
@@ -480,6 +516,9 @@ void voxel_renderer_get_ray_ry_map(float *out, size_t count);
    frame can be compared pixel by pixel against the colour it should have had.
    On by default: only a harness calls this, and only a test build has it. */
 void voxel_renderer_set_hud_enabled(int enabled);
+/* Cycle-2 sub-120 experiment floor (default OFF = shipping 96 floor). Only a
+   test build has it; the game and the diagnostics battery never call it. */
+void voxel_renderer_set_low_res_floor(int enabled);
 /* Water passthrough for the primary cast (diagnostic only): when set, the
    first cast of each pixel walks through water as if it were air, exactly
    like the transparency re-cast does — so a WATER ON vs WATER OFF frame
