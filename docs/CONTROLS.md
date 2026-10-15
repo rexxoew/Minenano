@@ -191,8 +191,13 @@ na mesma pressão (§5.2.1).
 
 ### 5.3 Pular — toque `L + A` (`INPUT_JUMP`)
 
-- Só com `grounded` ou na água. Velocidade inicial 5,6 (chão) / 3,0 (água);
-  gravidade 13,0 / 4,5 respectivamente.
+- Só com `grounded` ou na água. Ritmo do Beta: impulso 8,6, gravidade 29 e
+  arrasto de ar 0,4/s no chão (pico de ~1,26 bloco, 0,6 s no ar, queda de 10
+  blocos em 0,9 s — os três números da era); na água 3,0 / 4,5 sem arrasto.
+- **Criativo — voo:** dois toques de pulo em até 0,3 s ligam/desligam o voo.
+  Voando, segurar `L + A` sobe e `L + cima/baixo` (sneak) desce a 6 blocos/s;
+  andar voa a 7,0 (9,0 com `L + B`); descer até o chão pousa e encerra o voo.
+  Trocar para SURVIVAL derruba o corpo.
 - Como `A` é parceiro de acorde, pressionar `A` **durante** a pressão de `L`
   transforma a pressão em acorde — o pulo vale, e soltar `L` não coloca nada.
 
@@ -307,7 +312,8 @@ escolha**, então abrir o jogo nunca toca um `minenano-save.dat` legado.
 | **FPS LIMIT** | 30 / 60 / OFF (30 economiza bateria) |
 | **RENDER DIST** | SHORT / NORMAL / FAR — controla orçamento de raio, névoa e distância de textura juntos. FAR é o preset que usa o horizonte LOD1 (96 blocos de névoa) |
 | **LIGHTING** | ON/OFF — oclusão de céu + luz de tocha/lava propagada (OFF = sombreamento ambiente plano) |
-| **SOUND** | ON/OFF — efeitos (quebra, passo, dano, craft, coleta). Sai de fábrica OFF: silencioso por padrão |
+| **SOUND** | ON/OFF — efeitos (quebra, passo, dano, craft, coleta, mobs). Sai de fábrica **ON** (mixer de 8 vozes; arquivos de config anteriores à v7 voltam ON) |
+| **DIFFICULTY** | PEACEFUL / EASY / NORMAL / HARD (padrão NORMAL). PEACEFUL: sem hostis e +1 de vida por segundo; EASY: dano de mob `÷3+1`; HARD: `×1,5`. Queda, lava e afogamento nunca escalam |
 | **GAME MODE** | Alterna **SURVIVAL** / **CREATIVE** no mundo atual (fica salvo) |
 | **PERF OVERLAY** | ON/OFF — **só em tempo de execução**, nunca gravado. Mostra no painel `FPS <n> <ms>MS`, `RAM <n>K` (RSS do processo; `RAM --` quando a plataforma não sabe informar) e `STALL <n>`, que conta os frames em que o laço de passo fixo descartou trabalho por um frame ter estourado o orçamento de subpassos. É o instrumento de medição no aparelho: `tests/benchmark-device.md` §6 |
 | **QUIT** | Salva e sai (pede confirmação) |
@@ -438,6 +444,9 @@ porque são a informação que o jogador precisa ler em movimento.
 | **Inverter eixo Y** | Menu `INVERT Y` + atalho **`Y` no menu** | `settings.invert_pitch` |
 | **Inverter eixo X** | Menu `INVERT X` | `settings.invert_x` |
 | **Sensibilidade** | Menu `SENSITIVITY` | LOW 0,6× / NORMAL 1,0× / HIGH 1,55× |
+| **Aceleração de câmera** | Sempre ativa | Toque curto gira a 0,45× (mira fina: ~1,5° por frame), segurar sobe suave até 1,45× em 0,45 s; inverter ou soltar recomeça a rampa |
+| **Dificuldade** | Menu `DIFFICULTY` (pausa e configurações) | PEACEFUL tira os hostis e regenera vida — modo acessível para quem só quer construir |
+| **Voo no Criativo** | Duplo toque de pulo | Sobe/desce com pulo/sneak, pousa ao tocar o chão |
 | **Resolução interna** | Menu `RENDER SIZE` | AUTO (adaptativo) / 240 / 200 / 176 / 160 |
 | **Limite de FPS** | Menu `FPS LIMIT` | 30 (bateria) / 60 / OFF |
 | **Repeat de navegação** | Todos os menus | 0,32 s de espera + 0,12 s de intervalo segurando o D-pad |

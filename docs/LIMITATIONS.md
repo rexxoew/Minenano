@@ -30,8 +30,9 @@
   plus body clearance) and no hunger drain.
 * There is a **startup title screen** with continue / new world / game mode /
   settings / quit, and a **Survival/Creative** mode switch (creative is
-  invincible, breaks in one hit and places for free). Creative has no flight
-  and no separate item picker: it reuses the same inventory list, just without
+  invincible, breaks in one hit, places for free and flies — double-tap jump,
+  jump rises, sneak sinks, landing ends it). Creative has no separate item
+  picker: it reuses the same inventory list, just without
   the stock filter. There is still only one world slot — no world list, naming
   or deletion — and the startup menu has no animated background or music.
 * The world is a **finite 864x864x128 map** (54x54 chunk columns, 4x4 region
@@ -194,12 +195,12 @@
    buffer: five rays vote (feet/mid/head plus one per shoulder) and any clear
    sample draws the whole mob, so a mob half behind a wall still draws whole.
    Audio is
-   **off by default**: the driver is a best-effort mono 8-bit 16 kHz path on
-   `/dev/dsp` behind a SOUND toggle (settings v6), playing deterministic
-   harmonic-plus-noise voices baked at open (20 events), and a silent
-   driver was
-   chosen over the always-on square-wave beeper, which is not the target sound
-   either. Events (break, place, step, hurt, craft, pickup) are centralised and
+   **on by default** (settings v7): the driver configures `/dev/dsp` through
+   the OSS ioctls (format, channels, rate — any rate the device answers is
+   honoured by a 16.16 resampling step), mixes up to 8 voices of
+   deterministic harmonic-plus-noise bakes (20 events; footsteps and digging
+   are noise-led per material) and keeps ~100 ms queued, pumped once per
+   frame. Device playback itself is still NOT VERIFIED on an RG Nano. Events (break, place, step, hurt, craft, pickup) are centralised and
    cost ~1 ns while off (docs/SYSTEM_COST_REPORT.md). On a 240x240 screen the
    only feedback for
    break and place used to be the pixels, and

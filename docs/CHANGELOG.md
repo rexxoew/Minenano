@@ -1,5 +1,55 @@
 # Changelog
 
+## Passe de sensação clássica — som, câmera, física, dificuldade e voo (2026-10-15)
+
+Primeiro lote da direção de produto "sentir como Minecraft clássico", atacando
+o que o jogador percebe no primeiro minuto em vez de mais um subsistema.
+
+- **Áudio de verdade (bug + mixer).** O driver abria `/dev/dsp` sem nenhum
+  `ioctl`: o OSS assume 8 kHz, então toda voz de 16 kHz tocava **uma oitava
+  abaixo e com o dobro da duração**. Agora o formato, os canais e a taxa são
+  negociados (U8 ou S16, mono ou estéreo; qualquer taxa que o aparelho
+  responda é honrada por um passo 16.16), os eventos alimentam um **mixer de
+  8 vozes** (sobreposição em vez de fila; roubo da voz mais perto do fim;
+  joelho suave acima de 96 contra clipping) e `minenano_audio_pump()` mantém
+  ~100 ms na fila uma vez por frame. Passos e quebras por material viraram
+  **ruído texturizado** (pedra = estalo granulado, madeira = baque oco, areia =
+  chiado, folhagem = farfalhar) em vez de bipes tonais. **SOUND sai ON** (cfg
+  v7; arquivos anteriores voltam ON porque o bit gravado descrevia o driver
+  quebrado e o padrão desligado).
+- **Aceleração de câmera.** A câmera vive em quatro botões digitais: uma taxa
+  fixa era lenta para virar e grossa para mirar. Toque curto gira a 0,45×
+  (~1,5° por frame, mira de bloco), segurar sobe em curva suave até 1,45× em
+  0,45 s; inverter ou soltar recomeça. A média do primeiro meio segundo é a
+  taxa antiga.
+- **Física no ritmo do Beta.** Gravidade 13 / impulso 5,6 davam 0,88 s no ar e
+  1,25 s para cair 10 blocos (flutuante). Agora gravidade 29, arrasto 0,4/s e
+  impulso 8,6 reproduzem os três números da era a 60 Hz: pico 1,26 bloco,
+  0,6 s no ar, 10 blocos em 0,9 s. O chão é procurado a partir do maior dos
+  dois pés do passo, então uma queda perto da velocidade terminal (~1
+  bloco/passo) nunca atravessa a laje ou o pilar que cruzou.
+- **Dificuldade (Peaceful/Easy/Normal/Hard).** Opção global como na era, nos
+  dois menus de configuração (cfg v7). PEACEFUL não gera hostis, apaga os
+  vivos sem loot e regenera 1 de vida por segundo; EASY aplica `dano/3+1` e
+  HARD `dano×3/2` a golpes, flechas, explosões de creeper e bolas de fogo
+  (`game_damage_from_mob`); queda, lava, fogo, afogamento e TNT do próprio
+  jogador nunca escalam.
+- **Voo no Criativo.** Duplo toque de pulo (0,3 s) liga/desliga; pulo sobe e
+  sneak desce a 6 blocos/s; cruzeiro 7,0 (9,0 correndo) — abaixo dos 10,9 da
+  era de propósito, porque a janela 5×5 transmite uma seção por frame e um
+  corpo mais rápido passaria o voo parado na borda de carregamento. Descer
+  até o chão pousa; trocar para SURVIVAL derruba o corpo.
+- **Tela de configurações inicial** ganhou cabeçalho próprio e linhas que se
+  ajustam à altura, porque a décima linha (DIFFICULTY) subia o painel por
+  cima do subtítulo.
+
+Prova: `tests/test_feel_pass.c` (novo, tier rápido: pulo, queda com dano
+exato, queda terminal sobre pilar, rampa da câmera, escala das quatro
+dificuldades, regeneração/despawn do Peaceful, menu, voo completo) e o mixer
+em `tests/test_audio.c` (voz única idêntica ao bake, volume, liberação de
+voz, roubo com 3× o limite, faixa de 8 bits). Aparelho: **NOT VERIFIED** —
+em especial se o firmware do RG Nano expõe `/dev/dsp` e quais ioctls aceita.
+
 ## MineNano Auto Debug Version — build autônoma de diagnóstico (2026-10-13, pré-release)
 
 Build separada e OPK próprio (`dist/minenano-autodebug.opk`, entrada

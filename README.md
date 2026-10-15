@@ -27,7 +27,10 @@ The repository has an audited, playable software voxel slice running at native
   has pixel clouds, square sun/moon, stars, and a 20-minute day/night cycle with
   changing face light and fog.
 - **Play:** collision-aware movement with authentic Beta 1.7.3 dimensions
-  (2-block player height, 1.62 eye level, 0.22 collision radius), smooth step-up
+  (2-block player height, 1.62 eye level, 0.22 collision radius) and the
+  era's jump and fall pacing (1.25-block apex, 0.6 s airborne, ten blocks in
+  0.9 s), a camera that accelerates while a look button is held (a tap aims
+  finely, a hold turns fast), smooth step-up
   and edge descent, falling off ledges without getting stuck, ceiling clearance,
   and overhang support; non-solid water with swimming and an underwater screen
   tint; raycast mining and placement with a wireframe target highlight; **hold to
@@ -64,8 +67,10 @@ The repository has an audited, playable software voxel slice running at native
   the screen. These rules run in `src/game/world_sim.c`, on a bounded deferred
   pass, so they never eat a frame.
 - **Game modes:** **Survival** (damage, drops, tool wear, finite stock) and
-  **Creative** (invincible, one-hit breaking of any block, unlimited placement
-  and the whole catalog selectable). The mode is picked on the title screen,
+  **Creative** (invincible, one-hit breaking of any block, unlimited placement,
+  the whole catalog selectable, and **flight** on a double-tap of jump).
+  Beta's four **difficulties** (Peaceful clears hostiles and regenerates;
+  Easy/Hard scale mob damage by the era's rule) live in both settings menus. The mode is picked on the title screen,
   switchable from the pause menu and stored in the save.
 - **Menus:** a **startup title screen** (continue an existing world, create a
   new one, pick the game mode, open settings or quit — nothing is generated or

@@ -718,6 +718,8 @@ enum {
     /* Sound effects on/off. Kept beside lighting (both are output
        settings), before the game-mode switch. */
     MENU_SOUND,
+    /* Peaceful / easy / normal / hard: a gameplay setting, beside the mode. */
+    MENU_DIFFICULTY,
     MENU_GAME_MODE,
     /* Runtime-only: FPS, frame time and resident memory on the panel, so a
        physical RG Nano session can be measured without a shell. Not persisted
@@ -745,6 +747,19 @@ enum {
     GAME_MODE_SURVIVAL = 0,
     GAME_MODE_CREATIVE,
     GAME_MODE_COUNT
+};
+
+/* Beta's four difficulties. PEACEFUL keeps hostiles away and heals the
+   player 1 point a second (the era's peaceful regeneration); EASY and HARD
+   scale the damage hostile attacks deal (damage / 3 + 1 and damage * 3 / 2,
+   the era's rule); NORMAL is the unscaled game. A global option, like the
+   era's, stored in minenano.cfg rather than in the world. */
+enum {
+    DIFFICULTY_PEACEFUL = 0,
+    DIFFICULTY_EASY,
+    DIFFICULTY_NORMAL,
+    DIFFICULTY_HARD,
+    DIFFICULTY_COUNT
 };
 
 /* Beta weather states. RAIN falls everywhere but the desert; SNOW falls on
@@ -863,6 +878,8 @@ typedef struct {
        the settings menu can opt into it. Never serialized as anything but
        this bit; the driver treats it as opaque. */
     uint8_t sound;
+    /* DIFFICULTY_*; NORMAL by default (settings v7). */
+    uint8_t difficulty;
 } Settings;
 
 /* Furnaces hang off global block coordinates instead of a flat index into
@@ -1021,6 +1038,17 @@ typedef struct Game {
     /* Footstep edge detector: which half of the bob cycle the last footstep
        sound used. Transient, never serialized. */
     uint8_t step_pip;
+    /* Look acceleration (transient): how long each camera axis has been held
+       in one direction, signed by that direction. A tap turns slowly for
+       aiming at a block; a held button ramps up to a fast turn, the closest
+       a digital pad gets to a mouse. */
+    float look_hold_yaw;
+    float look_hold_pitch;
+    /* Creative flight (transient): double-tap jump toggles it; jump rises,
+       sneak sinks, touching the ground lands. `jump_tap_timer` is the
+       double-tap window left since the last jump press. */
+    uint8_t flying;
+    float jump_tap_timer;
     /* Delay/repeat timing for held D-pad navigation in small-screen menus. */
     float nav_repeat_timer;
     uint32_t seed;
@@ -1579,6 +1607,12 @@ int game_spawn_item(Game *game, uint8_t kind, uint8_t id, uint8_t count,
 int game_spawn_item_worn(Game *game, uint8_t kind, uint8_t id, uint8_t count,
                          float x, float y, float z, uint16_t durability);
 void game_damage(Game *game, int amount);
+/* Damage from a hostile mob or its projectile: scaled by the difficulty
+   (none on PEACEFUL) before game_damage. Environmental damage (falls, lava,
+   drowning, the player's own TNT) is never scaled, as in the era. */
+void game_damage_from_mob(Game *game, int amount);
+/* Applies the difficulty to the running game (mob pool gating). */
+void game_apply_difficulty(Game *game);
 /* Gameplay sound vocabulary, owned here so the game layer, the platform
    driver and the tests share one definition: the driver treats these values
    as opaque ints (see platform/rg_nano/audio.h). The setter is how main.c

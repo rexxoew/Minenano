@@ -342,9 +342,9 @@ int main(int argc, char **argv) {
         return 1;
     }
     (void)game_load_settings(&game);
-    /* Silent by default: init never opens the device. Events stay wired so
-       gameplay code never branches on audio; the per-frame apply below
-       opens the mixer only while the SOUND setting is on. The host never
+    /* Init never opens the device. Events stay wired so gameplay code
+       never branches on audio; the per-frame apply below opens the mixer
+       only while the SOUND setting is on (the default). The host never
        links this file at all. */
     minenano_audio_init();
     game_set_audio(minenano_audio_event);
@@ -595,6 +595,10 @@ int main(int argc, char **argv) {
             done = 1;
         }
 
+        /* Mix right before the render, the longest phase of the frame, so
+           the queue is full when it starts and the voices this frame raised
+           are already on their way. */
+        minenano_audio_pump();
         render_and_pace(&fb, &game, &adapt, adapt_up_seconds,
                         adapt_down_seconds, frame_budget, frame_start);
     }

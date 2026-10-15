@@ -2286,7 +2286,7 @@ static void draw_hotbar(Fbdev *fb, const Game *game) {
 static const char *const menu_labels[MENU_COUNT] = {
     "RESUME", "SAVE GAME", "LOAD GAME", "NEW WORLD", "INVERT Y", "INVERT X",
     "SENSITIVITY", "RENDER SIZE", "FPS LIMIT", "RENDER DIST", "LIGHTING",
-    "SOUND", "GAME MODE", "PERF OVERLAY", "QUIT"
+    "SOUND", "DIFFICULTY", "GAME MODE", "PERF OVERLAY", "QUIT"
 };
 
 static const char *game_mode_name(uint8_t mode) {
@@ -2299,6 +2299,8 @@ static const char *const render_size_names[RENDER_SIZE_COUNT] = {
 static const char *const fps_names[FPS_LIMIT_COUNT] = {"30", "60", "OFF"};
 static const char *const render_dist_names[RENDER_DIST_COUNT] = {
     "SHORT", "NORMAL", "FAR", "TINY"};
+static const char *const difficulty_names[DIFFICULTY_COUNT] = {
+    "PEACEFUL", "EASY", "NORMAL", "HARD"};
 
 static void menu_value_text(const Game *game, int index, char *out,
                             size_t out_size) {
@@ -2338,6 +2340,13 @@ static void menu_value_text(const Game *game, int index, char *out,
         case MENU_SOUND:
             snprintf(out, out_size, "%s",
                      game->settings.sound ? "ON" : "OFF");
+            break;
+        case MENU_DIFFICULTY:
+            snprintf(out, out_size, "%s",
+                     difficulty_names[game->settings.difficulty <
+                                      DIFFICULTY_COUNT
+                                          ? game->settings.difficulty
+                                          : DIFFICULTY_NORMAL]);
             break;
         case MENU_GAME_MODE:
             snprintf(out, out_size, "%s", game_mode_name(game->game_mode));
@@ -2510,17 +2519,30 @@ static void draw_dirt_backdrop(Fbdev *fb) {
 
 static void draw_main_menu(Fbdev *fb, const Game *game) {
     draw_dirt_backdrop(fb);
-    draw_text_centered(fb, 28, "MINENANO", TEXT_GOLD, 3);
-    draw_text_centered(fb, 56, "ORIGINAL VOXEL SANDBOX", 0x9fb0ba, 1);
-
     const int scale = 2;
-    const int row_height = 5 * scale + 6;
     const int settings_open = game->main_menu_settings != 0;
     const int count = settings_open ? MAIN_SETTINGS_ITEM_COUNT + 1 : MAIN_COUNT;
-    const int panel_width = fb->width < 200 ? fb->width - 16 : 180;
+    const int panel_width = fb->width < 200 ? fb->width - 16 : 196;
+    /* The settings page has twice the rows of the title page: it trades the
+       big logo for a small heading and tighter rows, so the panel never
+       climbs over the heading or the hint line at the bottom. */
+    int row_height = 5 * scale + 6;
+    int top;
+    if (settings_open) {
+        draw_text_centered(fb, 10, "SETTINGS", TEXT_GOLD, 2);
+        const int avail = fb->height - 34 - 32;
+        if (count * row_height + 10 > avail)
+            row_height = (avail - 10) / count;
+        if (row_height < 5 * scale + 3) row_height = 5 * scale + 3;
+        top = 34 + (avail - (count * row_height + 10)) / 2 + 5;
+    } else {
+        draw_text_centered(fb, 28, "MINENANO", TEXT_GOLD, 3);
+        draw_text_centered(fb, 56, "ORIGINAL VOXEL SANDBOX", 0x9fb0ba, 1);
+        const int panel_height = count * row_height + 10;
+        top = (fb->height - panel_height) / 2 + 14;
+    }
     const int panel_height = count * row_height + 10;
     const int left = (fb->width - panel_width) / 2;
-    const int top = (fb->height - panel_height) / 2 + 14;
     draw_panel(fb, left - 4, top - 5, panel_width + 8, panel_height);
     for (int i = 0; i < count; ++i) {
         const int row_top = top + i * row_height;
