@@ -764,7 +764,9 @@ int game_block_beta_id(uint8_t id) {
     return id < BLOCK_COUNT ? block_info[id].beta_id : -1;
 }
 
-/* Beta-era hardness in seconds of bare-hand work on the non-harvest path.
+/* Beta 1.7.3 block hardness (Block.setHardness), the number every dig time
+   is derived from: x1.5 seconds when the hand can harvest, x5 when it
+   cannot, divided by the tool's speed when the tool is the right one.
    -1 marks unbreakable (bedrock, fluids); 0 breaks on the first frame. */
 float game_block_hardness(uint8_t id) {
     switch (id) {
@@ -791,72 +793,67 @@ float game_block_hardness(uint8_t id) {
     case BLOCK_REDSTONE_WIRE:
     case BLOCK_REDSTONE_TORCH_OFF:
     case BLOCK_REDSTONE_TORCH_ON:
-    case BLOCK_LADDER:
-    case BLOCK_RAIL:
-    case BLOCK_POWERED_RAIL:
-    case BLOCK_DETECTOR_RAIL:
     case BLOCK_CROPS:
     case BLOCK_SUGAR_CANE:
     case BLOCK_COBWEB:
-    case BLOCK_LEVER:
-    case BLOCK_STONE_BUTTON:
-    case BLOCK_SNOW_LAYER:
     case BLOCK_REDSTONE_REPEATER_OFF:
     case BLOCK_REDSTONE_REPEATER_ON:
+    case BLOCK_TNT:
         return 0.0f;
+    case BLOCK_SNOW_LAYER: return 0.1f;
     case BLOCK_LEAVES:
     case BLOCK_BIRCH_LEAVES:
-    case BLOCK_SPRUCE_LEAVES: return 0.2f;
+    case BLOCK_SPRUCE_LEAVES:
+    case BLOCK_SNOW_BLOCK:
+    case BLOCK_BED: return 0.2f;
     case BLOCK_GLASS:
-    case BLOCK_ICE: return 0.3f;
-    case BLOCK_GRASS:
+    case BLOCK_GLOWSTONE: return 0.3f;
+    case BLOCK_LADDER:
+    case BLOCK_CACTUS:
+    case BLOCK_NETHERRACK: return 0.4f;
     case BLOCK_DIRT:
     case BLOCK_SAND:
+    case BLOCK_SOUL_SAND:
+    case BLOCK_ICE:
+    case BLOCK_CAKE:
+    case BLOCK_LEVER:
+    case BLOCK_STONE_BUTTON:
+    case BLOCK_STONE_PRESSURE_PLATE:
+    case BLOCK_WOOD_PRESSURE_PLATE:
+    case BLOCK_PISTON:
+    case BLOCK_STICKY_PISTON: return 0.5f;
+    case BLOCK_GRASS:
     case BLOCK_GRAVEL:
     case BLOCK_FARMLAND:
-    case BLOCK_SOUL_SAND: return 0.5f;
     case BLOCK_SPONGE:
     case BLOCK_CLAY: return 0.6f;
-    case BLOCK_STONE: return 1.5f;
+    case BLOCK_SANDSTONE:
+    case BLOCK_WOOL:
+    case BLOCK_NOTE_BLOCK: return 0.8f;
+    case BLOCK_PUMPKIN:
+    case BLOCK_JACK_O_LANTERN:
+    case BLOCK_STANDING_SIGN:
+    case BLOCK_WALL_SIGN: return 1.0f;
+    case BLOCK_STONE:
+    case BLOCK_BOOKSHELF: return 1.5f;
     case BLOCK_WOOD:
     case BLOCK_BIRCH_WOOD:
     case BLOCK_SPRUCE_WOOD:
     case BLOCK_PLANKS:
-    case BLOCK_BOOKSHELF:
-    case BLOCK_CHEST:
-    case BLOCK_CRAFTING_TABLE:
     case BLOCK_JUKEBOX:
-    case BLOCK_PUMPKIN:
-    case BLOCK_JACK_O_LANTERN:
     case BLOCK_FENCE:
     case BLOCK_WOOD_STAIRS:
-    case BLOCK_TRAPDOOR:
-    case BLOCK_WOOD_DOOR:
-    case BLOCK_WOOD_PRESSURE_PLATE:
-    case BLOCK_NOTE_BLOCK:
-    case BLOCK_BED: return 2.0f;
     case BLOCK_COBBLESTONE:
     case BLOCK_MOSSY_COBBLESTONE:
+    case BLOCK_COBBLESTONE_STAIRS:
     case BLOCK_BRICKS:
-    case BLOCK_NETHER_BRICK:
-    case BLOCK_SANDSTONE:
-    case BLOCK_SNOW_BLOCK:
-    case BLOCK_NETHERRACK:
-    case BLOCK_TNT:
-    case BLOCK_DISPENSER:
-    case BLOCK_STONE_PRESSURE_PLATE:
-    case BLOCK_GOLD_BLOCK:
-    case BLOCK_IRON_BLOCK:
-    case BLOCK_LAPIS_BLOCK:
-    case BLOCK_DIAMOND_BLOCK:
     case BLOCK_DOUBLE_SLAB:
     case BLOCK_SLAB:
-    case BLOCK_GLOWSTONE:
-    case BLOCK_STANDING_SIGN:
-    case BLOCK_WALL_SIGN:
-    case BLOCK_CAKE:
-    case BLOCK_IRON_DOOR:
-        return 2.5f;
+    case BLOCK_NETHER_BRICK: return 2.0f;
+    case BLOCK_CHEST:
+    case BLOCK_CRAFTING_TABLE: return 2.5f;
+    case BLOCK_TRAPDOOR:
+    case BLOCK_WOOD_DOOR:
     case BLOCK_COAL_ORE:
     case BLOCK_GOLD_ORE:
     case BLOCK_IRON_ORE:
@@ -864,10 +861,15 @@ float game_block_hardness(uint8_t id) {
     case BLOCK_DIAMOND_ORE:
     case BLOCK_REDSTONE_ORE:
     case BLOCK_LIT_REDSTONE_ORE:
+    case BLOCK_GOLD_BLOCK:
+    case BLOCK_LAPIS_BLOCK: return 3.0f;
     case BLOCK_FURNACE:
     case BLOCK_LIT_FURNACE:
-    case BLOCK_MONSTER_SPAWNER:
-    case BLOCK_WOOL: return 3.5f;
+    case BLOCK_DISPENSER: return 3.5f;
+    case BLOCK_IRON_BLOCK:
+    case BLOCK_DIAMOND_BLOCK:
+    case BLOCK_IRON_DOOR:
+    case BLOCK_MONSTER_SPAWNER: return 5.0f;
     case BLOCK_OBSIDIAN: return 10.0f;
     default: return 1.0f;
     }
@@ -964,43 +966,79 @@ static uint8_t mining_best_tool(uint8_t block) {
     }
 }
 
+/* Blocks the era's pickaxe is actually fast on (ItemPickaxe's effective
+   list). Everything else in the stone family — redstone ore, obsidian — the
+   pickaxe may harvest but digs at bare-hand speed, which is why obsidian is
+   the era's 15-second block even under diamond. */
+static int pickaxe_effective(uint8_t block) {
+    switch (block) {
+        case BLOCK_STONE:
+        case BLOCK_COBBLESTONE:
+        case BLOCK_MOSSY_COBBLESTONE:
+        case BLOCK_SLAB:
+        case BLOCK_DOUBLE_SLAB:
+        case BLOCK_SANDSTONE:
+        case BLOCK_NETHER_BRICK:
+        case BLOCK_COAL_ORE:
+        case BLOCK_IRON_ORE:
+        case BLOCK_GOLD_ORE:
+        case BLOCK_DIAMOND_ORE:
+        case BLOCK_LAPIS_ORE:
+        case BLOCK_IRON_BLOCK:
+        case BLOCK_GOLD_BLOCK:
+        case BLOCK_DIAMOND_BLOCK:
+        case BLOCK_LAPIS_BLOCK:
+        case BLOCK_ICE:
+        case BLOCK_NETHERRACK:
+            return 1;
+        default:
+            return 0;
+    }
+}
+
+/* The harvest level the hand actually carries: only a pickaxe has one, and
+   gold harvests like wood (the era's gold tools are fast, not strong). The
+   raw tier number cannot be compared directly — PICKAXE_GOLD is 5, above
+   diamond — and doing so let a gold pickaxe take obsidian and diamond. */
+static int pickaxe_harvest_level(const Game *game) {
+    if (!game || game->tool_kind != TOOL_PICKAXE) return PICKAXE_NONE;
+    if (game->pickaxe_tier == PICKAXE_GOLD) return PICKAXE_WOOD;
+    if (game->pickaxe_tier >= PICKAXE_TIER_COUNT) return PICKAXE_NONE;
+    return game->pickaxe_tier;
+}
+
 /* Seconds to break `id` with the equipped tool, following the classic
-   hardness * 1.5 / speed (harvest) or hardness * 5 (no tool) split. */
+   hardness * 1.5 / speed (harvest) or hardness * 5 (cannot harvest) split. */
 float game_mining_seconds(const Game *game, uint8_t id) {
+    static const float tool_speed[PICKAXE_TIER_COUNT] = {
+        1.0f, 2.0f, 4.0f, 6.0f, 8.0f, 12.0f};
     const float hardness = game_block_hardness(id);
     if (hardness < 0.0f) return -1.0f;
     /* Creative breaks any breakable block in a single hit, regardless of the
        required tool tier. */
     if (game && game->game_mode == GAME_MODE_CREATIVE) return 0.0f;
     if (hardness == 0.0f) return 0.0f;
-    /* Redstone ore breaks anomalously slowly in the era even with the right
-       pickaxe: no speed table applies to it. */
-    if (id == BLOCK_REDSTONE_ORE || id == BLOCK_LIT_REDSTONE_ORE)
-        return hardness * 5.0f;
-    const int equipped =
-        game->tool_kind != TOOL_NONE && game->pickaxe_tier != PICKAXE_NONE;
+    const int equipped = game->tool_kind != TOOL_NONE &&
+                         game->pickaxe_tier != PICKAXE_NONE &&
+                         game->pickaxe_tier < PICKAXE_TIER_COUNT;
+    const int fast_pick = game->tool_kind == TOOL_PICKAXE && equipped &&
+                          pickaxe_effective(id);
     const int required = mining_required_tier(id);
     if (required > PICKAXE_NONE) {
-        /* The stone family is pickaxe-only. The tier check used to be the whole
-           rule, which worked while the pickaxe was the only tool; an iron axe
-           must not inherit it. */
-        if (!equipped || game->tool_kind != TOOL_PICKAXE)
-            return hardness * 5.0f;
-        static const float pick_speed[PICKAXE_TIER_COUNT] = {
-            1.0f, 2.0f, 4.0f, 6.0f, 8.0f, 12.0f};
-        return hardness * 1.5f / pick_speed[game->pickaxe_tier];
+        /* The stone family is pickaxe-only and tier-gated: below the tier
+           (or with an axe) the era digs at the no-harvest rate. */
+        if (pickaxe_harvest_level(game) < required) return hardness * 5.0f;
+        return fast_pick ? hardness * 1.5f / tool_speed[game->pickaxe_tier]
+                         : hardness * 1.5f;
     }
+    if (fast_pick) return hardness * 1.5f / tool_speed[game->pickaxe_tier];
     if (equipped) {
         /* Shears have no tier: they are simply fast on the foliage they cut. */
         if (game->tool_kind == TOOL_SHEARS &&
             mining_best_tool(id) == TOOL_SHEARS)
             return hardness * 0.25f;
-        if (game->pickaxe_tier < PICKAXE_TIER_COUNT &&
-            mining_best_tool(id) == game->tool_kind) {
-            static const float tool_speed[PICKAXE_TIER_COUNT] = {
-                1.0f, 2.0f, 4.0f, 6.0f, 8.0f, 12.0f};
+        if (mining_best_tool(id) == game->tool_kind)
             return hardness * 1.5f / tool_speed[game->pickaxe_tier];
-        }
     }
     return hardness * 1.5f;
 }
@@ -4933,7 +4971,7 @@ static int break_will_remove(const Game *game, uint8_t block) {
     /* The tier now belongs to a tool kind. Without this an iron axe would
        inherit the pickaxe's tier rule and harvest ore it cannot harvest. */
     if (game->tool_kind != TOOL_PICKAXE) return block == BLOCK_STONE;
-    if (required <= game->pickaxe_tier) return 1;
+    if (required <= pickaxe_harvest_level(game)) return 1;
     return block == BLOCK_STONE;
 }
 
@@ -5261,7 +5299,8 @@ static void break_target(Game *game) {
             return;
         }
         if (!break_will_remove(game, harvested)) return;
-        if (!creative && mining_required_tier(harvested) > game->pickaxe_tier) {
+        if (!creative &&
+            mining_required_tier(harvested) > pickaxe_harvest_level(game)) {
             /* Stone by hand: it still breaks (and wears the tool), but the
                drop rules say nothing comes out. Gated ores and obsidian stay
                intact — break_will_remove already sent those back above. */
@@ -5288,7 +5327,7 @@ static void break_target(Game *game) {
         }
         uint8_t material = 0, material_amount = 0;
         int drops_material =
-            ore_material_drop(harvested, game->pickaxe_tier, &material,
+            ore_material_drop(harvested, pickaxe_harvest_level(game), &material,
                               &material_amount);
         if (!drops_material && harvested == BLOCK_GRAVEL &&
             block_drop_roll(game, hx, hy, hz) % 10u == 0u) {

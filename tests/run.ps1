@@ -529,6 +529,23 @@ $env:MINENANO_SAVE_DIR = $stormSave
 $stormCode = $LASTEXITCODE
 $env:MINENANO_SAVE_DIR = $prevStormDir
 if ($stormCode -ne 0) { throw "Storm checks failed (exit $stormCode)." }
+# Mining feel: Beta hardness table, the pickaxe effective list, gold
+# harvesting like wood and only a pickaxe harvesting the stone family.
+$miningExe = Join-Path $testDir 'test_mining_feel.exe'
+Invoke-Zig cc -target x86_64-windows-gnu -O2 -Wall -Wextra `
+    -I (Join-Path $root 'src\game') `
+    (Join-Path $root 'tests\test_mining_feel.c') `
+    -L $testDir -lminenano -lm -o $miningExe
+if ($LASTEXITCODE -ne 0) { throw 'Mining-feel test build failed.' }
+$miningSave = Join-Path $testDir 'mining-save'
+try { Remove-Item -Recurse -Force $miningSave -ErrorAction SilentlyContinue } catch { }
+New-Item -ItemType Directory -Force -Path $miningSave | Out-Null
+$prevMiningDir = $env:MINENANO_SAVE_DIR
+$env:MINENANO_SAVE_DIR = $miningSave
+& $miningExe
+$miningCode = $LASTEXITCODE
+$env:MINENANO_SAVE_DIR = $prevMiningDir
+if ($miningCode -ne 0) { throw "Mining-feel checks failed (exit $miningCode)." }
 # Nether crossing: portal ignition, 8:1 travel both ways, arrival
 # ring, dimension persistence across save/load. Private save
 # directory like the survival pass above.

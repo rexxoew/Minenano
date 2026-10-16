@@ -24,6 +24,20 @@
   terreno** por 0,3 s (`voxel_sky_set_flash`, de noite ou de dia) com o
   estrondo vindo da direção do raio. Fogo de raio só em NORMAL/HARD, como o
   portão de dificuldade da era. Prova: `tests/test_storms.c`.
+- **Mineração no ritmo do Beta.** Três erros que o jogador sente na mão:
+  (1) a picareta só acelerava blocos com tier exigido, então
+  **pedregulho, tijolo, laje, gelo, netherrack e blocos de minério levavam
+  3,75 s com qualquer picareta** — agora vale a lista de eficácia da
+  `ItemPickaxe` da era (pedregulho com picareta de pedra: 0,75 s);
+  (2) a **picareta de ouro** (tier 5 no enum, acima do diamante) colhia
+  obsidiana e diamante — agora colhe como madeira, e só uma picareta colhe a
+  família da pedra (machado em pedra quebra devagar e não dá pedregulho);
+  (3) a tabela de dureza voltou aos valores do Beta: netherrack 0,4,
+  pedra luminosa 0,3, lã 0,8, bloco de neve 0,2, cacto 0,4, minérios 3,0,
+  blocos de ferro/diamante e porta de ferro 5,0, pedregulho 2,0, TNT 0.
+  Minério de redstone e obsidiana são colhidos mas sem bônus de picareta,
+  como na era: 4,5 s com ferro (antes 17,5 s) e 15 s com diamante (antes
+  1,9 s). Prova: `tests/test_mining_feel.c` e `tests/test_era_rules.c`.
 
 ## Passe de sensação clássica — som, câmera, física, dificuldade e voo (2026-10-15)
 

@@ -132,6 +132,11 @@ zig cc -target x86_64-linux-gnu -O2 -Wall -Wextra   -I"$root/src/game" -I"$root/
 rm -rf "$root/build/tests/storm-save"
 mkdir -p "$root/build/tests/storm-save"
 HOME="$root/build/tests" MINENANO_SAVE_DIR="$root/build/tests/storm-save" "$root/build/tests/test_storms"
+# Mining feel: Beta hardness, pickaxe effective list, gold harvest level.
+zig cc -target x86_64-linux-gnu -O2 -Wall -Wextra   -I"$root/src/game"   "$root/tests/test_mining_feel.c" "$root/src/game/mobs.c"   "$root/src/game/farming.c" "$root/src/game/world_sim.c" "$root/src/game/shapes.c"   "$root/src/game/game.c" "$root/src/game/save.c"   "$root/src/game/world.c" "$root/src/game/region_store.c"   "$root/src/game/worldgen.c" "$root/src/game/lod.c"   "$root/src/game/lod2.c" -lm   -o "$root/build/tests/test_mining_feel"
+rm -rf "$root/build/tests/mining-save"
+mkdir -p "$root/build/tests/mining-save"
+HOME="$root/build/tests" MINENANO_SAVE_DIR="$root/build/tests/mining-save" "$root/build/tests/test_mining_feel"
 # Furnace smelt chain: pork, clay, logs and cactus in, cooked pork, brick,
 # charcoal and dye out, charcoal burning as fuel, and a pork smelt across a
 # save/load with its kind packing intact. Private save directory like the

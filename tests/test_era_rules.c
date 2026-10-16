@@ -197,7 +197,7 @@ int main(void) {
             game.mobs.mobs[i].alive = 0;
     }
 
-    /* --- Tool speeds: gold runs 12x, redstone crawls --------------------- */
+    /* --- Tool speeds: gold runs 12x, redstone digs at hand pace ---------- */
     {
         Game probe;
         memset(&probe, 0, sizeof(probe));
@@ -208,8 +208,10 @@ int main(void) {
                     (1.5f * 1.5f / 12.0f)) < 0.0001f);
         probe.tool_kind = TOOL_PICKAXE;
         probe.pickaxe_tier = PICKAXE_IRON;
+        /* The era's pickaxe harvests redstone ore at iron but is not fast
+           on it: hardness 3 x 1.5, no speed divisor. */
         CHECK(fabsf(game_mining_seconds(&probe, BLOCK_REDSTONE_ORE) -
-                    (3.5f * 5.0f)) < 0.0001f);
+                    (3.0f * 1.5f)) < 0.0001f);
     }
 
     /* --- Falls round up: 3.5 costs 1, 5.0 costs 2 ------------------------- */
