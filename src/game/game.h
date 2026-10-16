@@ -62,6 +62,8 @@
 
 /* Bed sleeping heals a little on waking, as the era did. */
 #define BED_SLEEP_HEAL 4
+/* Seconds a storm lightning strike lights the frame (Game.lightning_flash). */
+#define LIGHTNING_FLASH_SECONDS 0.3f
 /* Milk is a drink: Beta's only use for it was cake, which this game does not
    have, so the cup does what every other consumable here does. Documented as
    a Minenano substitution in docs/LIMITATIONS.md. */
@@ -1330,6 +1332,19 @@ typedef struct Game {
        starts clear, like a fresh morning. */
     uint8_t weather;
     float weather_timer;
+    /* Thunderstorm: set on about a third of the rain spells, cleared with
+       the sky. Only a storm strikes lightning (world_sim_lightning, on the
+       ambient thunder clock), and each strike lights the frame for
+       lightning_flash seconds, which the renderer reads. Transient. */
+    uint8_t storm;
+    float lightning_flash;
+    /* Plant growth clock (world_sim.c): the anim_time already turned into
+       growth samples, and a serial that hashes each sample's column, so
+       saplings and stalks age per second of play rather than per frame —
+       the same pace at 15 FPS on the panel as at 60 on the host. Transient:
+       a load restarts both, which costs at most one batch of samples. */
+    float growth_mark;
+    uint32_t growth_serial;
     float autosave_timer;
     /* Animation clock (seconds since world creation). Transient, never
        serialized: save.c writes explicit manifest fields and never touches it.

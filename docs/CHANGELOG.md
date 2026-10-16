@@ -53,6 +53,45 @@ apagar, migração completa e interrompida, e as telas dirigidas por
 `.gitattributes` (um checkout com `autocrlf` empacotava CRLF e o launcher
 recusava a entrada).
 
+## Passe de mundo vivo — plantas, tempestades e mineração (2026-10-15)
+
+- **Plantas crescem.** A muda caía das folhas mas nunca virava árvore, e a
+  cana e o cacto nunca subiam: num mapa finito, a madeira acabava. Agora a
+  muda (luz 9+, duas etapas na meta como na era) vira o carvalho do Beta —
+  tronco 4–6, duas camadas largas com cantos no cara-ou-coroa, topo em cruz,
+  e a grama sob o tronco vira terra; cana e cacto sobem um bloco por vez até
+  3. A amostragem é por **segundo de jogo** (120 amostras/s no anel de 49×49
+  em volta do jogador, ≈ uma visita por coluna a cada 20 s, o período do
+  random tick da era), não por frame, então o ritmo no aparelho a 15 FPS é o
+  mesmo do host a 60. **Farinha de osso** agora aduba: muda vira árvore na
+  hora (gasta mesmo bloqueada, como na era), trigo amadurece e grama brota
+  capim e flores em volta. Bug junto: com a opção LIGHTING desligada não
+  havia volume de luz para ler e **o trigo nunca crescia**; plantas agora
+  contam como iluminadas nesse caso. Prova: `tests/test_plant_growth.c`.
+- **Tempestades de verdade (bug).** O raio rodava em um a cada três lotes
+  adiados de **qualquer** chuva — ~6–7 raios por segundo a 60 FPS dentro de
+  24 blocos —, então toda floresta em volta pegava fogo a cada garoa, e o
+  trovão era um relógio fixo de 13 s sem raio nenhum. Agora cerca de um
+  terço das chuvas é **tempestade** (estado próprio, como na era); só ela
+  troveja, com um raio a cada 6–21 s, e cada raio **clareia o céu e o
+  terreno** por 0,3 s (`voxel_sky_set_flash`, de noite ou de dia) com o
+  estrondo vindo da direção do raio. Fogo de raio só em NORMAL/HARD, como o
+  portão de dificuldade da era. Prova: `tests/test_storms.c`.
+- **Mineração no ritmo do Beta.** Três erros que o jogador sente na mão:
+  (1) a picareta só acelerava blocos com tier exigido, então
+  **pedregulho, tijolo, laje, gelo, netherrack e blocos de minério levavam
+  3,75 s com qualquer picareta** — agora vale a lista de eficácia da
+  `ItemPickaxe` da era (pedregulho com picareta de pedra: 0,75 s);
+  (2) a **picareta de ouro** (tier 5 no enum, acima do diamante) colhia
+  obsidiana e diamante — agora colhe como madeira, e só uma picareta colhe a
+  família da pedra (machado em pedra quebra devagar e não dá pedregulho);
+  (3) a tabela de dureza voltou aos valores do Beta: netherrack 0,4,
+  pedra luminosa 0,3, lã 0,8, bloco de neve 0,2, cacto 0,4, minérios 3,0,
+  blocos de ferro/diamante e porta de ferro 5,0, pedregulho 2,0, TNT 0.
+  Minério de redstone e obsidiana são colhidos mas sem bônus de picareta,
+  como na era: 4,5 s com ferro (antes 17,5 s) e 15 s com diamante (antes
+  1,9 s). Prova: `tests/test_mining_feel.c` e `tests/test_era_rules.c`.
+
 ## Passe de sensação clássica — som, câmera, física, dificuldade e voo (2026-10-15)
 
 Primeiro lote da direção de produto "sentir como Minecraft clássico", atacando

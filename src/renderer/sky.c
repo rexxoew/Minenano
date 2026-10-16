@@ -65,6 +65,15 @@ void voxel_sky_set_nether(int nether) {
     sky_nether = nether ? 1 : 0;
 }
 
+/* See sky.h: lightning flash, 0 = none. Plain float, default 0. */
+static float sky_flash;
+
+void voxel_sky_set_flash(float amount) {
+    if (!(amount > 0.0f)) amount = 0.0f;
+    if (amount > 1.0f) amount = 1.0f;
+    sky_flash = amount;
+}
+
 void voxel_sky_set_overcast(float amount) {
     if (!(amount > 0.0f)) amount = 0.0f;
     if (amount > 1.0f) amount = 1.0f;
@@ -184,6 +193,9 @@ void voxel_sky_prepare(float day_phase, VoxelSkyFrame *frame) {
        clouds, stars, face light) into overcast together. Zero when clear,
        so every existing capture is bit-identical. */
     frame->daylight *= 1.0f - 0.45f * sky_overcast;
+    /* Lightning: the strike throws the frame most of the way to full day
+       for a few frames, night or noon. Zero outside a strike. */
+    frame->daylight += (1.0f - frame->daylight) * 0.85f * sky_flash;
     frame->night = 1.0f - smoothstep(-0.18f, 0.12f, sun_height);
     /* Beta 1.7.3 clouds read as hard white quads at ~0.80 in daylight; at
        the old 0.90 the layer piled into a soft mass (BETA173 visual audit

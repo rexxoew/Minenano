@@ -8227,6 +8227,7 @@ void voxel_renderer_draw(Fbdev *fb, const Game *game) {
     uint32_t *const target = native ? fb->pixels : render_buffer;
     VoxelSkyFrame sky;
     voxel_sky_set_overcast(game->weather == WEATHER_CLEAR ? 0.0f : 1.0f);
+    voxel_sky_set_flash(game->lightning_flash / LIGHTNING_FLASH_SECONDS);
     voxel_sky_set_nether(game->dimension == -1);
     voxel_sky_prepare(game->day_phase, &sky);
     if (visual_catalog_enabled && visual_ensure_environment())

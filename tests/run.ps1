@@ -495,6 +495,57 @@ $env:MINENANO_SAVE_DIR = $feelSave
 $feelCode = $LASTEXITCODE
 $env:MINENANO_SAVE_DIR = $prevFeelDir
 if ($feelCode -ne 0) { throw "Feel-pass checks failed (exit $feelCode)." }
+# Plant growth: saplings become oaks, cane and cactus climb to three,
+# bonemeal fertilizes — direct rules and through game_update.
+$plantExe = Join-Path $testDir 'test_plant_growth.exe'
+Invoke-Zig cc -target x86_64-windows-gnu -O2 -Wall -Wextra `
+    -I (Join-Path $root 'src\game') `
+    (Join-Path $root 'tests\test_plant_growth.c') `
+    -L $testDir -lminenano -lm -o $plantExe
+if ($LASTEXITCODE -ne 0) { throw 'Plant-growth test build failed.' }
+$plantSave = Join-Path $testDir 'plant-save'
+try { Remove-Item -Recurse -Force $plantSave -ErrorAction SilentlyContinue } catch { }
+New-Item -ItemType Directory -Force -Path $plantSave | Out-Null
+$prevPlantDir = $env:MINENANO_SAVE_DIR
+$env:MINENANO_SAVE_DIR = $plantSave
+& $plantExe
+$plantCode = $LASTEXITCODE
+$env:MINENANO_SAVE_DIR = $prevPlantDir
+if ($plantCode -ne 0) { throw "Plant-growth checks failed (exit $plantCode)." }
+# Thunderstorms: plain rain never strikes, a storm strikes every few
+# seconds, lightning fire follows the difficulty, the flash lifts the sky.
+$stormExe = Join-Path $testDir 'test_storms.exe'
+Invoke-Zig cc -target x86_64-windows-gnu -O2 -Wall -Wextra `
+    -I (Join-Path $root 'src\renderer') -I (Join-Path $root 'src\game') `
+    (Join-Path $root 'tests\test_storms.c') `
+    -L $testDir -lminenano -lm -o $stormExe
+if ($LASTEXITCODE -ne 0) { throw 'Storm test build failed.' }
+$stormSave = Join-Path $testDir 'storm-save'
+try { Remove-Item -Recurse -Force $stormSave -ErrorAction SilentlyContinue } catch { }
+New-Item -ItemType Directory -Force -Path $stormSave | Out-Null
+$prevStormDir = $env:MINENANO_SAVE_DIR
+$env:MINENANO_SAVE_DIR = $stormSave
+& $stormExe
+$stormCode = $LASTEXITCODE
+$env:MINENANO_SAVE_DIR = $prevStormDir
+if ($stormCode -ne 0) { throw "Storm checks failed (exit $stormCode)." }
+# Mining feel: Beta hardness table, the pickaxe effective list, gold
+# harvesting like wood and only a pickaxe harvesting the stone family.
+$miningExe = Join-Path $testDir 'test_mining_feel.exe'
+Invoke-Zig cc -target x86_64-windows-gnu -O2 -Wall -Wextra `
+    -I (Join-Path $root 'src\game') `
+    (Join-Path $root 'tests\test_mining_feel.c') `
+    -L $testDir -lminenano -lm -o $miningExe
+if ($LASTEXITCODE -ne 0) { throw 'Mining-feel test build failed.' }
+$miningSave = Join-Path $testDir 'mining-save'
+try { Remove-Item -Recurse -Force $miningSave -ErrorAction SilentlyContinue } catch { }
+New-Item -ItemType Directory -Force -Path $miningSave | Out-Null
+$prevMiningDir = $env:MINENANO_SAVE_DIR
+$env:MINENANO_SAVE_DIR = $miningSave
+& $miningExe
+$miningCode = $LASTEXITCODE
+$env:MINENANO_SAVE_DIR = $prevMiningDir
+if ($miningCode -ne 0) { throw "Mining-feel checks failed (exit $miningCode)." }
 # Nether crossing: portal ignition, 8:1 travel both ways, arrival
 # ring, dimension persistence across save/load. Private save
 # directory like the survival pass above.

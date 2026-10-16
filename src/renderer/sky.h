@@ -35,6 +35,10 @@ void voxel_sky_set_catalog_environment(const uint8_t *rgba, int width,
    face light all follow together. Defaults to 0; harnesses never set it,
    so every existing capture and gate is untouched. */
 void voxel_sky_set_overcast(float amount);
+/* Storm lightning flash, 0 = none, 1 = the strike's first frame. Lifts the
+   frame's daylight toward full day after the overcast scale, so a strike
+   lights the sky and the land together. Defaults to 0 (captures untouched). */
+void voxel_sky_set_flash(float amount);
 /* Nether palette: when set, voxel_sky_prepare paints the bloody dark
    instead of the day cycle (sky, fog, dim light, no clouds or stars).
    Defaults to 0; the renderer sets it from the dimension every frame. */

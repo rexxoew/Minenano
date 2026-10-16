@@ -269,6 +269,41 @@ static void fluid_tick(Game *game) {
     }
 }
 
+/* One lightning strike onto the tallest surface of a column hashed from `h`
+   in the 49x49 ring around the player. A flammable top catches (Normal and
+   Hard only, the era's difficulty gate on lightning fire); every strike
+   reports its cell so the caller can flash the sky and roll the thunder
+   from there. The storm clock in game.c decides when — this used to run
+   on every third deferred batch of any rain, which was several strikes a
+   second and set every forest in reach alight. */
+int world_sim_lightning(Game *game, uint32_t h, int *out_x, int *out_y,
+                        int *out_z) {
+    if (!game || !game->world) return 0;
+    h ^= h >> 15;
+    h *= 0x85ebca6bu;
+    h ^= h >> 13;
+    const int sx = minenano_floorf(game->x) - 24 + (int)(h % 49u);
+    const int sz = minenano_floorf(game->z) - 24 + (int)((h >> 9) % 49u);
+    int sy = WORLD_HEIGHT - 2;
+    for (; sy > 0; --sy)
+        if (game_block(game, sx, sy, sz) != BLOCK_AIR) break;
+    if (sy <= 0 || sy >= WORLD_HEIGHT - 1) return 0;
+    const uint8_t top = game_block(game, sx, sy, sz);
+    if (top == BLOCK_BEDROCK) return 0;   /* unloaded haze, not a surface */
+    if (game->settings.difficulty >= DIFFICULTY_NORMAL &&
+        block_is_flammable(top) &&
+        game_block(game, sx, sy + 1, sz) == BLOCK_AIR &&
+        game_set_block(game, sx, sy + 1, sz, BLOCK_FIRE) == WORLD_ACCESS_OK) {
+        (void)game_set_meta(game, sx, sy + 1, sz, 0);
+        game->changed_blocks++;
+        game_mark_persistent_change(game);
+    }
+    if (out_x) *out_x = sx;
+    if (out_y) *out_y = sy;
+    if (out_z) *out_z = sz;
+    return 1;
+}
+
 /* One bounded fire step: a fire cell spreads to a flammable neighbour, dies
    out when it has nothing to eat, and is extinguished by water next to it
    or rain overhead. Fire on netherrack never burns out, the era's eternal
@@ -281,31 +316,6 @@ static void fire_tick(Game *game) {
     const int raining = game->weather == WEATHER_RAIN;
     static const int dirs[6][3] = {{1, 0, 0},  {-1, 0, 0}, {0, 0, 1},
                                    {0, 0, -1}, {0, 1, 0},  {0, -1, 0}};
-    /* Lightning: one strike per batch in rain, onto the tallest surface in
-       a hashed column. Flammables catch, the rest just hear it (the rumble
-       rides the ambience clock in game.c). */
-    if (raining && (frame % 3u) == 0u) {
-        uint32_t h = game->seed ^ (frame * 2654435761u) ^ 0x5bd1e995u;
-        h ^= h >> 15;
-        const int sx = px - 24 + (int)(h % 49u);
-        const int sz = pz - 24 + (int)((h >> 9) % 49u);
-        int sy = WORLD_HEIGHT - 2;
-        for (; sy > 0; --sy) {
-            const uint8_t b = game_block(game, sx, sy, sz);
-            if (b != BLOCK_AIR) break;
-        }
-        if (sy > 0 && sy < WORLD_HEIGHT - 1) {
-            const uint8_t top = game_block(game, sx, sy, sz);
-            if (block_is_flammable(top) &&
-                game_block(game, sx, sy + 1, sz) == BLOCK_AIR &&
-                game_set_block(game, sx, sy + 1, sz, BLOCK_FIRE) ==
-                    WORLD_ACCESS_OK) {
-                (void)game_set_meta(game, sx, sy + 1, sz, 0);
-                game->changed_blocks++;
-                game_mark_persistent_change(game);
-            }
-        }
-    }
     for (int k = 0; k < 6; ++k) {
         uint32_t h = game->seed ^ (uint32_t)(k * 3266489917u) ^ (frame * 131u) ^
                      (game->changed_blocks * 17u);
@@ -614,11 +624,209 @@ static void snow_tick(Game *game) {
     }
 }
 
+/* ------------------------------------------------------------------------- */
+/* Plant growth: saplings, sugar cane, cactus, bonemeal                       */
+/* ------------------------------------------------------------------------- */
+
+static uint32_t plant_hash(uint32_t h) {
+    h ^= h >> 16;
+    h *= 0x7feb352du;
+    h ^= h >> 15;
+    h *= 0x846ca68bu;
+    h ^= h >> 16;
+    return h;
+}
+
+/* Brightest of sky and block light at a cell. With the LIGHTING setting off
+   there is no light volume to read, and a garden must not stop growing
+   because of a render option: the cell then counts as daylit. */
+static int cell_light(const Game *game, int x, int y, int z) {
+    uint8_t lamp = 0;
+    if (!world_lighting_enabled(game->world)) return 15;
+    if (world_get_light(game->world, x, y, z, &lamp) != WORLD_ACCESS_OK)
+        return 0;
+    const int sky = (lamp >> 4) & 15;
+    const int blk = lamp & 15;
+    return sky > blk ? sky : blk;
+}
+
+static int put_cell(Game *game, int x, int y, int z, uint8_t id) {
+    if (game_set_block(game, x, y, z, id) != WORLD_ACCESS_OK) return 0;
+    (void)game_set_meta(game, x, y, z, 0);
+    return 1;
+}
+
+/* The era's oak (WorldGenTrees): a trunk of 4-6 logs, two wide leaf layers
+   of radius 2 around the top two logs, two narrow layers of radius 1 above
+   them; wide corners drop out on a coin toss and the crown's cap is a plus.
+   The same layer rule the generator stamps, so a grown tree and a generated
+   one are the same species. Refuses (and changes nothing) when the soil is
+   wrong, the trunk is obstructed or any crown cell is solid. */
+int world_sim_grow_tree(Game *game, int x, int y, int z, uint32_t roll) {
+    if (!game || !game->world) return 0;
+    if (game_block(game, x, y, z) != BLOCK_SAPLING) return 0;
+    const uint8_t soil = game_block(game, x, y - 1, z);
+    if (soil != BLOCK_GRASS && soil != BLOCK_DIRT) return 0;
+    const int height = 4 + (int)(plant_hash(roll) % 3u);
+    const int top = y + height - 1;   /* highest log */
+    if (top + 1 >= WORLD_HEIGHT - 1) return 0;
+    for (int ty = y + 1; ty <= top; ++ty) {
+        const uint8_t id = game_block(game, x, ty, z);
+        if (id != BLOCK_AIR && !block_is_leaf(id)) return 0;
+    }
+    for (int ly = top - 2; ly <= top + 1; ++ly) {
+        const int r = ly <= top - 1 ? 2 : 1;
+        for (int dz = -r; dz <= r; ++dz)
+            for (int dx = -r; dx <= r; ++dx) {
+                const uint8_t id = game_block(game, x + dx, ly, z + dz);
+                if (id != BLOCK_AIR && !block_is_leaf(id) &&
+                    !(dx == 0 && dz == 0 && ly <= top))
+                    return 0;
+            }
+    }
+    /* The ground under a trunk turns to dirt, as in the era. */
+    if (soil == BLOCK_GRASS) (void)put_cell(game, x, y - 1, z, BLOCK_DIRT);
+    for (int ty = y; ty <= top; ++ty) (void)put_cell(game, x, ty, z, BLOCK_WOOD);
+    for (int ly = top - 2; ly <= top + 1; ++ly) {
+        const int r = ly <= top - 1 ? 2 : 1;
+        for (int dz = -r; dz <= r; ++dz)
+            for (int dx = -r; dx <= r; ++dx) {
+                if (dx == 0 && dz == 0 && ly <= top) continue;
+                if ((dx == r || dx == -r) && (dz == r || dz == -r)) {
+                    if (ly == top + 1) continue;
+                    const uint32_t c = plant_hash(
+                        roll ^ (uint32_t)((dx + 3) * 7 + (dz + 3) * 61 +
+                                          ly * 977));
+                    if (c & 1u) continue;
+                }
+                if (game_block(game, x + dx, ly, z + dz) == BLOCK_AIR)
+                    (void)put_cell(game, x + dx, ly, z + dz, BLOCK_LEAVES);
+            }
+    }
+    game->changed_blocks++;
+    game_mark_persistent_change(game);
+    return 1;
+}
+
+/* Cane and cactus climb one block at a time to the era's three. */
+static int grow_stalk(Game *game, int x, int y, int z, uint8_t id) {
+    int height = 1;
+    while (height < 3 && y - height >= 0 &&
+           game_block(game, x, y - height, z) == id)
+        ++height;
+    if (height >= 3 || y + 1 >= WORLD_HEIGHT) return 0;
+    if (game_block(game, x, y + 1, z) != BLOCK_AIR) return 0;
+    if (!put_cell(game, x, y + 1, z, id)) return 0;
+    game->changed_blocks++;
+    game_mark_persistent_change(game);
+    return 1;
+}
+
+/* Growth samples per second of play, spread over the 49x49 ring around the
+   player: each column is reached about once every 20 s — the era's own
+   random-tick period per block. Only that ring ages while the era aged every
+   loaded chunk, so the per-hit odds are a few times the era's (sapling 1 in
+   7 per stage, two stages; stalks 1 in 8 per block): a planted sapling
+   shades over in roughly five minutes of standing near it. */
+#define PLANT_SAMPLES_PER_SECOND 120.0f
+#define PLANT_SAMPLES_PER_BATCH 24
+
+/* One bounded growth step: the samples owed since the last batch (by the
+   animation clock, so the pace does not follow the frame rate), capped so a
+   long stall cannot turn into a burst. */
+static void plant_tick(Game *game) {
+    if (!game || !game->world) return;
+    if (game->anim_time < game->growth_mark) game->growth_mark = 0.0f;
+    int owed = (int)((game->anim_time - game->growth_mark) *
+                     PLANT_SAMPLES_PER_SECOND);
+    if (owed <= 0) return;
+    game->growth_mark += (float)owed / PLANT_SAMPLES_PER_SECOND;
+    if (owed > PLANT_SAMPLES_PER_BATCH) owed = PLANT_SAMPLES_PER_BATCH;
+    const int px = minenano_floorf(game->x);
+    const int pz = minenano_floorf(game->z);
+    for (int k = 0; k < owed; ++k) {
+        const uint32_t h = plant_hash(game->seed ^
+                                      (game->growth_serial++ * 668265263u) ^
+                                      0x27d4eb2fu);
+        const int x = px - 24 + (int)(h % 49u);
+        const int z = pz - 24 + (int)((h >> 8) % 49u);
+        int y = WORLD_HEIGHT - 1;
+        uint8_t id = BLOCK_AIR;
+        /* Down through sky and canopy to the first thing that is neither:
+           a sapling under its parent's leaves still counts. */
+        for (; y > 0; --y) {
+            id = game_block(game, x, y, z);
+            if (id != BLOCK_AIR && !block_is_leaf(id)) break;
+        }
+        if (y <= 0) continue;
+        const uint32_t roll = h >> 16;
+        if (id == BLOCK_SAPLING) {
+            if (cell_light(game, x, y, z) < 9) continue;
+            if (roll % 7u) continue;
+            uint8_t meta = 0;
+            if (world_get_meta(game->world, x, y, z, &meta) != WORLD_ACCESS_OK)
+                continue;
+            if (!(meta & 8u)) {
+                if (game_set_meta(game, x, y, z, (uint8_t)(meta | 8u)) ==
+                    WORLD_ACCESS_OK)
+                    game_mark_persistent_change(game);
+            } else {
+                (void)world_sim_grow_tree(game, x, y, z, h);
+            }
+        } else if (id == BLOCK_SUGAR_CANE || id == BLOCK_CACTUS) {
+            if (roll % 8u) continue;
+            (void)grow_stalk(game, x, y, z, id);
+        }
+    }
+}
+
+/* Bonemeal on a cell. Returns 1 when the dose is spent: a sapling tries to
+   become a tree (spent even when it is boxed in, as in the era), a crop
+   ripens at once, and a lawn sprouts tall grass with the odd flower in the
+   cells around it. Anything else refuses. */
+int world_sim_fertilize(Game *game, int x, int y, int z, uint32_t roll) {
+    if (!game || !game->world) return 0;
+    const uint8_t id = game_block(game, x, y, z);
+    if (id == BLOCK_SAPLING) {
+        (void)world_sim_grow_tree(game, x, y, z, roll);
+        return 1;
+    }
+    if (id == BLOCK_CROPS) {
+        if (game_set_meta(game, x, y, z, 7) != WORLD_ACCESS_OK) return 0;
+        game->changed_blocks++;
+        game_mark_persistent_change(game);
+        return 1;
+    }
+    if (id != BLOCK_GRASS) return 0;
+    int sprouted = 0;
+    for (int i = 0; i < 24; ++i) {
+        const uint32_t h = plant_hash(roll ^ (uint32_t)(i * 2654435761u));
+        const int gx = x - 3 + (int)(h % 7u);
+        const int gz = z - 3 + (int)((h >> 4) % 7u);
+        for (int gy = y + 1; gy >= y - 1; --gy) {
+            if (game_block(game, gx, gy, gz) != BLOCK_GRASS) continue;
+            if (game_block(game, gx, gy + 1, gz) != BLOCK_AIR) break;
+            const uint32_t pick = (h >> 12) % 10u;
+            const uint8_t plant = pick == 0u   ? BLOCK_DANDELION
+                                  : pick == 1u ? BLOCK_ROSE
+                                               : BLOCK_TALL_GRASS;
+            if (put_cell(game, gx, gy + 1, gz, plant)) ++sprouted;
+            break;
+        }
+    }
+    if (sprouted) {
+        game->changed_blocks++;
+        game_mark_persistent_change(game);
+    }
+    return 1;
+}
+
 /* One deferred batch, in the order the era applied it: growth, then flow, then
    ignition, then the circuit — so a lever flipped this frame has already
    powered its wire before the next frame draws it. */
 void world_sim_tick(Game *game) {
     grass_spread_tick(game);
+    plant_tick(game);
     fluid_tick(game);
     fire_tick(game);
     snow_tick(game);

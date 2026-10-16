@@ -244,9 +244,12 @@
   the camera basis (`draw_precip`), so looking up or down moves them and near
   drops are larger than far ones; a per-column top check keeps caves, houses
   and overhangs dry. The earlier version was a screen-space filter that
-  ignored the camera. Thunder rumbles on a clock and lightning sets
-  flammables alight; snow accumulates layers and skins water with ice in
-  the cold. There is no thunder flash, and ice never melts.
+  ignored the camera. About a third of rain spells are thunderstorms: only
+  those strike, every 6-21 s somewhere within 24 blocks, each strike
+  flashing the sky and land toward daylight for 0.3 s with the rumble rolled
+  from its bearing, and setting a flammable top alight on Normal/Hard.
+  Lightning never hurts the player or mobs. Snow accumulates layers and
+  skins water with ice in the cold; ice never melts.
 * **There is no calibration screen.** `CALIBRATE` is not a game feature: no
   menu entry, button, `Game` field or flow. `src/game/calib.c` and the
   renderer's `voxel_renderer_calibrate_*` stages survive as harness code — a
