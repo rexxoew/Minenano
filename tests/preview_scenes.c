@@ -201,8 +201,55 @@ static int find_cave_pocket(const Game *game, int *out_x, int *out_y,
     return 0;
 }
 
+/* A pocket just over the deep-cave lava (generator v10: cave cells at
+   y <= 10 hold lava, as in Beta 1.7.3): the low corner of a 3x3x3 air pocket
+   at y 11..13 standing on lava, with the longest open run as its view. */
+static int find_lava_pocket(const Game *game, int *out_x, int *out_y,
+                            int *out_z, int *out_dir) {
+    static const int DX[4] = {1, -1, 0, 0};
+    static const int DZ[4] = {0, 0, 1, -1};
+    for (int z = 64; z < WORLD_DEPTH - 64; z += 2) {
+        for (int x = 64; x < WORLD_WIDTH - 64; x += 2) {
+            for (int y = 11; y <= 13; ++y) {
+                if (!box_is_air(game, x - 1, y, z - 1, 3, 3, 3)) continue;
+                if (oracle(game, x, y - 1, z) != BLOCK_STATIONARY_LAVA)
+                    continue;
+                int run = 0, dir = 0;
+                for (int d = 0; d < 4; ++d) {
+                    const int r = open_run(game, x, y, z, DX[d], DZ[d], 24);
+                    if (r > run) { run = r; dir = d; }
+                }
+                if (run < 8) continue;
+                *out_x = x;
+                *out_y = y;
+                *out_z = z;
+                *out_dir = dir;
+                return 1;
+            }
+        }
+    }
+    return 0;
+}
+
 int preview_setup_scene(Game *game, const char *name) {
     if (!name) return 0;
+
+    if (strcmp(name, "deep-cave") == 0) {
+        /* The bottom of the caves: lava floors at y <= 10, the era's
+           deep-cave signature. Lava emits light, so the frame needs no
+           torch. Looks a little down so the floor is in view. */
+        int cx = -1, cy = 0, cz = -1, dir = 0;
+        static const int DX[4] = {1, -1, 0, 0};
+        static const int DZ[4] = {0, 0, 1, -1};
+        if (!find_lava_pocket(game, &cx, &cy, &cz, &dir)) {
+            fputs("no lava pocket found for the deep-cave scene\n", stderr);
+            return -1;
+        }
+        place(game, (float)cx + 0.5f, (float)cy, (float)cz + 0.5f,
+              atan2f((float)DX[dir], (float)DZ[dir]), -0.35f);
+        if (!recenter_caches(game)) return -2;
+        return 1;
+    }
 
     if (strcmp(name, "seam") == 0) {
         /* Chunk-boundary view: the camera stands on the x=432 seam between

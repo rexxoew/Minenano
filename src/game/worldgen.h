@@ -46,12 +46,25 @@
    single block above the local surface (the one proven above-surface float the
    structure audit reported). Placement hashes are untouched (layout still at
    6), so no site moves; the only byte that changes is the strutted wall stone,
-   which is now absent. Older worlds are refused, as with every terrain change. */
-#define MINENANO_WORLDGEN_VERSION 9u
+   which is now absent. Older worlds are refused, as with every terrain change.
+
+   Version 10 is the "Beta census" generator over version 9: rules measured
+   against Beta 1.7.3 with tests/terrain_census.c and corrected where they
+   were off by multiples. Ores follow the era's height ranges and per-chunk
+   counts (iron to y 63, ~77 per chunk instead of ~5 under y 32; redstone,
+   gold, diamond and coal raised to match) as thinned veins; cave cells at
+   y <= 10 hold lava like the era's carver; lava lakes stay underground nine
+   times in ten (surface lava fell from 7.8% of chunks to under 1%); plains
+   and tundra are treeless and savanna/shrubland/swamp keep only the bonus
+   tree, with the era's species mix (forest birch 1 in 5, big oaks, no
+   acacia or bushes); dead bushes only in the desert, ~2 per chunk. Layout
+   hashes stay frozen at 6, so no surviving tree or structure moves. Older
+   worlds are refused, as with every terrain change. */
+#define MINENANO_WORLDGEN_VERSION 10u
 
 /* Nether generation version: a separate lineage from the overworld's, so
    region records stamped (nether-seed, 110) never collide with overworld
-   ones and the oracle tests (which pin version 9) are untouched. v110 adds
+   ones and the oracle tests (which pin the overworld version) are untouched. v110 adds
    the fortress ruins; older Nether records regenerate under the new key. */
 #define MINENANO_NETHER_VERSION 110u
 

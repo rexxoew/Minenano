@@ -441,6 +441,20 @@ zig cc -target x86_64-linux-gnu -O2 -Wall -Wextra \
   "$root/src/game/world.c" "$root/src/game/worldgen.c" \
   -lm -o "$root/build/tests/test_lod"
 "$root/build/tests/test_lod"
+# Generator memos: memo ON byte-identical to memo OFF.
+zig cc -target x86_64-linux-gnu -O2 -Wall -Wextra \
+  -I"$root/src/game" \
+  "$root/tests/test_worldgen_memo.c" "$root/src/game/lod.c" \
+  "$root/src/game/lod2.c" \
+  "$root/src/game/world.c" "$root/src/game/worldgen.c" \
+  -lm -o "$root/build/tests/test_worldgen_memo"
+"$root/build/tests/test_worldgen_memo"
+# Generator v10 rules measured against Beta 1.7.3.
+zig cc -target x86_64-linux-gnu -O2 -Wall -Wextra \
+  -I"$root/src/game" \
+  "$root/tests/test_worldgen_beta.c" "$root/src/game/worldgen.c" \
+  -lm -o "$root/build/tests/test_worldgen_beta"
+"$root/build/tests/test_worldgen_beta"
 # test_worldgen_integrity shares this build line: it needs the generator, the
 # world cache and the LOD1 derivation, and nothing else. Deep gates: slow
 # whole-world and LOD sweeps, skipped by the fast default.
