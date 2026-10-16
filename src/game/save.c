@@ -20,6 +20,7 @@
 #include <sys/stat.h>
 #include <sys/types.h>
 #include <unistd.h>
+#include <dirent.h>
 #define MINENANO_MKDIR(path) mkdir(path, 0755)
 #endif
 
@@ -31,6 +32,11 @@
 #define SETTINGS_NAME "minenano.cfg"
 
 static char save_dir[PATH_LIMIT];
+/* Active world slot directory (save_dir/worldN). While no slot is selected
+   (world_slot < 0) the world lives directly in save_dir, which is the
+   pre-slot layout every harness still uses. */
+static char world_dir[PATH_LIMIT];
+static int world_slot = -1;
 static char program_dir[PATH_LIMIT];
 static int save_dir_ready = 0;
 static int save_dir_writable = 0;
@@ -331,8 +337,7 @@ static int item_entity_record_is_valid(const ItemEntity *item) {
 #define MNR2_FORMAT_VERSION 6u
 
 static int world_manifest_path(char *out, size_t out_size) {
-    (void)resolve_save_dir();
-    return join_path(out, out_size, save_dir, WORLD_NAME_MNR2);
+    return join_path(out, out_size, game_save_dir(), WORLD_NAME_MNR2);
 }
 
 /* True when a legacy v12 file is present. MNR2 never opens it; this only
@@ -347,9 +352,9 @@ int game_legacy_save_exists(void) {
     return 1;
 }
 
-GameSaveProbe game_probe_save(void) {
-    char path[PATH_LIMIT];
-    if (!world_manifest_path(path, sizeof(path))) return SAVE_PROBE_IO_ERROR;
+/* Reads the fixed MNR2 header only (magic, version, dimensions, seed); the
+   manifest layout itself is never touched here. */
+static GameSaveProbe probe_manifest(const char *path, uint32_t *seed_out) {
     FILE *file = fopen(path, "rb");
     if (!file) return SAVE_PROBE_MISSING;
     char magic[8];
@@ -364,7 +369,14 @@ GameSaveProbe game_probe_save(void) {
     if (memcmp(magic, expected, sizeof(magic)) != 0 ||
         version != MNR2_FORMAT_VERSION)
         return SAVE_PROBE_CORRUPT;
+    if (seed_out) *seed_out = seed;
     return SAVE_PROBE_VALID;
+}
+
+GameSaveProbe game_probe_save(void) {
+    char path[PATH_LIMIT];
+    if (!world_manifest_path(path, sizeof(path))) return SAVE_PROBE_IO_ERROR;
+    return probe_manifest(path, NULL);
 }
 
 /* Flushes every resident dirty column through the incremental queue before
@@ -1052,8 +1064,15 @@ int game_load(Game *game) {
 }
 const char *game_save_dir(void) {
     (void)resolve_save_dir();
+    return world_slot >= 0 ? world_dir : save_dir;
+}
+
+const char *game_save_root(void) {
+    (void)resolve_save_dir();
     return save_dir;
 }
+
+/* SLOTS_MARKER */
 
 /* ------------------------------------------------------------------------- */
 /* Region storage hooks for the world layer                                  */
@@ -1346,4 +1365,396 @@ int game_load_settings(Game *game) {
     if (version == 6) game->settings.sound = payload[7] ? 1 : 0;
     game_apply_lighting(game);
     return 1;
+}
+
+/* ------------------------------------------------------------------------- */
+/* World slots                                                               */
+/*                                                                           */
+/* Each world lives in its own directory, save_dir/world1 .. worldN, holding  */
+/* the untouched MNR2 pair (world.dat + r.*.mnr) plus a small text slot.txt   */
+/* with the display name, the seed chosen at creation, the creation mode and  */
+/* a last-played counter. The settings file stays in save_dir. A world found  */
+/* directly in save_dir (the single-slot layout) is moved into a free slot    */
+/* by game_world_slots_migrate: region files first, world.dat last, so an     */
+/* interrupted move resumes into the same slot on the next boot.             */
+/* ------------------------------------------------------------------------- */
+
+#define SLOT_META_NAME "slot.txt"
+#define SLOT_FILE_LIMIT 96
+#define SLOT_FILE_NAME_LIMIT 64
+
+/* Directory scratch, shared by migration and delete. Neither runs per frame
+   (only on boot or on a menu action), so a static table keeps the stack
+   small without any heap traffic. */
+static char slot_files[SLOT_FILE_LIMIT][SLOT_FILE_NAME_LIMIT];
+
+static int slot_dir_path(int slot, char *out, size_t out_size) {
+    if (slot < 0 || slot >= WORLD_SLOT_COUNT) return 0;
+    char name[16];
+    snprintf(name, sizeof(name), "world%d", slot + 1);
+    (void)resolve_save_dir();
+    return join_path(out, out_size, save_dir, name);
+}
+
+static int slot_file_path(int slot, const char *name, char *out,
+                          size_t out_size) {
+    char dir[PATH_LIMIT];
+    return slot_dir_path(slot, dir, sizeof(dir)) &&
+           join_path(out, out_size, dir, name);
+}
+
+static int path_exists(const char *path) {
+    FILE *file = fopen(path, "rb");
+    if (!file) return 0;
+    fclose(file);
+    return 1;
+}
+
+/* Lists up to SLOT_FILE_LIMIT regular file names of `dir` into slot_files.
+   Returns the count, or -1 when the directory cannot be opened. */
+static int list_files(const char *dir) {
+    int count = 0;
+#ifdef _WIN32
+    char pattern[PATH_LIMIT];
+    if (!join_path(pattern, sizeof(pattern), dir, "*")) return -1;
+    WIN32_FIND_DATAA data;
+    HANDLE find = FindFirstFileA(pattern, &data);
+    if (find == INVALID_HANDLE_VALUE) return -1;
+    do {
+        if (data.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) continue;
+        if (strlen(data.cFileName) >= SLOT_FILE_NAME_LIMIT) continue;
+        snprintf(slot_files[count], SLOT_FILE_NAME_LIMIT, "%s", data.cFileName);
+        ++count;
+    } while (count < SLOT_FILE_LIMIT && FindNextFileA(find, &data));
+    FindClose(find);
+#else
+    DIR *handle = opendir(dir);
+    if (!handle) return -1;
+    struct dirent *entry;
+    while (count < SLOT_FILE_LIMIT && (entry = readdir(handle)) != NULL) {
+        if (strlen(entry->d_name) >= SLOT_FILE_NAME_LIMIT) continue;
+        char path[PATH_LIMIT];
+        struct stat info;
+        if (!join_path(path, sizeof(path), dir, entry->d_name) ||
+            stat(path, &info) != 0 || !S_ISREG(info.st_mode))
+            continue;
+        snprintf(slot_files[count], SLOT_FILE_NAME_LIMIT, "%s", entry->d_name);
+        ++count;
+    }
+    closedir(handle);
+#endif
+    return count;
+}
+
+static int is_region_file_name(const char *name) {
+    const size_t length = strlen(name);
+    return length > 6 && name[0] == 'r' && name[1] == '.' &&
+           strcmp(name + length - 4, ".mnr") == 0;
+}
+
+/* Moves one file without ever replacing an existing destination: a name
+   already present in the slot is left alone and the source stays put, so a
+   collision can only leave a stray copy behind, never lose one. */
+static int move_file_no_replace(const char *from, const char *to) {
+    if (path_exists(to)) return 0;
+#ifdef _WIN32
+    if (!MoveFileExA(from, to, MOVEFILE_WRITE_THROUGH)) return 0;
+#else
+    if (rename(from, to) != 0) return 0;
+#endif
+    return sync_parent_directory(to);
+}
+
+static int remove_directory(const char *dir) {
+#ifdef _WIN32
+    return _rmdir(dir) == 0;
+#else
+    return rmdir(dir) == 0;
+#endif
+}
+
+/* Folds a typed or stored name onto the font's alphabet (A-Z, 0-9, space,
+   '-'), collapses and trims spaces and caps the length. Empty becomes
+   "WORLD n". `name` holds at least WORLD_NAME_LIMIT + 1 bytes. */
+void game_world_name_sanitize(char *name, int slot) {
+    char clean[WORLD_NAME_LIMIT + 1];
+    int length = 0;
+    for (const char *p = name; *p && length < WORLD_NAME_LIMIT; ++p) {
+        char c = *p;
+        if (c >= 'a' && c <= 'z') c = (char)(c - 'a' + 'A');
+        const int ok = (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
+                       c == ' ' || c == '-';
+        if (!ok) continue;
+        if (c == ' ' && (length == 0 || clean[length - 1] == ' ')) continue;
+        clean[length++] = c;
+    }
+    while (length > 0 && clean[length - 1] == ' ') --length;
+    clean[length] = '\0';
+    if (!length) snprintf(clean, sizeof(clean), "WORLD %d", slot + 1);
+    memcpy(name, clean, strlen(clean) + 1);
+}
+
+typedef struct {
+    char name[WORLD_NAME_LIMIT + 1];
+    uint32_t seed;
+    uint8_t game_mode;
+    uint32_t played;
+} SlotMeta;
+
+static int slot_meta_read(int slot, SlotMeta *meta) {
+    memset(meta, 0, sizeof(*meta));
+    char path[PATH_LIMIT];
+    if (!slot_file_path(slot, SLOT_META_NAME, path, sizeof(path))) return 0;
+    FILE *file = fopen(path, "rb");
+    if (!file) return 0;
+    char line[96];
+    int valid = 0;
+    while (fgets(line, sizeof(line), file)) {
+        line[strcspn(line, "\r\n")] = '\0';
+        if (strcmp(line, "MNSLOT 1") == 0) {
+            valid = 1;
+        } else if (strncmp(line, "NAME ", 5) == 0) {
+            snprintf(meta->name, sizeof(meta->name), "%.*s",
+                     WORLD_NAME_LIMIT, line + 5);
+        } else if (strncmp(line, "SEED ", 5) == 0) {
+            meta->seed = (uint32_t)strtoul(line + 5, NULL, 10);
+        } else if (strncmp(line, "MODE ", 5) == 0) {
+            const unsigned long mode = strtoul(line + 5, NULL, 10);
+            meta->game_mode = mode < GAME_MODE_COUNT ? (uint8_t)mode : 0;
+        } else if (strncmp(line, "PLAYED ", 7) == 0) {
+            meta->played = (uint32_t)strtoul(line + 7, NULL, 10);
+        }
+    }
+    fclose(file);
+    if (!valid) {
+        memset(meta, 0, sizeof(*meta));
+        return 0;
+    }
+    game_world_name_sanitize(meta->name, slot);
+    return 1;
+}
+
+/* Written like every other save file: complete temp file, sync, atomic
+   replace. Creates the slot directory on demand. */
+static int slot_meta_write(int slot, const SlotMeta *meta) {
+    char dir[PATH_LIMIT], path[PATH_LIMIT], temp[PATH_LIMIT + 8];
+    if (!slot_dir_path(slot, dir, sizeof(dir)) ||
+        !join_path(path, sizeof(path), dir, SLOT_META_NAME))
+        return 0;
+    (void)MINENANO_MKDIR(dir);
+    const int temp_length = snprintf(temp, sizeof(temp), "%s.tmp", path);
+    if (temp_length < 0 || (size_t)temp_length >= sizeof(temp)) return 0;
+    char name[WORLD_NAME_LIMIT + 1];
+    snprintf(name, sizeof(name), "%s", meta->name);
+    game_world_name_sanitize(name, slot);
+    FILE *file = fopen(temp, "wb");
+    if (!file) return 0;
+    const int ok =
+        fprintf(file, "MNSLOT 1\nNAME %s\nSEED %lu\nMODE %u\nPLAYED %lu\n",
+                name, (unsigned long)meta->seed, (unsigned)meta->game_mode,
+                (unsigned long)meta->played) > 0 &&
+        sync_file(file);
+    if (fclose(file) != 0 || !ok) {
+        (void)remove(temp);
+        return 0;
+    }
+    if (!durable_replace(temp, path)) {
+        (void)remove(temp);
+        return 0;
+    }
+    return 1;
+}
+
+void game_world_slot_read(int slot, WorldSlotInfo *out) {
+    if (!out) return;
+    memset(out, 0, sizeof(*out));
+    if (slot < 0 || slot >= WORLD_SLOT_COUNT) return;
+    SlotMeta meta;
+    const int has_meta = slot_meta_read(slot, &meta);
+    char path[PATH_LIMIT];
+    uint32_t seed = 0;
+    const GameSaveProbe probe =
+        slot_file_path(slot, WORLD_NAME_MNR2, path, sizeof(path))
+            ? probe_manifest(path, &seed)
+            : SAVE_PROBE_IO_ERROR;
+    if (probe == SAVE_PROBE_VALID) {
+        out->state = WORLD_SLOT_READY;
+        out->seed = seed;   /* the manifest is authoritative over slot.txt */
+    } else if (probe == SAVE_PROBE_MISSING && has_meta) {
+        out->state = WORLD_SLOT_FRESH;
+        out->seed = meta.seed;
+    } else if (probe == SAVE_PROBE_MISSING) {
+        out->state = WORLD_SLOT_EMPTY;
+        return;
+    } else {
+        out->state = WORLD_SLOT_DAMAGED;
+        out->seed = meta.seed;
+    }
+    out->game_mode = meta.game_mode;
+    out->played = meta.played;
+    if (has_meta) snprintf(out->name, sizeof(out->name), "%s", meta.name);
+    else snprintf(out->name, sizeof(out->name), "WORLD %d", slot + 1);
+}
+
+int game_world_slots_list(WorldSlotInfo out[WORLD_SLOT_COUNT]) {
+    int present = 0;
+    for (int i = 0; i < WORLD_SLOT_COUNT; ++i) {
+        game_world_slot_read(i, &out[i]);
+        if (out[i].state != WORLD_SLOT_EMPTY) ++present;
+    }
+    return present;
+}
+
+static uint32_t slots_max_played(void) {
+    uint32_t best = 0;
+    for (int i = 0; i < WORLD_SLOT_COUNT; ++i) {
+        SlotMeta meta;
+        if (slot_meta_read(i, &meta) && meta.played > best) best = meta.played;
+    }
+    return best;
+}
+
+int game_world_slot_last_played(void) {
+    int best = -1;
+    uint32_t best_played = 0;
+    for (int i = 0; i < WORLD_SLOT_COUNT; ++i) {
+        WorldSlotInfo info;
+        game_world_slot_read(i, &info);
+        if (info.state == WORLD_SLOT_EMPTY) continue;
+        if (best < 0 || info.played > best_played) {
+            best = i;
+            best_played = info.played;
+        }
+    }
+    return best;
+}
+
+int game_world_slot_active(void) { return world_slot; }
+
+int game_world_slot_select(int slot) {
+    if (slot >= WORLD_SLOT_COUNT) return 0;
+    /* The cached region handle belongs to the previous directory. */
+    close_store();
+    if (slot < 0) {
+        world_slot = -1;
+        world_dir[0] = '\0';
+        return 1;
+    }
+    char dir[PATH_LIMIT];
+    if (!slot_dir_path(slot, dir, sizeof(dir))) return 0;
+    (void)MINENANO_MKDIR(dir);
+    snprintf(world_dir, sizeof(world_dir), "%s", dir);
+    world_slot = slot;
+    return 1;
+}
+
+int game_world_slot_create(int slot, const char *name, uint32_t seed,
+                           uint8_t game_mode) {
+    if (slot < 0 || slot >= WORLD_SLOT_COUNT || !name) return 0;
+    WorldSlotInfo info;
+    game_world_slot_read(slot, &info);
+    if (info.state != WORLD_SLOT_EMPTY) return 0;   /* never overwrite */
+    SlotMeta meta;
+    memset(&meta, 0, sizeof(meta));
+    snprintf(meta.name, sizeof(meta.name), "%s", name);
+    meta.seed = seed;
+    meta.game_mode = game_mode < GAME_MODE_COUNT ? game_mode : 0;
+    meta.played = slots_max_played() + 1;
+    return slot_meta_write(slot, &meta);
+}
+
+int game_world_slot_touch(int slot) {
+    WorldSlotInfo info;
+    game_world_slot_read(slot, &info);
+    if (info.state == WORLD_SLOT_EMPTY) return 0;
+    SlotMeta meta;
+    if (!slot_meta_read(slot, &meta)) {
+        /* A world without slot.txt (an interrupted migration): adopt it. */
+        memset(&meta, 0, sizeof(meta));
+        snprintf(meta.name, sizeof(meta.name), "%s", info.name);
+        meta.seed = info.seed;
+    }
+    uint32_t top = 0;
+    for (int i = 0; i < WORLD_SLOT_COUNT; ++i) {
+        SlotMeta other;
+        if (i == slot || !slot_meta_read(i, &other)) continue;
+        if (other.played > top) top = other.played;
+    }
+    if (meta.played > top) return 1;   /* already the latest */
+    meta.played = top + 1;
+    return slot_meta_write(slot, &meta);
+}
+
+int game_world_slot_delete(int slot) {
+    char dir[PATH_LIMIT];
+    if (!slot_dir_path(slot, dir, sizeof(dir))) return 0;
+    if (slot == world_slot) (void)game_world_slot_select(-1);
+    else close_store();
+    /* Re-list until a pass removes nothing: a directory larger than the
+       scratch table is cleared in several passes. */
+    for (int pass = 0; pass < 64; ++pass) {
+        const int count = list_files(dir);
+        if (count <= 0) break;
+        int removed = 0;
+        for (int i = 0; i < count; ++i) {
+            char path[PATH_LIMIT];
+            if (join_path(path, sizeof(path), dir, slot_files[i]) &&
+                remove(path) == 0)
+                ++removed;
+        }
+        if (!removed) break;
+    }
+    (void)remove_directory(dir);
+    WorldSlotInfo info;
+    game_world_slot_read(slot, &info);
+    return info.state == WORLD_SLOT_EMPTY && list_files(dir) <= 0;
+}
+
+int game_world_slots_migrate(void) {
+    char root_manifest[PATH_LIMIT];
+    (void)resolve_save_dir();
+    if (!join_path(root_manifest, sizeof(root_manifest), save_dir,
+                   WORLD_NAME_MNR2) ||
+        !path_exists(root_manifest))
+        return -1;
+    /* Target: the lowest slot with neither a manifest nor slot.txt. A move
+       interrupted earlier left exactly that (regions only), so a resumed
+       migration lands in the same slot. */
+    int target = -1;
+    for (int i = 0; i < WORLD_SLOT_COUNT && target < 0; ++i) {
+        char manifest[PATH_LIMIT], meta[PATH_LIMIT];
+        if (!slot_file_path(i, WORLD_NAME_MNR2, manifest, sizeof(manifest)) ||
+            !slot_file_path(i, SLOT_META_NAME, meta, sizeof(meta)))
+            return -1;
+        if (!path_exists(manifest) && !path_exists(meta)) target = i;
+    }
+    if (target < 0) return -1;   /* every slot taken: the root world stays */
+    char dir[PATH_LIMIT];
+    if (!slot_dir_path(target, dir, sizeof(dir))) return -1;
+    (void)MINENANO_MKDIR(dir);
+    uint32_t seed = 0;
+    (void)probe_manifest(root_manifest, &seed);
+    close_store();   /* a handle on a root region file must not move under it */
+
+    /* Region files first; the manifest moves last and is the commit point. */
+    const int count = list_files(save_dir);
+    for (int i = 0; i < count; ++i) {
+        if (!is_region_file_name(slot_files[i])) continue;
+        char from[PATH_LIMIT], to[PATH_LIMIT];
+        if (!join_path(from, sizeof(from), save_dir, slot_files[i]) ||
+            !join_path(to, sizeof(to), dir, slot_files[i]))
+            continue;
+        (void)move_file_no_replace(from, to);
+    }
+    char to_manifest[PATH_LIMIT];
+    if (!join_path(to_manifest, sizeof(to_manifest), dir, WORLD_NAME_MNR2) ||
+        !move_file_no_replace(root_manifest, to_manifest))
+        return -1;
+    SlotMeta meta;
+    memset(&meta, 0, sizeof(meta));
+    snprintf(meta.name, sizeof(meta.name), "%s", "MY WORLD");
+    meta.seed = seed;
+    meta.played = slots_max_played() + 1;
+    (void)slot_meta_write(target, &meta);   /* a missing slot.txt is benign */
+    return target;
 }

@@ -727,16 +727,68 @@ enum {
     MENU_COUNT
 };
 
-/* Startup menu. CONTINUE is shown even with no save so the player can see why
-   it is unavailable; selecting it then reports the probe result. */
+/* Startup menu. CONTINUE resumes the most recently played world slot and is
+   shown even with no save so the player can see why it is unavailable;
+   SELECT WORLD opens the classic world list (play, create, delete). The game
+   mode is chosen per world on the create screen. */
 enum {
     MAIN_CONTINUE = 0,
-    MAIN_NEW_WORLD,
-    MAIN_GAME_MODE,
+    MAIN_SELECT_WORLD,
     MAIN_SETTINGS,
     MAIN_QUIT,
     MAIN_COUNT
 };
+
+/* World slots (see game_world_slot_* below). */
+#define WORLD_SLOT_COUNT 5
+#define WORLD_NAME_LIMIT 14
+enum {
+    WORLD_SLOT_EMPTY = 0,
+    WORLD_SLOT_READY,    /* valid world.dat */
+    WORLD_SLOT_FRESH,    /* created, never saved: regenerates from its seed */
+    WORLD_SLOT_DAMAGED   /* world.dat unreadable: delete is still offered */
+};
+typedef struct {
+    uint8_t state;
+    uint8_t game_mode;
+    uint32_t seed;
+    uint32_t played;     /* last-played order, higher is newer */
+    char name[WORLD_NAME_LIMIT + 1];
+} WorldSlotInfo;
+
+/* SELECT WORLD sub-screens of the startup menu. */
+enum {
+    WORLD_SCREEN_NONE = 0,
+    WORLD_SCREEN_LIST,
+    WORLD_SCREEN_CREATE,
+    WORLD_SCREEN_DELETE
+};
+/* CREATE NEW WORLD rows, in display order. */
+enum {
+    CREATE_ROW_NAME = 0,
+    CREATE_ROW_SEED,
+    CREATE_ROW_MODE,
+    CREATE_ROW_CREATE,
+    CREATE_ROW_CANCEL,
+    CREATE_ROW_COUNT
+};
+/* Startup-menu world screens. Fixed-size, refreshed only on screen entry and
+   after an action, so the menu never allocates or touches storage per frame.
+   Session state, never serialized. */
+typedef struct {
+    uint8_t screen;
+    uint8_t list_index;   /* highlighted slot on the list */
+    uint8_t row;          /* create row, or delete row (0 DELETE, 1 CANCEL) */
+    uint8_t editing;      /* letter picker owns the D-pad */
+    uint8_t cursor;       /* letter picker position */
+    uint8_t name_pick;    /* entry of the suggested-name list */
+    uint8_t game_mode;    /* mode of the world being created */
+    uint8_t slot;         /* slot being created or deleted */
+    int8_t continue_slot; /* CONTINUE target, -1 for none */
+    uint32_t seed;        /* seed of the world being created */
+    char name[WORLD_NAME_LIMIT + 1];
+    WorldSlotInfo slots[WORLD_SLOT_COUNT];
+} WorldMenu;
 
 /* Survival is the default: damage, drops, tool wear and finite stock.
    Creative makes the player invincible, breaks any block instantly and places
@@ -844,6 +896,11 @@ enum {
     STATUS_BARTERED,
     /* A flint spark landed on a TNT block; the fuse is running. */
     STATUS_TNT_LIT,
+    /* SELECT WORLD: a slot was erased, or the erase left files behind. */
+    STATUS_WORLD_DELETED,
+    STATUS_DELETE_FAILED,
+    /* Boot moved a single pre-slot world into its own slot. */
+    STATUS_WORLD_MOVED,
     STATUS_COUNT
 };
 
@@ -1199,6 +1256,7 @@ typedef struct Game {
     uint8_t main_menu_index;
     uint8_t main_menu_settings;
     uint8_t main_menu_has_save;
+    WorldMenu world_menu;
     uint8_t paused;
     uint8_t inventory_open;
     uint8_t exit_requested;
@@ -1446,6 +1504,11 @@ int game_is_creative(const Game *game);
 void game_set_game_mode(Game *game, uint8_t mode);
 /* 1 while the startup menu owns input; the renderer draws the title screen. */
 int game_main_menu_active(const Game *game);
+/* Opens the title screen the way the handheld boots: moves a pre-slot world
+   into slot 1 (with `use_slots`), points storage at the most recently played
+   slot, probes it for CONTINUE and raises the startup notices. Harnesses
+   that keep the root layout pass use_slots = 0. */
+void game_open_title(Game *game, int use_slots);
 
 int game_can_craft_recipe(const Game *game, uint8_t recipe_id);
 int game_craft_recipe(Game *game, uint8_t recipe_id);
@@ -1660,9 +1723,42 @@ const char *game_furnace_slot_label(int slot, uint8_t id);
 
 /* Lets save.c look next to the executable before falling back to $HOME. */
 void game_set_program_path(const char *program_path);
-/* Resolved save directory (world.dat, r.*.mnr, minenano.cfg); empty string
-   before the first resolve. Used as the region-store root. */
+/* Directory of the active world (world.dat, r.*.mnr): the selected slot's
+   save_root/worldN, or the save root itself while no slot is selected (the
+   pre-slot layout the harnesses use). Used as the region-store root. */
 const char *game_save_dir(void);
+/* Resolved save root (minenano.cfg and the world slot directories); empty
+   string before the first resolve. */
+const char *game_save_root(void);
+
+/* World slots: up to WORLD_SLOT_COUNT worlds, each in save_root/worldN with
+   the unchanged MNR2 files plus a small slot.txt (name, seed, mode, last
+   played). Every call does file I/O, so callers run them on menu actions
+   and boot only — never per frame. */
+void game_world_slot_read(int slot, WorldSlotInfo *out);
+/* Fills all WORLD_SLOT_COUNT entries; returns how many are not empty. */
+int game_world_slots_list(WorldSlotInfo out[WORLD_SLOT_COUNT]);
+/* Most recently played non-empty slot, or -1. */
+int game_world_slot_last_played(void);
+/* Active slot, or -1 when the world lives in the save root. */
+int game_world_slot_active(void);
+/* Points the world storage at `slot` (-1: the save root). Closes the cached
+   region handle; the caller then loads or creates a world. */
+int game_world_slot_select(int slot);
+/* Claims an EMPTY slot for a new world (writes slot.txt); refuses any slot
+   that already holds something. */
+int game_world_slot_create(int slot, const char *name, uint32_t seed,
+                           uint8_t game_mode);
+/* Marks `slot` as the most recently played. */
+int game_world_slot_touch(int slot);
+/* Removes every file of the slot and its directory. 1 when it is empty. */
+int game_world_slot_delete(int slot);
+/* Moves a world found directly in the save root into the lowest free slot
+   (regions first, world.dat last; never replaces a file). Returns the slot,
+   or -1 when there was nothing to move or no free slot. */
+int game_world_slots_migrate(void);
+/* Normalizes a name to the font's alphabet; empty becomes "WORLD n". */
+void game_world_name_sanitize(char *name, int slot);
 /* Connects the world layer's section read/write hooks to the region files
    under the resolved save directory. Called by game_alloc once. */
 int game_attach_storage(Game *game);

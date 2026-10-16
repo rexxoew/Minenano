@@ -463,6 +463,58 @@ int main(int argc, char **argv) {
         game.main_menu_has_save = 1;
         game.main_menu_index = MAIN_CONTINUE;
         game.game_mode = GAME_MODE_CREATIVE;
+    } else if (argc > 6 && (strcmp(argv[6], "worlds") == 0 ||
+                            strcmp(argv[6], "world-create") == 0 ||
+                            strcmp(argv[6], "world-edit") == 0 ||
+                            strcmp(argv[6], "world-delete") == 0)) {
+        /* SELECT WORLD screens over a staged slot table: a saved world, a
+           migrated one, a created-but-unsaved one, a damaged one and an
+           empty slot, so every row style is on one capture. Staged in the
+           cache the renderer reads; nothing touches the save directory. */
+        WorldMenu *wm = &game.world_menu;
+        static const struct {
+            uint8_t state;
+            uint32_t seed;
+            const char *name;
+        } staged[WORLD_SLOT_COUNT] = {
+            {WORLD_SLOT_READY, 3735928559u, "MY WORLD"},
+            {WORLD_SLOT_READY, 1234567u, "STONE VALLEY"},
+            {WORLD_SLOT_FRESH, 4294967295u, "SNOW PEAKS 2"},
+            {WORLD_SLOT_DAMAGED, 99u, "OLD BACKUP"},
+            {WORLD_SLOT_EMPTY, 0u, ""},
+        };
+        game.main_menu = 1;
+        game.main_menu_has_save = 1;
+        for (int i = 0; i < WORLD_SLOT_COUNT; ++i) {
+            wm->slots[i].state = staged[i].state;
+            wm->slots[i].seed = staged[i].seed;
+            snprintf(wm->slots[i].name, sizeof(wm->slots[i].name), "%s",
+                     staged[i].name);
+        }
+        wm->screen = WORLD_SCREEN_LIST;
+        wm->list_index = 1;
+        if (strcmp(argv[6], "world-create") == 0 ||
+            strcmp(argv[6], "world-edit") == 0) {
+            wm->screen = WORLD_SCREEN_CREATE;
+            wm->slot = 4;
+            wm->seed = 2862933555u;
+            wm->game_mode = GAME_MODE_SURVIVAL;
+            wm->row = CREATE_ROW_CREATE;
+            snprintf(wm->name, sizeof(wm->name), "%s", "OAK HILLS");
+            if (strcmp(argv[6], "world-edit") == 0) {
+                /* Letter picker mid-word: the fixed-width field padded with
+                   spaces, the cursor lit on the next letter. */
+                wm->row = CREATE_ROW_NAME;
+                wm->editing = 1;
+                snprintf(wm->name, sizeof(wm->name), "%-*s", WORLD_NAME_LIMIT,
+                         "OAK HILLS 2");
+                wm->cursor = 11;
+            }
+        } else if (strcmp(argv[6], "world-delete") == 0) {
+            wm->screen = WORLD_SCREEN_DELETE;
+            wm->slot = 1;
+            wm->row = 1;
+        }
     } else if (argc > 6 && strcmp(argv[6], "settings") == 0) {
         /* Startup menu's settings page. */
         game.main_menu = 1;

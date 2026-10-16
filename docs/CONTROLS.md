@@ -273,15 +273,34 @@ escolha**, então abrir o jogo nunca toca um `minenano-save.dat` legado.
 |---|---|
 | **D-pad Cima/Baixo** | Move o cursor (com repeat) |
 | **A** (ou `L+A` / `L+X`) | Ativa a linha |
-| **B** | Dentro de SETTINGS, volta para a lista principal |
+| **B** | Dentro de SETTINGS ou SELECT WORLD, volta para a lista principal |
 
 | Linha | O que faz |
 |---|---|
-| **CONTINUE** | Carrega o mundo MNR2 existente (mostra `SAVED`; sem save mostra `NO SAVE` e uma mensagem) |
-| **NEW WORLD** | Cria um mundo novo com a seed atual e o modo selecionado |
-| **GAME MODE** | Alterna **SURVIVAL** / **CREATIVE** (vale para o próximo mundo novo) |
+| **CONTINUE** | Retoma o mundo jogado por último (mostra `SAVED`; sem mundo mostra `NO SAVE` e uma mensagem) |
+| **SELECT WORLD** | Abre a lista de mundos (5 slots) |
 | **SETTINGS** | Abre a página de configurações (BACK + os mesmos itens do menu de pausa) |
 | **QUIT** | Sai do jogo |
+
+**SELECT WORLD** — cada linha mostra o nome e a seed do mundo (`NEW` = criado
+e ainda não salvo, `DAMAGED` = `world.dat` ilegível):
+
+| Botão | Ação |
+|---|---|
+| **D-pad Cima/Baixo** | Escolhe o slot |
+| **A** | Joga o mundo; num slot vazio abre **CREATE WORLD** |
+| **Y** | Apaga o mundo (confirmação começa em CANCEL; **A** em DELETE confirma) |
+| **B** | Volta para a tela inicial |
+
+**CREATE WORLD** — linhas NAME, SEED, MODE, CREATE, CANCEL (o cursor começa em
+CREATE, então **A** cria na hora):
+
+| Linha | Ação |
+|---|---|
+| **NAME** | Esquerda/Direita trocam o nome sugerido; **A** abre o seletor de letras: Cima/Baixo trocam a letra, Esquerda/Direita movem o cursor, **A** ou **B** terminam |
+| **SEED** | Mostra a seed; **A** (ou Esquerda/Direita) sorteia outra |
+| **MODE** | **SURVIVAL** / **CREATIVE** para este mundo |
+| **CREATE** / **CANCEL** | Cria e entra no mundo / volta para a lista |
 
 ### 6.1 Menu de pausa — `Start` (`menu_update`)
 

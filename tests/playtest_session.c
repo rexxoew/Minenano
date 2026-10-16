@@ -247,28 +247,17 @@ static void session_end(Session *s) {
     voxel_renderer_shutdown();
 }
 
-/* The title screen exactly as src/main.c builds it. */
+/* The title screen exactly as src/main.c builds it: world slots on, the most
+   recently played slot behind CONTINUE. */
 static void open_title_screen(Session *s) {
-    const GameSaveProbe probe = game_probe_save();
-    s->game.game_mode = GAME_MODE_SURVIVAL;
-    s->game.main_menu_has_save = (probe == SAVE_PROBE_VALID) ? 1 : 0;
-    s->game.main_menu_index = MAIN_CONTINUE;
-    s->game.main_menu = 1;
-    s->game.world_ready = 0;
-    if (probe == SAVE_PROBE_CORRUPT || probe == SAVE_PROBE_IO_ERROR) {
-        s->game.status_message = STATUS_LOAD_FAILED;
-        s->game.status_timer = 4.0f;
-    } else if (probe == SAVE_PROBE_MISSING && game_legacy_save_exists()) {
-        s->game.status_message = STATUS_LEGACY_KEPT;
-        s->game.status_timer = 4.0f;
-    }
-    note(s, "title screen: probe=%d has_save=%d", (int)probe,
+    game_open_title(&s->game, 1);
+    note(s, "title screen: slot=%d has_save=%d", game_world_slot_active(),
          (int)s->game.main_menu_has_save);
     /* The save directory is a resolved value, so a session that asks for one
        path and writes to another is a silent test-hygiene failure. */
     {
         const char *wanted = getenv("MINENANO_SAVE_DIR");
-        const char *adopted = game_save_dir();
+        const char *adopted = game_save_root();
         if (wanted && adopted && strcmp(wanted, adopted) != 0)
             defect(s, "the session asked for save dir \"%s\" but the game "
                       "adopted \"%s\"", wanted, adopted);
@@ -440,6 +429,42 @@ static int find_surface_water(Session *s, int *out_x, int *out_z, int *out_y) {
     return 0;
 }
 
+/* From the title screen: SELECT WORLD, the first empty slot, then the create
+   screen with the cursor left on CREATE (the caller presses it). Creative is
+   picked on the MODE row, the way a player chooses it for a new world. */
+static void title_open_create(Session *s, int creative, int shoot) {
+    tap(s, RG_BTN_DPAD_DOWN);
+    expect(s, s->game.main_menu_index == MAIN_SELECT_WORLD,
+           "D-pad down moved to entry %d instead of SELECT WORLD",
+           (int)s->game.main_menu_index);
+    tap(s, RG_BTN_EAST);
+    expect(s, s->game.world_menu.screen == WORLD_SCREEN_LIST,
+           "A on SELECT WORLD opened screen %d, not the world list",
+           (int)s->game.world_menu.screen);
+    for (int i = 0; i < WORLD_SLOT_COUNT &&
+                    s->game.world_menu.slots[s->game.world_menu.list_index]
+                            .state != WORLD_SLOT_EMPTY;
+         ++i)
+        tap(s, RG_BTN_DPAD_DOWN);
+    if (shoot) capture(s, "02b-select-world");
+    tap(s, RG_BTN_EAST);
+    expect(s, s->game.world_menu.screen == WORLD_SCREEN_CREATE,
+           "A on an empty slot opened screen %d, not CREATE WORLD",
+           (int)s->game.world_menu.screen);
+    if (creative) {
+        tap(s, RG_BTN_DPAD_UP);
+        tap(s, RG_BTN_EAST);
+        expect(s, s->game.world_menu.game_mode == GAME_MODE_CREATIVE,
+               "the MODE row left the new world in mode %d",
+               (int)s->game.world_menu.game_mode);
+        tap(s, RG_BTN_DPAD_DOWN);
+    }
+    expect(s, s->game.world_menu.row == CREATE_ROW_CREATE,
+           "the create screen cursor is on row %d, not CREATE",
+           (int)s->game.world_menu.row);
+    if (shoot) capture(s, "02c-create-world");
+}
+
 /* ------------------------------------------------------------------------- */
 /* Scenario: first run                                                       */
 /* ------------------------------------------------------------------------- */
@@ -460,11 +485,8 @@ static void scenario_first_run(Session *s, int *keep_playing) {
     expect(s, s->game.main_menu == 1, "a rejected CONTINUE left the title screen");
     capture(s, "02-title-continue-refused");
 
-    /* 2. NEW WORLD. */
-    tap(s, RG_BTN_DPAD_DOWN);
-    expect(s, s->game.main_menu_index == MAIN_NEW_WORLD,
-           "D-pad down moved to entry %d instead of NEW WORLD",
-           (int)s->game.main_menu_index);
+    /* 2. SELECT WORLD -> empty slot -> CREATE. */
+    title_open_create(s, 0, 1);
     key(s, RG_BTN_EAST, 1);
     frame(s);
     key(s, RG_BTN_EAST, 0);
@@ -476,7 +498,7 @@ static void scenario_first_run(Session *s, int *keep_playing) {
            "blocked for the whole window");
     capture(s, "03-generating");
     wait_ready(s, "new world");
-    expect(s, s->game.main_menu == 0, "NEW WORLD did not leave the title screen");
+    expect(s, s->game.main_menu == 0, "CREATE did not leave the title screen");
     mark(s, "spawn");
     /* The spawn search needs terrain, so it must have run by the time the
        world reports ready — and it must leave the player on solid ground. */
@@ -738,11 +760,13 @@ static void scenario_first_run(Session *s, int *keep_playing) {
 /* The second launch: the same save directory, opened the way the handheld
    opens it after a power cycle. */
 static void scenario_relaunch(Session *s) {
+    /* Boot points storage at the most recently played slot first; the probe
+       then reads that slot's manifest. */
+    open_title_screen(s);
     const GameSaveProbe probe = game_probe_save();
     note(s, "relaunch probe=%d", (int)probe);
     expect(s, probe == SAVE_PROBE_VALID,
            "the world saved in the previous session does not probe as valid");
-    open_title_screen(s);
     expect(s, s->game.main_menu_has_save == 1,
            "the title screen still offers no save after a successful save");
     capture(s, "15-title-with-save");
@@ -763,10 +787,7 @@ static void scenario_survive(Session *s, int *keep_playing) {
     open_title_screen(s);
     if (!s->game.main_menu_has_save) {
         /* No save yet: start a world so the survival probes have terrain. */
-        key(s, RG_BTN_DPAD_DOWN, 1);
-        frame(s);
-        key(s, RG_BTN_DPAD_DOWN, 0);
-        frame(s);
+        title_open_create(s, 0, 0);
         tap(s, RG_BTN_EAST);
     } else {
         tap(s, RG_BTN_EAST);
@@ -930,20 +951,12 @@ static void scenario_survive(Session *s, int *keep_playing) {
 static void scenario_build(Session *s, int *keep_playing) {
     (void)keep_playing;
     open_title_screen(s);
-    /* The player picks creative on the title screen before starting. */
-    tap(s, RG_BTN_DPAD_DOWN);
-    tap(s, RG_BTN_DPAD_DOWN);
-    expect(s, s->game.main_menu_index == MAIN_GAME_MODE,
-           "the third title entry is %d, not GAME MODE",
-           (int)s->game.main_menu_index);
+    /* The player picks creative for a new world on the create screen. */
+    title_open_create(s, 1, 0);
     tap(s, RG_BTN_EAST);
     expect(s, s->game.game_mode == GAME_MODE_CREATIVE,
-           "the mode switch left the game in mode %d", (int)s->game.game_mode);
-    tap(s, RG_BTN_DPAD_UP);
-    expect(s, s->game.main_menu_index == MAIN_NEW_WORLD,
-           "D-pad up from GAME MODE landed on entry %d",
-           (int)s->game.main_menu_index);
-    tap(s, RG_BTN_EAST);
+           "the new world started in mode %d, not creative",
+           (int)s->game.game_mode);
     wait_ready(s, "creative world");
     note(s, "creative spawn, selected \"%s\"",
          game_block_name(s->game.selected_block));
@@ -1092,7 +1105,7 @@ static void scenario_craft(Session *s, int *keep_playing) {
     (void)keep_playing;
     open_title_screen(s);
     if (!s->game.main_menu_has_save) {
-        tap(s, RG_BTN_DPAD_DOWN);
+        title_open_create(s, 0, 0);
         tap(s, RG_BTN_EAST);
     } else {
         tap(s, RG_BTN_EAST);

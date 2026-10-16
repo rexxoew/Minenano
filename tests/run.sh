@@ -331,6 +331,25 @@ mkdir -p "$root/build/tests"
 TMPDIR="$root/build/tests" \
 MINENANO_SAVE_DIR="$root/build/tests/minenano-persistence-test" \
   "$root/build/tests/test_persistence"
+# World slots: migration of a single-slot root world into slot 1, create /
+# list / select / delete, and the SELECT WORLD screens driven through
+# game_update. Private save directory, cleaned by the test itself.
+zig cc -target x86_64-linux-gnu -O2 -Wall -Wextra \
+  -I"$root/src/game" \
+  "$root/src/game/shapes.c" \
+  "$root/tests/test_world_slots.c" "$root/src/game/game.c" \
+  "$root/src/game/mobs.c" "$root/src/game/farming.c" "$root/src/game/world_sim.c" \
+  "$root/src/game/save.c" "$root/src/game/world.c" \
+  "$root/src/game/region_store.c" "$root/src/game/worldgen.c" \
+  "$root/src/game/lod.c" \
+  "$root/src/game/lod2.c" \
+  -lm -o "$root/build/tests/test_world_slots"
+rm -rf "$root/build/tests/minenano-world-slots-test"
+mkdir -p "$root/build/tests/minenano-world-slots-test"
+HOME="$root/build/tests" \
+MINENANO_SAVE_DIR="$root/build/tests/minenano-world-slots-test" \
+  "$root/build/tests/test_world_slots"
+rm -rf "$root/build/tests/minenano-world-slots-test"
 # Chunk-crossing contract (P0): while the terrain a move needs is not ready,
 # walking, falling, boating and carting hold at the border — never an
 # artificial fall, never transition-only damage — and resume when the chunk

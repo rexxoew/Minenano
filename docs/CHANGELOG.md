@@ -1,5 +1,32 @@
 # Changelog
 
+## Seleção de mundos — até 5 mundos, estilo Minecraft clássico (2026-10-15)
+
+A tela inicial agora é **CONTINUE / SELECT WORLD / SETTINGS / QUIT**. CONTINUE
+retoma o mundo jogado por último; SELECT WORLD abre a lista clássica com cinco
+slots (nome e seed de cada mundo em texto escala 2, legível em 240x240):
+**A** joga o mundo ou, num slot vazio, abre **CREATE WORLD**; **Y** apaga (com
+tela de confirmação que começa em CANCEL); **B** volta. Na criação, a seed já
+aparece antes de criar (A sorteia outra), o nome vem de uma lista de sugestões
+(esquerda/direita) ou é digitado letra a letra no D-pad (cima/baixo troca a
+letra, esquerda/direita move o cursor), e o **modo de jogo é escolhido por
+mundo** (saiu do menu inicial). Cada mundo vive em `worldN/` dentro da pasta de
+save com o par MNR2 intacto (`world.dat` + `r.*.mnr`, formato inalterado) e um
+`slot.txt` pequeno (nome, seed, modo, ordem de último jogo); `minenano.cfg`
+continua na raiz. **Migração sem perda:** um mundo antigo na raiz é movido para
+o slot 1 no boot — regiões primeiro, `world.dat` por último, nunca
+sobrescrevendo um arquivo — e uma migração interrompida retoma no mesmo slot.
+Um slot criado e nunca salvo regenera pela seed; um `world.dat` corrompido
+aparece como DAMAGED, recusa carregar e ainda pode ser apagado. Nenhuma
+alocação por frame: a lista é um cache fixo em `Game`, atualizado só ao entrar
+na tela ou depois de uma ação. Novo `tests/test_world_slots.c` (tier rápido do
+`run.ps1`/`run.sh`, `MINENANO_SAVE_DIR` privado): criar/listar/selecionar/
+apagar, migração completa e interrompida, e as telas dirigidas por
+`game_update`; overlays `worlds`, `world-create`, `world-edit` e
+`world-delete` no `render-preview.ps1`. `*.desktop` fixado em LF no
+`.gitattributes` (um checkout com `autocrlf` empacotava CRLF e o launcher
+recusava a entrada).
+
 ## MineNano Auto Debug Version — build autônoma de diagnóstico (2026-10-13, pré-release)
 
 Build separada e OPK próprio (`dist/minenano-autodebug.opk`, entrada

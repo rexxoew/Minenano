@@ -65,11 +65,12 @@ The repository has an audited, playable software voxel slice running at native
   pass, so they never eat a frame.
 - **Game modes:** **Survival** (damage, drops, tool wear, finite stock) and
   **Creative** (invincible, one-hit breaking of any block, unlimited placement
-  and the whole catalog selectable). The mode is picked on the title screen,
-  switchable from the pause menu and stored in the save.
-- **Menus:** a **startup title screen** (continue an existing world, create a
-  new one, pick the game mode, open settings or quit — nothing is generated or
-  loaded before the choice), a navigable pause menu (resume, save, load, new
+  and the whole catalog selectable). The mode is picked per world when it is
+  created, switchable from the pause menu and stored in the save.
+- **Menus:** a **startup title screen** (continue the last world played, open
+  **SELECT WORLD** — five world slots to play, create with a name and a shown
+  seed, or delete — open settings or quit; nothing is generated or loaded
+  before the choice), a navigable pause menu (resume, save, load, new
   world, invert axes, camera sensitivity, internal render size, FPS limit,
   render distance, game mode, quit) and an inventory list that also selects the
   active block. Every HUD label sits on a dark contrast bar and the status

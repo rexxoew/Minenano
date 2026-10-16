@@ -1110,7 +1110,8 @@ static const char *const status_texts[] = {
     "BUCKET FILLED", "BUCKET POURED", "ARROW FIRED", "NO ARROWS",
     "CANNOT THROW", "DRANK",
     "ARMOR EQUIPPED", "NOT ARMOR", "ARMOR BROKE", "CHEST FULL", "SWITCHED",
-    "FIRE LIT", "PORTAL LIT", "BARTERED", "TNT LIT"
+    "FIRE LIT", "PORTAL LIT", "BARTERED", "TNT LIT",
+    "WORLD DELETED", "DELETE FAILED", "OLD WORLD IN SLOT"
 };
 _Static_assert(sizeof(status_texts) / sizeof(status_texts[0]) == STATUS_COUNT,
                "status_texts must name every STATUS_* in declaration order");
@@ -1142,6 +1143,7 @@ int game_status_is_bad(uint8_t message) {
         case STATUS_NOT_ARMOR:
         case STATUS_ARMOR_BROKE:
         case STATUS_CHEST_FULL:
+        case STATUS_DELETE_FAILED:
             return 1;
         default:
             return 0;
@@ -5766,35 +5768,316 @@ static void main_menu_settings_activate(Game *game, int index) {
     settings_changed(game);
 }
 
+/* ------------------------------------------------------------------------- */
+/* SELECT WORLD                                                              */
+/* ------------------------------------------------------------------------- */
+
+/* Suggested names for a new world, cycled with left/right on the NAME row.
+   Every entry fits WORLD_NAME_LIMIT and the font's alphabet. */
+static const char *const world_name_suggestions[] = {
+    "NEW WORLD", "OAK HILLS", "STONE VALLEY", "DEEP CAVES", "SNOW PEAKS",
+    "SAND DUNES", "IRON RIDGE", "MOSSY GLEN", "BIRCH WOODS", "CLAY RIVER",
+    "LAVA LAKE", "SKY ISLAND"
+};
+#define WORLD_NAME_SUGGESTION_COUNT \
+    ((int)(sizeof(world_name_suggestions) / sizeof(world_name_suggestions[0])))
+
+/* Letter picker alphabet: up/down walks it at the cursor. */
+static const char world_name_alphabet[] =
+    " ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-";
+
+static void world_menu_refresh(Game *game) {
+    (void)game_world_slots_list(game->world_menu.slots);
+}
+
+/* CONTINUE follows the active slot: a saved world loads, a created-but-never-
+   saved one regenerates from its seed. Without a slot it is the root world. */
+static void title_probe_continue(Game *game) {
+    WorldMenu *wm = &game->world_menu;
+    const int active = game_world_slot_active();
+    wm->continue_slot = (int8_t)active;
+    if (active >= 0) {
+        WorldSlotInfo info;
+        game_world_slot_read(active, &info);
+        game->main_menu_has_save = info.state == WORLD_SLOT_READY ||
+                                   info.state == WORLD_SLOT_FRESH;
+    } else {
+        game->main_menu_has_save = game_probe_save() == SAVE_PROBE_VALID;
+    }
+}
+
+void game_open_title(Game *game, int use_slots) {
+    if (!game) return;
+    memset(&game->world_menu, 0, sizeof(game->world_menu));
+    int moved = -1;
+    if (use_slots) {
+        moved = game_world_slots_migrate();
+        const int last = game_world_slot_last_played();
+        if (last >= 0) (void)game_world_slot_select(last);
+    }
+    const GameSaveProbe probe = game_probe_save();
+    game->game_mode = GAME_MODE_SURVIVAL;
+    game->main_menu_index = MAIN_CONTINUE;
+    game->main_menu_settings = 0;
+    game->main_menu = 1;
+    game->world_ready = 0;
+    title_probe_continue(game);
+    if (probe == SAVE_PROBE_CORRUPT || probe == SAVE_PROBE_IO_ERROR) {
+        game_notify_for(game, STATUS_LOAD_FAILED, 4.0f);
+    } else if (moved >= 0) {
+        game_notify_for(game, STATUS_WORLD_MOVED, 4.0f);
+    } else if (probe == SAVE_PROBE_MISSING && game_legacy_save_exists()) {
+        game_notify_for(game, STATUS_LEGACY_KEPT, 4.0f);
+    }
+}
+
+/* Starts the world of an already-selected slot. A saved world loads (its
+   manifest restores the mode); a fresh one regenerates from the seed in
+   slot.txt, so any edits it flushed before a crash read back. */
+static int world_start_selected(Game *game, const WorldSlotInfo *info) {
+    if (info && info->state == WORLD_SLOT_FRESH) {
+        game->game_mode = info->game_mode;
+        if (!game_new_world(game, info->seed)) {
+            game_notify(game, STATUS_NO_WORLD);
+            return 0;
+        }
+        game_sync_hand(game);
+        return 1;
+    }
+    if (!game_load(game)) {
+        game_notify(game, STATUS_LOAD_FAILED);
+        return 0;
+    }
+    return 1;
+}
+
+static void world_leave_title(Game *game) {
+    game->world_menu.screen = WORLD_SCREEN_NONE;
+    game->main_menu = 0;   /* stream the window from the frame loop */
+}
+
+static void world_list_open(Game *game, int index) {
+    WorldMenu *wm = &game->world_menu;
+    world_menu_refresh(game);
+    wm->screen = WORLD_SCREEN_LIST;
+    wm->editing = 0;
+    wm->list_index = (uint8_t)(index >= 0 && index < WORLD_SLOT_COUNT ? index : 0);
+}
+
+static void world_back_to_title(Game *game) {
+    /* The list may have deleted or created worlds: CONTINUE follows the
+       most recently played one that is still there. */
+    (void)game_world_slot_select(game_world_slot_last_played());
+    title_probe_continue(game);
+    game->world_menu.screen = WORLD_SCREEN_NONE;
+    game->main_menu_index = MAIN_SELECT_WORLD;
+}
+
+static int world_name_taken(const Game *game, const char *name) {
+    for (int i = 0; i < WORLD_SLOT_COUNT; ++i) {
+        const WorldSlotInfo *slot = &game->world_menu.slots[i];
+        if (slot->state != WORLD_SLOT_EMPTY && strcmp(slot->name, name) == 0)
+            return 1;
+    }
+    return 0;
+}
+
+static void world_create_open(Game *game, int slot) {
+    WorldMenu *wm = &game->world_menu;
+    wm->screen = WORLD_SCREEN_CREATE;
+    wm->slot = (uint8_t)slot;
+    wm->row = CREATE_ROW_CREATE;
+    wm->editing = 0;
+    wm->cursor = 0;
+    wm->game_mode = GAME_MODE_SURVIVAL;
+    wm->seed = fresh_seed();
+    wm->name_pick = 0;
+    for (int i = 0; i < WORLD_NAME_SUGGESTION_COUNT; ++i) {
+        if (!world_name_taken(game, world_name_suggestions[i])) {
+            wm->name_pick = (uint8_t)i;
+            break;
+        }
+    }
+    snprintf(wm->name, sizeof(wm->name), "%s",
+             world_name_suggestions[wm->name_pick]);
+}
+
+static void world_create_commit(Game *game) {
+    WorldMenu *wm = &game->world_menu;
+    game_world_name_sanitize(wm->name, wm->slot);
+    if (!game_world_slot_create(wm->slot, wm->name, wm->seed, wm->game_mode) ||
+        !game_world_slot_select(wm->slot)) {
+        game_notify(game, STATUS_SAVE_FAILED);
+        world_list_open(game, wm->slot);
+        return;
+    }
+    game->game_mode = wm->game_mode;
+    if (!game_new_world(game, wm->seed)) {
+        game_notify(game, STATUS_NO_WORLD);
+        world_list_open(game, wm->slot);
+        return;
+    }
+    game_sync_hand(game);
+    world_leave_title(game);
+}
+
+static void world_name_edit_begin(WorldMenu *wm) {
+    /* The picker edits a fixed-width field; the pad is trimmed on exit. */
+    size_t length = strlen(wm->name);
+    wm->cursor = (uint8_t)(length < WORLD_NAME_LIMIT ? length
+                                                     : WORLD_NAME_LIMIT - 1);
+    while (length < WORLD_NAME_LIMIT) wm->name[length++] = ' ';
+    wm->name[WORLD_NAME_LIMIT] = '\0';
+    wm->editing = 1;
+}
+
+static void world_name_edit_update(WorldMenu *wm, uint32_t pressed) {
+    const int letters = (int)sizeof(world_name_alphabet) - 1;
+    if (pressed & (INPUT_FORWARD | INPUT_BACK)) {
+        const char current = wm->name[wm->cursor];
+        const char *at = current ? strchr(world_name_alphabet, current) : NULL;
+        int index = at ? (int)(at - world_name_alphabet) : 0;
+        index += (pressed & INPUT_FORWARD) ? 1 : letters - 1;
+        wm->name[wm->cursor] = world_name_alphabet[index % letters];
+    }
+    if ((pressed & INPUT_STRAFE_LEFT) && wm->cursor > 0) --wm->cursor;
+    if ((pressed & INPUT_STRAFE_RIGHT) && wm->cursor < WORLD_NAME_LIMIT - 1)
+        ++wm->cursor;
+    if (pressed & (INPUT_MENU_CONFIRM | INPUT_JUMP | INPUT_PLACE |
+                   INPUT_MENU_CANCEL)) {
+        game_world_name_sanitize(wm->name, wm->slot);
+        wm->editing = 0;
+    }
+}
+
+static void world_create_update(Game *game, uint32_t pressed) {
+    WorldMenu *wm = &game->world_menu;
+    if (wm->editing) {
+        world_name_edit_update(wm, pressed);
+        return;
+    }
+    if (pressed & INPUT_MENU_CANCEL) {
+        world_list_open(game, wm->slot);
+        return;
+    }
+    if (pressed & INPUT_FORWARD)
+        wm->row = (uint8_t)((wm->row + CREATE_ROW_COUNT - 1) % CREATE_ROW_COUNT);
+    if (pressed & INPUT_BACK)
+        wm->row = (uint8_t)((wm->row + 1) % CREATE_ROW_COUNT);
+    const int confirm =
+        (pressed & (INPUT_MENU_CONFIRM | INPUT_JUMP | INPUT_PLACE)) != 0;
+    const int side = (pressed & INPUT_STRAFE_RIGHT)  ? 1
+                     : (pressed & INPUT_STRAFE_LEFT) ? -1
+                                                     : 0;
+    switch (wm->row) {
+        case CREATE_ROW_NAME:
+            if (side) {
+                wm->name_pick =
+                    (uint8_t)((wm->name_pick + WORLD_NAME_SUGGESTION_COUNT + side) %
+                              WORLD_NAME_SUGGESTION_COUNT);
+                snprintf(wm->name, sizeof(wm->name), "%s",
+                         world_name_suggestions[wm->name_pick]);
+            }
+            if (confirm) world_name_edit_begin(wm);
+            break;
+        case CREATE_ROW_SEED:
+            /* A new seed derived from the shown one, so a pinned
+               MINENANO_SEED run stays reproducible through rerolls. */
+            if (side || confirm) wm->seed = hash_u32(wm->seed ^ 0x9e3779b9u) + 1u;
+            break;
+        case CREATE_ROW_MODE:
+            if (side || confirm)
+                wm->game_mode = (uint8_t)((wm->game_mode + 1) % GAME_MODE_COUNT);
+            break;
+        case CREATE_ROW_CREATE:
+            if (confirm) world_create_commit(game);
+            break;
+        case CREATE_ROW_CANCEL:
+            if (confirm) world_list_open(game, wm->slot);
+            break;
+        default:
+            break;
+    }
+}
+
+static void world_delete_update(Game *game, uint32_t pressed) {
+    WorldMenu *wm = &game->world_menu;
+    if (pressed & (INPUT_FORWARD | INPUT_BACK)) wm->row = (uint8_t)(wm->row ^ 1u);
+    const int confirm =
+        (pressed & (INPUT_MENU_CONFIRM | INPUT_JUMP | INPUT_PLACE)) != 0;
+    if ((pressed & INPUT_MENU_CANCEL) || (confirm && wm->row != 0)) {
+        world_list_open(game, wm->slot);
+        return;
+    }
+    if (!confirm) return;
+    game_notify(game, game_world_slot_delete(wm->slot) ? STATUS_WORLD_DELETED
+                                                       : STATUS_DELETE_FAILED);
+    world_list_open(game, wm->slot);
+}
+
+static void world_list_update(Game *game, uint32_t pressed) {
+    WorldMenu *wm = &game->world_menu;
+    if (pressed & INPUT_MENU_CANCEL) {
+        world_back_to_title(game);
+        return;
+    }
+    if (pressed & INPUT_FORWARD)
+        wm->list_index =
+            (uint8_t)((wm->list_index + WORLD_SLOT_COUNT - 1) % WORLD_SLOT_COUNT);
+    if (pressed & INPUT_BACK)
+        wm->list_index = (uint8_t)((wm->list_index + 1) % WORLD_SLOT_COUNT);
+    const WorldSlotInfo chosen = wm->slots[wm->list_index];
+    if ((pressed & INPUT_TOGGLE_INVERT) && chosen.state != WORLD_SLOT_EMPTY) {
+        wm->screen = WORLD_SCREEN_DELETE;
+        wm->slot = wm->list_index;
+        wm->row = 1;   /* CANCEL first: deleting takes a deliberate move */
+        return;
+    }
+    if (!(pressed & (INPUT_MENU_CONFIRM | INPUT_JUMP | INPUT_PLACE))) return;
+    if (chosen.state == WORLD_SLOT_EMPTY) {
+        world_create_open(game, wm->list_index);
+        return;
+    }
+    if (chosen.state == WORLD_SLOT_DAMAGED ||
+        !game_world_slot_select(wm->list_index)) {
+        game_notify(game, STATUS_LOAD_FAILED);
+        return;
+    }
+    (void)game_world_slot_touch(wm->list_index);
+    if (!world_start_selected(game, &chosen)) {
+        world_menu_refresh(game);
+        return;
+    }
+    world_leave_title(game);
+}
+
 static void main_menu_activate(Game *game) {
     if (game->main_menu_settings) {
         main_menu_settings_activate(game, game->main_menu_index);
         return;
     }
     switch (game->main_menu_index) {
-        case MAIN_CONTINUE:
+        case MAIN_CONTINUE: {
             if (!game->main_menu_has_save) {
                 game_notify(game, STATUS_NO_WORLD);
                 return;
             }
-            if (!game_load(game)) {
-                game_notify(game, STATUS_LOAD_FAILED);
+            const int slot = game_world_slot_active();
+            WorldSlotInfo info;
+            game_world_slot_read(slot, &info);
+            if (slot >= 0) (void)game_world_slot_touch(slot);
+            if (!world_start_selected(game, slot >= 0 ? &info : NULL)) {
                 game->main_menu_has_save = 0;
                 return;
             }
-            game->main_menu = 0;   /* stream the window from the frame loop */
+            world_leave_title(game);
             break;
-        case MAIN_NEW_WORLD:
-            if (!game_new_world(game, fresh_seed())) {
-                game_notify(game, STATUS_NO_WORLD);
-                return;
-            }
-            game->main_menu = 0;
+        }
+        case MAIN_SELECT_WORLD: {
+            const int active = game_world_slot_active();
+            world_list_open(game, active >= 0 ? active : 0);
             break;
-        case MAIN_GAME_MODE:
-            game_set_game_mode(game, (uint8_t)((game->game_mode + 1) %
-                                               GAME_MODE_COUNT));
-            break;
+        }
         case MAIN_SETTINGS:
             game->main_menu_settings = 1;
             game->main_menu_index = 0;
@@ -5808,6 +6091,12 @@ static void main_menu_activate(Game *game) {
 }
 
 static void main_menu_update(Game *game, uint32_t pressed) {
+    switch (game->world_menu.screen) {
+        case WORLD_SCREEN_LIST: world_list_update(game, pressed); return;
+        case WORLD_SCREEN_CREATE: world_create_update(game, pressed); return;
+        case WORLD_SCREEN_DELETE: world_delete_update(game, pressed); return;
+        default: break;
+    }
     const int count = game->main_menu_settings ? MAIN_SETTINGS_ITEM_COUNT + 1
                                                : MAIN_COUNT;
     if (pressed & INPUT_FORWARD)
@@ -9105,7 +9394,10 @@ void game_update(Game *game, uint32_t held, uint32_t pressed, float dt) {
     /* The startup menu owns all input until a world is chosen; the world
        simulation does not run behind it. The status toast above still ages. */
     if (game->main_menu) {
-        main_menu_update(game, pressed);
+        /* Held D-pad repeats like the pause menu, so the letter picker and
+           the world list do not need one tap per step. */
+        main_menu_update(game, pressed |
+                         navigation_repeat(game, held, pressed, dt));
         return;
     }
 

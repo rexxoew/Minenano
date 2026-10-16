@@ -28,12 +28,17 @@
   behind a loading screen. Sprint (L+B) stays as the Nano stand-in for
   double-tap. There is still no full AABB physics (collision is leading-edge
   plus body clearance) and no hunger drain.
-* There is a **startup title screen** with continue / new world / game mode /
-  settings / quit, and a **Survival/Creative** mode switch (creative is
-  invincible, breaks in one hit and places for free). Creative has no flight
-  and no separate item picker: it reuses the same inventory list, just without
-  the stock filter. There is still only one world slot — no world list, naming
-  or deletion — and the startup menu has no animated background or music.
+* There is a **startup title screen** with continue / select world /
+  settings / quit. SELECT WORLD lists **five world slots** (create with a
+  picked or typed name and a shown seed, play, delete with confirmation); a
+  pre-slot world in the save root moves into slot 1 on boot. Five is a hard
+  cap, worlds cannot be renamed or copied after creation, and the list shows
+  no play time or last-played date (the handheld has no reliable clock).
+  The **Survival/Creative** mode is chosen per world at creation (creative is
+  invincible, breaks in one hit and places for free); creative has no flight
+  and no separate item picker: it reuses the same inventory list, just
+  without the stock filter. The startup menu has no animated background or
+  music.
 * The world is a **finite 864x864x128 map** (54x54 chunk columns, 4x4 region
   files) with a bounded 5x5 column cache (about 1.56 MiB of block/metadata).
   Streaming advances at most one 16^3 section per loop step; there is no

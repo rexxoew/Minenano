@@ -636,6 +636,24 @@ Invoke-Zig cc -target x86_64-windows-gnu -O2 -Wall -Wextra `
 if ($LASTEXITCODE -ne 0) { throw 'Persistence test build failed.' }
 & $persistenceExe
 if ($LASTEXITCODE -ne 0) { throw "Persistence checks failed (exit $LASTEXITCODE)." }
+# World slots: migration of a single-slot root world into slot 1, create /
+# list / select / delete, and the SELECT WORLD screens driven through
+# game_update. Private save directory, cleaned by the test itself.
+$slotsExe = Join-Path $testDir 'test_world_slots.exe'
+Invoke-Zig cc -target x86_64-windows-gnu -O2 -Wall -Wextra `
+    -I (Join-Path $root 'src\game') `
+    (Join-Path $root 'tests\test_world_slots.c') `
+    -L $testDir -lminenano -lm -o $slotsExe
+if ($LASTEXITCODE -ne 0) { throw 'World-slot test build failed.' }
+$slotsSave = Join-Path $testDir 'world-slots-save'
+try { Remove-Item -Recurse -Force $slotsSave -ErrorAction SilentlyContinue } catch { }
+New-Item -ItemType Directory -Force -Path $slotsSave | Out-Null
+$prevSlotsDir = $env:MINENANO_SAVE_DIR
+$env:MINENANO_SAVE_DIR = $slotsSave
+& $slotsExe
+$slotsCode = $LASTEXITCODE
+$env:MINENANO_SAVE_DIR = $prevSlotsDir
+if ($slotsCode -ne 0) { throw "World-slot checks failed (exit $slotsCode)." }
 # Chunk-crossing contract (P0): while the terrain a move needs is not ready,
 # walking, falling, boating and carting hold at the border — never an
 # artificial fall, never transition-only damage — and resume when the chunk

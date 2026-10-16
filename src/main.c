@@ -354,21 +354,17 @@ int main(int argc, char **argv) {
        a cache no ray reads. game_step_lod streams it on LOD1's idle time
        only, one bounded slice per call. */
     (void)game_set_lod2_enabled(&game, voxel_renderer_lod2_enabled());
-    /* The startup menu owns the first input: Continue (only when a valid MNR2
-       manifest exists), New World, Game Mode, Settings and Quit. Nothing is
+    /* The startup menu owns the first input: Continue (the most recently
+       played world slot), Select World, Settings and Quit. Nothing is
        generated or loaded until the player chooses, so a legacy
-       minenano-save.dat is never touched by simply reaching the title screen. */
-    const GameSaveProbe probe = game_probe_save();
-    game.game_mode = GAME_MODE_SURVIVAL;
-    game.main_menu_has_save = (probe == SAVE_PROBE_VALID) ? 1 : 0;
-    game.main_menu_index = MAIN_CONTINUE;
-    game.main_menu = 1;
-    game.world_ready = 0;
-    if (probe == SAVE_PROBE_CORRUPT || probe == SAVE_PROBE_IO_ERROR) {
-        game_notify_for(&game, STATUS_LOAD_FAILED, 4.0f);
-    } else if (probe == SAVE_PROBE_MISSING && game_legacy_save_exists()) {
-        game_notify_for(&game, STATUS_LEGACY_KEPT, 4.0f);
-    }
+       minenano-save.dat is never touched by simply reaching the title screen.
+       A world from the single-slot layout is moved into slot 1 here. The
+       autodebug build keeps the root layout its sandbox guard proves. */
+#ifdef MINENANO_AUTO_DEBUG
+    game_open_title(&game, 0);
+#else
+    game_open_title(&game, 1);
+#endif
     apply_render_size(&game);
     AdaptState adapt = {0};
     adapt_init(&adapt, voxel_renderer_width());

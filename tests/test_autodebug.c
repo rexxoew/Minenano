@@ -527,7 +527,7 @@ int main(int argc, char **argv) {
     (void)game_load_settings(&game);
     (void)game_set_lod2_enabled(&game, voxel_renderer_lod2_enabled());
     game.main_menu = 1;
-    game.main_menu_index = MAIN_NEW_WORLD;
+    game.main_menu_index = MAIN_SELECT_WORLD;
     game.world_ready = 0;
 
     /* The isolation claim, checked where it matters: after the game resolved

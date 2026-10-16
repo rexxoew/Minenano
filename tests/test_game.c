@@ -1044,10 +1044,12 @@ int main(void) {
         game_free(&reloaded);
     }
 
-    /* --- Startup menu: continue, new world and mode selection ------------ */
+    /* --- Startup menu: continue, select world and mode selection --------- */
     {
         Game game;
         new_game(&game, TEST_SEED);
+        /* Slot 1 of this private save directory is ours for the block. */
+        (void)game_world_slot_delete(0);
         game.main_menu = 1;
         game.main_menu_index = MAIN_CONTINUE;
         game.main_menu_has_save = 0;
@@ -1055,7 +1057,7 @@ int main(void) {
 
         /* Navigation wraps through the menu rows. */
         game_update(&game, 0, INPUT_BACK, 0.05f);
-        CHECK(game.main_menu_index == MAIN_NEW_WORLD);
+        CHECK(game.main_menu_index == MAIN_SELECT_WORLD);
         game_update(&game, 0, INPUT_FORWARD, 0.05f);
         CHECK(game.main_menu_index == MAIN_CONTINUE);
 
@@ -1064,18 +1066,31 @@ int main(void) {
         CHECK(game.main_menu);
         CHECK(game.status_message == STATUS_NO_WORLD);
 
-        /* The mode row toggles the mode used by the next new world. */
-        game.main_menu_index = MAIN_GAME_MODE;
+        /* SELECT WORLD opens the list; A on the empty first slot opens the
+           create screen with its cursor on CREATE. */
+        game.main_menu_index = MAIN_SELECT_WORLD;
         game_update(&game, INPUT_MENU_CONFIRM, INPUT_MENU_CONFIRM, 0.05f);
-        CHECK(game.game_mode == GAME_MODE_CREATIVE);
+        CHECK(game.world_menu.screen == WORLD_SCREEN_LIST);
+        game.world_menu.list_index = 0;
+        game_update(&game, INPUT_MENU_CONFIRM, INPUT_MENU_CONFIRM, 0.05f);
+        CHECK(game.world_menu.screen == WORLD_SCREEN_CREATE);
+        CHECK(game.world_menu.row == CREATE_ROW_CREATE);
 
-        /* New World creates a world with that mode and closes the menu. The
+        /* The mode row picks the mode of this world. */
+        game_update(&game, 0, INPUT_FORWARD, 0.05f);
+        CHECK(game.world_menu.row == CREATE_ROW_MODE);
+        game_update(&game, INPUT_MENU_CONFIRM, INPUT_MENU_CONFIRM, 0.05f);
+        CHECK(game.world_menu.game_mode == GAME_MODE_CREATIVE);
+        game_update(&game, 0, INPUT_BACK, 0.05f);
+        CHECK(game.world_menu.row == CREATE_ROW_CREATE);
+
+        /* CREATE makes the world with that mode and closes the menu. The
            window then streams through the frame loop: creating a world must
            not block the loop for a whole 5x5 window, and the spawn search
            waits for the terrain exactly the way a load's pose recovery does. */
-        game.main_menu_index = MAIN_NEW_WORLD;
         game_update(&game, INPUT_MENU_CONFIRM, INPUT_MENU_CONFIRM, 0.05f);
         CHECK(!game.main_menu);
+        CHECK(game_world_slot_active() == 0);
         CHECK(game_is_creative(&game));
         CHECK(!game.world_ready);
         CHECK(game.needs_spawn_search);
@@ -1085,6 +1100,9 @@ int main(void) {
         CHECK(game.x > 0.0f && game.x < WORLD_WIDTH);
         CHECK(game.y > 1.0f && game.y < WORLD_HEIGHT);
         game_free(&game);
+        /* Hand the root layout back to the rest of the suite. */
+        CHECK(game_world_slot_delete(0));
+        CHECK(game_world_slot_active() == -1);
     }
 
     /* --- Startup menu: settings page and quit ---------------------------- */

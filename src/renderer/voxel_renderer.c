@@ -2483,7 +2483,7 @@ static void draw_menu(Fbdev *fb, const Game *game) {
 }
 
 static const char *const main_labels[MAIN_COUNT] = {
-    "CONTINUE", "NEW WORLD", "GAME MODE", "SETTINGS", "QUIT"
+    "CONTINUE", "SELECT WORLD", "SETTINGS", "QUIT"
 };
 
 /* Startup menu: a full-screen title, so no world is rendered behind it. Rows
@@ -2508,8 +2508,182 @@ static void draw_dirt_backdrop(Fbdev *fb) {
     }
 }
 
+/* ------------------------------------------------------------------------- */
+/* SELECT WORLD screens (startup menu)                                       */
+/*                                                                           */
+/* Everything a player must read is scale-2 text; scale 1 is kept for the    */
+/* button hints, exactly like the title screen. The screens only read the    */
+/* fixed WorldMenu cache, so drawing them touches no storage and allocates   */
+/* nothing.                                                                  */
+/* ------------------------------------------------------------------------- */
+
+static const uint32_t WORLD_TEXT_LIGHT = 0xf0f0f0;
+static const uint32_t WORLD_TEXT_DIM = 0xa8a8a8;
+static const uint32_t WORLD_HINT = 0x9fb0ba;
+
+/* The title screen's stone button: raised grey face, highlight when chosen. */
+static void draw_stone_button(Fbdev *fb, int left, int top, int width,
+                              int height, int selected) {
+    rectangle(fb, left, top, width, height, 0x6f6f6f);
+    rectangle(fb, left, top, width, 1, 0x9a9a9a);
+    rectangle(fb, left, top + height - 1, width, 1, 0x3f3f3f);
+    if (selected &&
+        !visual_draw_ui_asset(fb, 5u, left, top, width, height))
+        rectangle(fb, left, top, width, height, 0xa0a0a0);
+}
+
+static void draw_title_status(Fbdev *fb, const Game *game) {
+    if (game->status_message == STATUS_NONE) return;
+    draw_text_bar_centered(
+        fb, fb->height - 30, game_status_text(game->status_message),
+        game_status_is_bad(game->status_message) ? TEXT_BAD : TEXT_GOOD, 1);
+}
+
+static void draw_world_list(Fbdev *fb, const Game *game) {
+    const WorldMenu *wm = &game->world_menu;
+    draw_text_centered(fb, 9, "SELECT WORLD", WORLD_TEXT_LIGHT, 2);
+    const int left = 8;
+    const int width = fb->width - 16;
+    const int row_height = 32;
+    const int top = 28;
+    for (int i = 0; i < WORLD_SLOT_COUNT; ++i) {
+        const WorldSlotInfo *slot = &wm->slots[i];
+        const int row_top = top + i * row_height;
+        const int selected = i == wm->list_index;
+        /* The era's list: a dark well per entry, a light frame on the
+           chosen one. */
+        rectangle(fb, left, row_top, width, row_height - 3, 0x101418);
+        if (selected) {
+            rectangle(fb, left, row_top, width, 1, 0xe0e0e0);
+            rectangle(fb, left, row_top + row_height - 4, width, 1, 0xe0e0e0);
+            rectangle(fb, left, row_top, 1, row_height - 3, 0xe0e0e0);
+            rectangle(fb, left + width - 1, row_top, 1, row_height - 3,
+                      0xe0e0e0);
+        }
+        char line[32];
+        snprintf(line, sizeof(line), "%d", i + 1);
+        draw_text(fb, left + 4, row_top + 3, line, WORLD_TEXT_DIM, 2);
+        const int text_left = left + 18;
+        const uint32_t name_color = selected ? TEXT_GOLD : WORLD_TEXT_LIGHT;
+        switch (slot->state) {
+            case WORLD_SLOT_EMPTY:
+                draw_text(fb, text_left, row_top + 3, "EMPTY SLOT",
+                          WORLD_TEXT_DIM, 2);
+                draw_text(fb, text_left, row_top + 16, "CREATE NEW",
+                          selected ? WORLD_TEXT_LIGHT : 0x707070, 2);
+                break;
+            case WORLD_SLOT_DAMAGED:
+                draw_text(fb, text_left, row_top + 3, slot->name, name_color, 2);
+                draw_text(fb, text_left, row_top + 16, "DAMAGED", TEXT_BAD, 2);
+                break;
+            default:
+                draw_text(fb, text_left, row_top + 3, slot->name, name_color, 2);
+                snprintf(line, sizeof(line), "SEED %lu",
+                         (unsigned long)slot->seed);
+                draw_text(fb, text_left, row_top + 16, line, WORLD_TEXT_DIM, 2);
+                if (slot->state == WORLD_SLOT_FRESH)
+                    draw_text(fb, left + width - 4 - text_width("NEW", 2),
+                              row_top + 16, "NEW", TEXT_GOOD, 2);
+                break;
+        }
+    }
+    draw_title_status(fb, game);
+    const int empty = wm->slots[wm->list_index].state == WORLD_SLOT_EMPTY;
+    draw_text_centered(fb, fb->height - 16,
+                       empty ? "A CREATE   B BACK"
+                             : "A PLAY   Y DELETE   B BACK",
+                       WORLD_HINT, 1);
+}
+
+static void draw_world_create(Fbdev *fb, const Game *game) {
+    const WorldMenu *wm = &game->world_menu;
+    draw_text_centered(fb, 9, "CREATE WORLD", WORLD_TEXT_LIGHT, 2);
+    char line[40];
+    snprintf(line, sizeof(line), "SLOT %d OF %d", wm->slot + 1,
+             WORLD_SLOT_COUNT);
+    draw_text_centered(fb, 28, line, WORLD_HINT, 1);
+    const int left = 12;
+    const int width = fb->width - 24;
+    const int row_height = 26;
+    const int top = 42;
+    static const char *const labels[CREATE_ROW_COUNT] = {
+        "NAME", "SEED", "MODE", "CREATE", "CANCEL"
+    };
+    for (int i = 0; i < CREATE_ROW_COUNT; ++i) {
+        const int row_top = top + i * row_height + (i >= CREATE_ROW_CREATE ? 6 : 0);
+        const int selected = i == wm->row;
+        draw_stone_button(fb, left, row_top, width, row_height - 4, selected);
+        const uint32_t color = selected ? TEXT_GOLD : TEXT_DARK;
+        const int text_top = row_top + 6;
+        if (i >= CREATE_ROW_CREATE) {
+            draw_text(fb, left + (width - text_width(labels[i], 2)) / 2,
+                      text_top, labels[i], color, 2);
+            continue;
+        }
+        draw_text(fb, left + 6, text_top, labels[i], color, 2);
+        const char *value = line;
+        if (i == CREATE_ROW_NAME) value = wm->name;
+        else if (i == CREATE_ROW_SEED)
+            snprintf(line, sizeof(line), "%lu", (unsigned long)wm->seed);
+        else value = game_mode_name(wm->game_mode);
+        const int value_left = left + width - 6 - text_width(value, 2);
+        if (i == CREATE_ROW_NAME && wm->editing) {
+            /* Letter picker: the cell under the cursor is lit, the field
+               keeps its full fixed width so nothing shifts while typing. */
+            rectangle(fb, value_left - 2, text_top - 3,
+                      text_width(value, 2) + 3, 16, 0x101418);
+            rectangle(fb, value_left + wm->cursor * 8 - 1, text_top - 2, 8, 14,
+                      TEXT_GOLD);
+            for (int c = 0; value[c]; ++c) {
+                const char glyph[2] = {value[c], '\0'};
+                draw_text(fb, value_left + c * 8, text_top, glyph,
+                          c == wm->cursor ? TEXT_DARK : WORLD_TEXT_LIGHT, 2);
+            }
+        } else {
+            draw_text(fb, value_left, text_top, value, color, 2);
+        }
+    }
+    draw_title_status(fb, game);
+    const char *hint = "A CREATE   B BACK";
+    if (wm->editing) hint = "UPDN LETTER  LR MOVE  A DONE";
+    else if (wm->row == CREATE_ROW_NAME) hint = "LR NAME   A TYPE   B BACK";
+    else if (wm->row == CREATE_ROW_SEED) hint = "A NEW SEED   B BACK";
+    else if (wm->row == CREATE_ROW_MODE) hint = "A CHANGE MODE   B BACK";
+    else if (wm->row == CREATE_ROW_CANCEL) hint = "A CANCEL   B BACK";
+    draw_text_centered(fb, fb->height - 16, hint, WORLD_HINT, 1);
+}
+
+static void draw_world_delete(Fbdev *fb, const Game *game) {
+    const WorldMenu *wm = &game->world_menu;
+    const WorldSlotInfo *slot = &wm->slots[wm->slot % WORLD_SLOT_COUNT];
+    draw_text_centered(fb, 44, "DELETE WORLD", WORLD_TEXT_LIGHT, 2);
+    draw_text_centered(fb, 72, slot->name, TEXT_GOLD, 2);
+    draw_text_centered(fb, 92, "WILL BE LOST", WORLD_TEXT_LIGHT, 2);
+    draw_text_centered(fb, 106, "FOREVER", WORLD_TEXT_LIGHT, 2);
+    const int left = 40;
+    const int width = fb->width - 80;
+    static const char *const labels[2] = {"DELETE", "CANCEL"};
+    for (int i = 0; i < 2; ++i) {
+        const int row_top = 132 + i * 26;
+        const int selected = i == wm->row;
+        draw_stone_button(fb, left, row_top, width, 22, selected);
+        draw_text(fb, left + (width - text_width(labels[i], 2)) / 2,
+                  row_top + 6, labels[i],
+                  selected ? (i == 0 ? TEXT_BAD : TEXT_GOLD) : TEXT_DARK, 2);
+    }
+    draw_title_status(fb, game);
+    draw_text_centered(fb, fb->height - 16, "A CONFIRM   B CANCEL",
+                       WORLD_HINT, 1);
+}
+
 static void draw_main_menu(Fbdev *fb, const Game *game) {
     draw_dirt_backdrop(fb);
+    switch (game->world_menu.screen) {
+        case WORLD_SCREEN_LIST: draw_world_list(fb, game); return;
+        case WORLD_SCREEN_CREATE: draw_world_create(fb, game); return;
+        case WORLD_SCREEN_DELETE: draw_world_delete(fb, game); return;
+        default: break;
+    }
     draw_text_centered(fb, 28, "MINENANO", TEXT_GOLD, 3);
     draw_text_centered(fb, 56, "ORIGINAL VOXEL SANDBOX", 0x9fb0ba, 1);
 
@@ -2553,9 +2727,6 @@ static void draw_main_menu(Fbdev *fb, const Game *game) {
             if (i == MAIN_CONTINUE) {
                 snprintf(value, sizeof(value), "%s",
                          game->main_menu_has_save ? "SAVED" : "NO SAVE");
-            } else if (i == MAIN_GAME_MODE) {
-                snprintf(value, sizeof(value), "%s",
-                         game_mode_name(game->game_mode));
             }
         }
         draw_text(fb, left + 14, row_top, label,
@@ -2566,15 +2737,11 @@ static void draw_main_menu(Fbdev *fb, const Game *game) {
                       selected ? TEXT_GOLD : TEXT_DARK, scale);
         }
     }
-    if (game->status_message != STATUS_NONE) {
-        /* Notifications can arrive before a world is visible (including save
-           probe failures). Keep the transient line on a backing bar just like
-           the in-game toast, so it reads as deliberate feedback rather than
-           stray letters over the title screen. */
-        draw_text_bar_centered(
-            fb, fb->height - 30, game_status_text(game->status_message),
-            game_status_is_bad(game->status_message) ? TEXT_BAD : TEXT_GOOD, 1);
-    }
+    /* Notifications can arrive before a world is visible (including save
+       probe failures). Keep the transient line on a backing bar just like
+       the in-game toast, so it reads as deliberate feedback rather than
+       stray letters over the title screen. */
+    draw_title_status(fb, game);
     draw_text_centered(fb, fb->height - 16, "A SELECT   B BACK", 0x9fb0ba, 1);
 }
 
