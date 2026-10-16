@@ -23,4 +23,10 @@ int world_sim_grow_tree(Game *game, int x, int y, int z, uint32_t roll);
    (the caller removes it from the hand), 0 when the cell takes no bonemeal. */
 int world_sim_fertilize(Game *game, int x, int y, int z, uint32_t roll);
 
+/* One storm lightning strike onto the top of a column hashed from `h` near
+   the player: a flammable top catches on Normal/Hard. Returns 1 with the
+   struck surface cell, 0 when the column had no surface (or is unloaded). */
+int world_sim_lightning(Game *game, uint32_t h, int *out_x, int *out_y,
+                        int *out_z);
+
 #endif

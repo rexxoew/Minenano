@@ -15,6 +15,15 @@
   capim e flores em volta. Bug junto: com a opção LIGHTING desligada não
   havia volume de luz para ler e **o trigo nunca crescia**; plantas agora
   contam como iluminadas nesse caso. Prova: `tests/test_plant_growth.c`.
+- **Tempestades de verdade (bug).** O raio rodava em um a cada três lotes
+  adiados de **qualquer** chuva — ~6–7 raios por segundo a 60 FPS dentro de
+  24 blocos —, então toda floresta em volta pegava fogo a cada garoa, e o
+  trovão era um relógio fixo de 13 s sem raio nenhum. Agora cerca de um
+  terço das chuvas é **tempestade** (estado próprio, como na era); só ela
+  troveja, com um raio a cada 6–21 s, e cada raio **clareia o céu e o
+  terreno** por 0,3 s (`voxel_sky_set_flash`, de noite ou de dia) com o
+  estrondo vindo da direção do raio. Fogo de raio só em NORMAL/HARD, como o
+  portão de dificuldade da era. Prova: `tests/test_storms.c`.
 
 ## Passe de sensação clássica — som, câmera, física, dificuldade e voo (2026-10-15)
 

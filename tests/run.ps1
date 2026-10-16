@@ -512,6 +512,23 @@ $env:MINENANO_SAVE_DIR = $plantSave
 $plantCode = $LASTEXITCODE
 $env:MINENANO_SAVE_DIR = $prevPlantDir
 if ($plantCode -ne 0) { throw "Plant-growth checks failed (exit $plantCode)." }
+# Thunderstorms: plain rain never strikes, a storm strikes every few
+# seconds, lightning fire follows the difficulty, the flash lifts the sky.
+$stormExe = Join-Path $testDir 'test_storms.exe'
+Invoke-Zig cc -target x86_64-windows-gnu -O2 -Wall -Wextra `
+    -I (Join-Path $root 'src\renderer') -I (Join-Path $root 'src\game') `
+    (Join-Path $root 'tests\test_storms.c') `
+    -L $testDir -lminenano -lm -o $stormExe
+if ($LASTEXITCODE -ne 0) { throw 'Storm test build failed.' }
+$stormSave = Join-Path $testDir 'storm-save'
+try { Remove-Item -Recurse -Force $stormSave -ErrorAction SilentlyContinue } catch { }
+New-Item -ItemType Directory -Force -Path $stormSave | Out-Null
+$prevStormDir = $env:MINENANO_SAVE_DIR
+$env:MINENANO_SAVE_DIR = $stormSave
+& $stormExe
+$stormCode = $LASTEXITCODE
+$env:MINENANO_SAVE_DIR = $prevStormDir
+if ($stormCode -ne 0) { throw "Storm checks failed (exit $stormCode)." }
 # Nether crossing: portal ignition, 8:1 travel both ways, arrival
 # ring, dimension persistence across save/load. Private save
 # directory like the survival pass above.

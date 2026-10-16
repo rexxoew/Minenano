@@ -7249,18 +7249,27 @@ static void game_update_weather(Game *game, float dt) {
                     ? WEATHER_SNOW
                     : WEATHER_RAIN;
             game->weather_timer = 45.0f + (float)(wh % 80u);
+            /* About one rain spell in three is a thunderstorm, the era's
+               separate thunder state riding on the rain. Snow never is. */
+            uint32_t sh = wh ^ 0x68e31da4u;
+            sh *= 0x846ca68bu;
+            sh ^= sh >> 16;
+            game->storm = game->weather == WEATHER_RAIN && (sh % 100u) < 30u;
         } else {
             game->weather_timer = 60.0f + (float)(wh % 120u);
         }
     } else {
         game->weather = WEATHER_CLEAR;
+        game->storm = 0;
         game->weather_timer = 90.0f + (float)(wh % 150u);
     }
 }
 
-/* Quiet background ambience: rain patter, distant thunder and mob idle
+/* Quiet background ambience: rain patter, storm lightning and mob idle
    calls. Every voice already exists and plays attenuated by distance, so a
    storm rumbles and the dark mutters without a single new sample or enum.
+   Plain rain only patters; thunder belongs to the storm, where every rumble
+   is a real strike (world_sim_lightning) with its flash.
    Deterministic in cadence (fixed intervals, nearest-body choice), silent
    when the driver is off, and inaudible past a few blocks — a harness that
    never stands in rain near mobs hears nothing new. Play frames only, next
@@ -7276,14 +7285,41 @@ static void game_update_ambience(Game *game, float dt) {
             game_audio_at(game, MINENANO_SOUND_SPLASH, game->x + 12.0f,
                           game->y, game->z);
         }
-        game->ambient_thunder_timer -= dt;
-        if (game->ambient_thunder_timer <= 0.0f) {
-            game->ambient_thunder_timer = 13.0f;
-            game_audio_at(game, MINENANO_SOUND_EXPLODE, game->x + 20.0f,
-                          game->y, game->z);
-        }
     } else {
         game->ambient_rain_timer = 0.9f;
+    }
+    if (game->lightning_flash > 0.0f) {
+        game->lightning_flash -= dt;
+        if (game->lightning_flash < 0.0f) game->lightning_flash = 0.0f;
+    }
+    if (game->weather == WEATHER_RAIN && game->storm) {
+        /* The thunder clock doubles as the lightning clock: a strike every
+           6-21 s somewhere in the 49x49 ring, never a steady drizzle of
+           them. */
+        game->ambient_thunder_timer -= dt;
+        if (game->ambient_thunder_timer <= 0.0f) {
+            const uint32_t h = game->seed ^
+                               ((uint32_t)(game->anim_time * 20.0f) *
+                                2654435761u) ^ 0x5bd1e995u;
+            game->ambient_thunder_timer = 6.0f + (float)((h >> 20) % 16u);
+            int sx, sy, sz;
+            if (world_sim_lightning(game, h, &sx, &sy, &sz)) {
+                game->lightning_flash = LIGHTNING_FLASH_SECONDS;
+                /* Thunder carries: the rumble rolls from the strike's
+                   bearing but never from past 16 blocks, so the falloff
+                   that hushes a distant cow cannot silence the sky. */
+                float tx = (float)sx + 0.5f - game->x;
+                float tz = (float)sz + 0.5f - game->z;
+                const float d = sqrtf(tx * tx + tz * tz);
+                if (d > 16.0f) {
+                    tx *= 16.0f / d;
+                    tz *= 16.0f / d;
+                }
+                game_audio_at(game, MINENANO_SOUND_EXPLODE, game->x + tx,
+                              game->y, game->z + tz);
+            }
+        }
+    } else {
         game->ambient_thunder_timer = 13.0f;
     }
     game->ambient_mob_timer -= dt;

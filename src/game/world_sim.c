@@ -269,6 +269,41 @@ static void fluid_tick(Game *game) {
     }
 }
 
+/* One lightning strike onto the tallest surface of a column hashed from `h`
+   in the 49x49 ring around the player. A flammable top catches (Normal and
+   Hard only, the era's difficulty gate on lightning fire); every strike
+   reports its cell so the caller can flash the sky and roll the thunder
+   from there. The storm clock in game.c decides when — this used to run
+   on every third deferred batch of any rain, which was several strikes a
+   second and set every forest in reach alight. */
+int world_sim_lightning(Game *game, uint32_t h, int *out_x, int *out_y,
+                        int *out_z) {
+    if (!game || !game->world) return 0;
+    h ^= h >> 15;
+    h *= 0x85ebca6bu;
+    h ^= h >> 13;
+    const int sx = minenano_floorf(game->x) - 24 + (int)(h % 49u);
+    const int sz = minenano_floorf(game->z) - 24 + (int)((h >> 9) % 49u);
+    int sy = WORLD_HEIGHT - 2;
+    for (; sy > 0; --sy)
+        if (game_block(game, sx, sy, sz) != BLOCK_AIR) break;
+    if (sy <= 0 || sy >= WORLD_HEIGHT - 1) return 0;
+    const uint8_t top = game_block(game, sx, sy, sz);
+    if (top == BLOCK_BEDROCK) return 0;   /* unloaded haze, not a surface */
+    if (game->settings.difficulty >= DIFFICULTY_NORMAL &&
+        block_is_flammable(top) &&
+        game_block(game, sx, sy + 1, sz) == BLOCK_AIR &&
+        game_set_block(game, sx, sy + 1, sz, BLOCK_FIRE) == WORLD_ACCESS_OK) {
+        (void)game_set_meta(game, sx, sy + 1, sz, 0);
+        game->changed_blocks++;
+        game_mark_persistent_change(game);
+    }
+    if (out_x) *out_x = sx;
+    if (out_y) *out_y = sy;
+    if (out_z) *out_z = sz;
+    return 1;
+}
+
 /* One bounded fire step: a fire cell spreads to a flammable neighbour, dies
    out when it has nothing to eat, and is extinguished by water next to it
    or rain overhead. Fire on netherrack never burns out, the era's eternal
@@ -281,31 +316,6 @@ static void fire_tick(Game *game) {
     const int raining = game->weather == WEATHER_RAIN;
     static const int dirs[6][3] = {{1, 0, 0},  {-1, 0, 0}, {0, 0, 1},
                                    {0, 0, -1}, {0, 1, 0},  {0, -1, 0}};
-    /* Lightning: one strike per batch in rain, onto the tallest surface in
-       a hashed column. Flammables catch, the rest just hear it (the rumble
-       rides the ambience clock in game.c). */
-    if (raining && (frame % 3u) == 0u) {
-        uint32_t h = game->seed ^ (frame * 2654435761u) ^ 0x5bd1e995u;
-        h ^= h >> 15;
-        const int sx = px - 24 + (int)(h % 49u);
-        const int sz = pz - 24 + (int)((h >> 9) % 49u);
-        int sy = WORLD_HEIGHT - 2;
-        for (; sy > 0; --sy) {
-            const uint8_t b = game_block(game, sx, sy, sz);
-            if (b != BLOCK_AIR) break;
-        }
-        if (sy > 0 && sy < WORLD_HEIGHT - 1) {
-            const uint8_t top = game_block(game, sx, sy, sz);
-            if (block_is_flammable(top) &&
-                game_block(game, sx, sy + 1, sz) == BLOCK_AIR &&
-                game_set_block(game, sx, sy + 1, sz, BLOCK_FIRE) ==
-                    WORLD_ACCESS_OK) {
-                (void)game_set_meta(game, sx, sy + 1, sz, 0);
-                game->changed_blocks++;
-                game_mark_persistent_change(game);
-            }
-        }
-    }
     for (int k = 0; k < 6; ++k) {
         uint32_t h = game->seed ^ (uint32_t)(k * 3266489917u) ^ (frame * 131u) ^
                      (game->changed_blocks * 17u);

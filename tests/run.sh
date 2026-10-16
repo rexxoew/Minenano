@@ -127,6 +127,11 @@ zig cc -target x86_64-linux-gnu -O2 -Wall -Wextra   -I"$root/src/game"   "$root/
 rm -rf "$root/build/tests/plant-save"
 mkdir -p "$root/build/tests/plant-save"
 HOME="$root/build/tests" MINENANO_SAVE_DIR="$root/build/tests/plant-save" "$root/build/tests/test_plant_growth"
+# Thunderstorms: strikes only in storms, difficulty-gated fire, sky flash.
+zig cc -target x86_64-linux-gnu -O2 -Wall -Wextra   -I"$root/src/game" -I"$root/src/renderer"   "$root/tests/test_storms.c" "$root/src/renderer/sky.c" "$root/src/game/mobs.c"   "$root/src/game/farming.c" "$root/src/game/world_sim.c" "$root/src/game/shapes.c"   "$root/src/game/game.c" "$root/src/game/save.c"   "$root/src/game/world.c" "$root/src/game/region_store.c"   "$root/src/game/worldgen.c" "$root/src/game/lod.c"   "$root/src/game/lod2.c" -lm   -o "$root/build/tests/test_storms"
+rm -rf "$root/build/tests/storm-save"
+mkdir -p "$root/build/tests/storm-save"
+HOME="$root/build/tests" MINENANO_SAVE_DIR="$root/build/tests/storm-save" "$root/build/tests/test_storms"
 # Furnace smelt chain: pork, clay, logs and cactus in, cooked pork, brick,
 # charcoal and dye out, charcoal burning as fuel, and a pork smelt across a
 # save/load with its kind packing intact. Private save directory like the
