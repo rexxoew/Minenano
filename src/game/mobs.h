@@ -92,6 +92,9 @@ typedef struct {
     uint8_t alive;
     uint8_t on_ground;
     uint8_t ai_state;
+    /* Born from a dungeon spawner: stays through daylight (the room is
+       underground), still despawns far from the player. */
+    uint8_t dungeon;
     /* Highest feet Y since leaving the ground (0 while grounded): the fall
        lands for fall_start_y - y damage like the player's own falls. Never
        serialized — the pool is session state. */
@@ -180,9 +183,30 @@ typedef struct {
     float timer;
 } MobSpawner;
 
+/* Dungeon spawner blocks (generator v11): the game scans the chunks around
+   the player and feeds the spawner positions it finds to mob_dungeon_tick.
+   One timer per spawner, kept here so the state lives with the pool. */
+#define MOB_DUNGEON_SLOTS 8
+#define MOB_DUNGEON_RANGE 16.0f          /* player must be this close */
+#define MOB_DUNGEON_RADIUS 4             /* spawn within this many blocks */
+#define MOB_DUNGEON_BATCH_MAX 4          /* bodies per activation */
+#define MOB_DUNGEON_NEARBY_MAX 6         /* live dungeon bodies near it */
+#define MOB_DUNGEON_INTERVAL_MIN 10.0f   /* seconds between activations */
+#define MOB_DUNGEON_INTERVAL_MAX 30.0f
+typedef struct {
+    int x, y, z;
+    float timer;   /* seconds until the next activation */
+    uint8_t used;
+} MobDungeonTimer;
+
 typedef struct {
     Mob mobs[MOB_LIMIT];
     MobSpawner spawner;
+    MobDungeonTimer dungeon[MOB_DUNGEON_SLOTS];
+    /* Spawner positions found around the player's chunk (scan cache). */
+    int dungeon_scan_valid, dungeon_scan_cx, dungeon_scan_cz;
+    int dungeon_n;
+    int dungeon_pos[MOB_DUNGEON_SLOTS][3];
     uint32_t rng;
     /* Nether roster when set (the game mirrors game->dimension here):
        pigmen and ghasts instead of the overworld tables. Session state. */
@@ -312,6 +336,20 @@ void mob_setup(Mob *mob, uint8_t kind, float x, float y, float z);
 void mob_spawner_update(MobSpawner *spawner, MobPool *pool, float dt,
                         float px, float py, float pz, int is_night,
                         const MobTerrain *terrain);
+
+/* The kind a dungeon spawner at (x, y, z) breeds: zombie, skeleton or
+   spider (the era's 2:1:1), one type per spawner, a pure function of the
+   position and the seed. */
+uint8_t mob_dungeon_kind(uint32_t seed, int x, int y, int z);
+
+/* One tick of the dungeon spawner at block (sx, sy, sz): counts `dt` down
+   only while the player is within MOB_DUNGEON_RANGE, and on expiry (every
+   10-30 s) spawns 1..MOB_DUNGEON_BATCH_MAX bodies of the spawner's kind
+   within MOB_DUNGEON_RADIUS of it, never past MOB_LIMIT and never when
+   PEACEFUL. No darkness is required. Returns the number spawned. */
+int mob_dungeon_tick(MobPool *pool, uint32_t seed, int sx, int sy, int sz,
+                     float dt, float px, float py, float pz,
+                     const MobTerrain *terrain);
 
 /* Advances the pool by `dt` seconds (spawner included). Returns the total
    damage dealt to the player this step (zombie contact hits). A NULL

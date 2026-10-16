@@ -1215,18 +1215,31 @@ static int fall_cell(const FallLine *fall, int gx, int gy, int gz,
 /* Dungeons                                                                  */
 /* ------------------------------------------------------------------------- */
 
-/* Buried mossy-cobble rooms in the era's style, minus the parts this game
-   cannot host: no spawner (no mobs), no chest (no loot tables) — a torch-lit
-   shell to find, nothing that needs an entity. Two tries per chunk, kept by
-   roughly one in six, buried at least six below the surface and never under
-   the sea (no flooded rooms). The shell only replaces natural rock/dirt (a
-   cave stays a cave, water and lava stay put, bedrock is never touched), so
-   a dungeon can open into a cave the way the era's do without ever floating.
-   Pure (seed, version, coordinates); the oracle scans the 3x3 chunk
-   neighbourhood per cell, the section stamp walks each candidate's clamped
-   box, both through dungeon_box_cell below. */
+/* The era's monster dungeons: a cobblestone room dug into solid rock beside a
+   cave, with a monster spawner in the middle and one or two chests against
+   the walls. Eight tries per chunk, like the era's populator; a try is
+   kept only when the room fits the rock the way the era demands:
+     - the floor and ceiling layers are solid rock under every column of the
+       footprint (walls included), and no water or lava touches the room;
+     - 1..5 wall cells at floor level open into a cave (that is what makes a
+       dungeon something you find from a cave and not a sealed vault);
+     - no earlier try (lower chunk/try index) that is itself valid overlaps
+       it, so two rooms never share a cell.
+   The interior is 5x5 to 7x7 (half-extent 2..3) and 3 high; the shell makes
+   the whole room 7x7 to 9x9. The floor is cobblestone with ~25% mossy; walls
+   and ceiling are plain cobblestone, except that wall cells that were cave air
+   stay air (the openings). Pure function of (seed, version, coordinates):
+   the validity of a try reads only the terrain function, so a section
+   assembled in any order, and the per-cell oracle, agree. Candidates come
+   from the 3x3 chunk neighbourhood (a room reaches 4 blocks from its centre,
+   which always lies inside its own chunk). */
+#define DUNGEON_TRIES 8
+
 typedef struct {
-    int cx, cy, cz, ex, ez;
+    int cx, cy, cz;     /* Centre of the interior at floor-level (spawner). */
+    int ex, ez;         /* Interior half-extents (2..3). */
+    int chests;         /* 0..2 */
+    int chest_x[2], chest_z[2];
     uint32_t id;
 } DungeonBox;
 
@@ -1242,56 +1255,269 @@ static int dungeon_natural(uint8_t cur) {
     }
 }
 
-static int dungeon_for_chunk(uint32_t seed, uint32_t version, int ccx, int ccz,
-                             int which, DungeonBox *out) {
-    if (!out || which < 0 || which > 1 || ccx < 0 || ccx >= WORLD_CHUNKS_X ||
-        ccz < 0 || ccz >= WORLD_CHUNKS_Z)
+static int dungeon_liquid(uint8_t cur) {
+    return cur == BLOCK_WATER || cur == BLOCK_FLOWING_WATER ||
+           cur == BLOCK_FLOWING_LAVA || cur == BLOCK_STATIONARY_LAVA;
+}
+
+/* Raw candidate: only hashes, no terrain. 0 when the try cannot fit in the
+   world. The centre always lies inside chunk (ccx, ccz). */
+static int dungeon_candidate(uint32_t seed, int ccx, int ccz, int which,
+                             DungeonBox *out) {
+    if (ccx < 0 || ccx >= WORLD_CHUNKS_X || ccz < 0 || ccz >= WORLD_CHUNKS_Z ||
+        which < 0 || which >= DUNGEON_TRIES)
         return 0;
     const uint32_t h = hash3(ccx, which, ccz, seed ^ 0xd96e0u);
-    if (h % 6u != 0u) return 0;
-    const int cx = ccx * 16 + (int)((h >> 8) % 16u);
-    const int cz = ccz * 16 + (int)((h >> 12) % 16u);
-    const int ground = worldgen_surface_height(seed, version, cx, cz);
-    if (ground <= WORLD_SEA_LEVEL + 2) return 0;
-    const int span = ground - 12 > 1 ? ground - 12 : 1;
-    const int cy = 6 + (int)((h >> 16) % (uint32_t)span);
-    if (ground - cy < 6) return 0;
-    out->cx = cx;
-    out->cy = cy;
-    out->cz = cz;
-    out->ex = 2 + (int)((h >> 20) % 2u);
-    out->ez = 2 + (int)((h >> 24) % 2u);
+    const uint32_t h2 = hash_u32(h ^ 0x5bd1e995u);
+    out->cx = ccx * 16 + (int)(h % 16u);
+    out->cz = ccz * 16 + (int)((h >> 8) % 16u);
+    out->cy = 6 + (int)((h >> 16) % 60u);
+    out->ex = 2 + (int)((h2 >> 4) % 2u);
+    out->ez = 2 + (int)((h2 >> 8) % 2u);
+    out->chests = 0;
     out->id = h;
+    if (out->cx - out->ex - 1 < 0 || out->cx + out->ex + 1 >= WORLD_WIDTH ||
+        out->cz - out->ez - 1 < 0 || out->cz + out->ez + 1 >= WORLD_DEPTH)
+        return 0;
     return 1;
 }
 
-/* 1 + claims the cell (writes *out), 0 = untouched. `floor_solid` tells
-   whether the floor below a torch spot holds (oracle evaluates it, the
-   stamp reads its own blocks). */
+static int dungeon_boxes_overlap(const DungeonBox *a, const DungeonBox *b) {
+    return a->cx - a->ex - 1 <= b->cx + b->ex + 1 &&
+           b->cx - b->ex - 1 <= a->cx + a->ex + 1 &&
+           a->cz - a->ez - 1 <= b->cz + b->ez + 1 &&
+           b->cz - b->ez - 1 <= a->cz + a->ez + 1 &&
+           a->cy - 1 <= b->cy + 3 && b->cy - 1 <= a->cy + 3;
+}
+
+/* Terrain-only fit test (see the rules above); fills the chests on success. */
+static int dungeon_fits_terrain(uint32_t seed, uint32_t version,
+                                DungeonBox *b) {
+    const uint32_t cave_salt = seed ^ 0x6f4f2311u;
+    const uint32_t ore_salt = seed ^ 0x1b873593u;
+    const int x0 = b->cx - b->ex - 1, x1 = b->cx + b->ex + 1;
+    const int z0 = b->cz - b->ez - 1, z1 = b->cz + b->ez + 1;
+    int openings = 0;
+    for (int pass = 0; pass < 2; ++pass) {
+        /* Pass 0 visits the centre column alone (a cheap early reject),
+           pass 1 the rest of the footprint. */
+        for (int gz = z0; gz <= z1; ++gz) {
+            for (int gx = x0; gx <= x1; ++gx) {
+                const int centre = gx == b->cx && gz == b->cz;
+                if ((pass == 0) != centre) continue;
+                const int height = worldgen_surface_height(seed, version, gx, gz);
+                if (height < 0 || b->cy + 3 > height - 3) return 0;
+                const uint8_t biome = worldgen_biome_at(seed, version, gx, gz);
+                const uint8_t surf =
+                    column_surface_block(gx, gz, height, biome, seed, version);
+                const int frozen = column_frozen(height, biome);
+                uint8_t cell[5];
+                for (int k = 0; k < 5; ++k)
+                    terrain_cell(gx, b->cy - 1 + k, gz, height, biome, surf,
+                                 frozen, cave_salt, ore_salt, &cell[k]);
+                if (!dungeon_natural(cell[0]) || !dungeon_natural(cell[4]))
+                    return 0;
+                for (int k = 1; k < 4; ++k)
+                    if (dungeon_liquid(cell[k])) return 0;
+                const int ring = gx == x0 || gx == x1 || gz == z0 || gz == z1;
+                if (ring && cell[1] == BLOCK_AIR && cell[2] == BLOCK_AIR)
+                    ++openings;
+            }
+        }
+    }
+    if (openings < 1 || openings > 5) return 0;
+    /* Chests: up to two, three tries each, on interior wall-side cells (not
+       corners, not centre) whose outward wall cell is solid rock. */
+    b->chests = 0;
+    for (int c = 0; c < 2; ++c) {
+        for (int t = 0; t < 3; ++t) {
+            const uint32_t h = hash3(c, t, (int)(b->id & 0xffffu),
+                                     seed ^ 0xc4e57u);
+            const int side = (int)(h % 4u);
+            const int span = (int)((h >> 4) % 7u) - 3;   /* -3..3 */
+            int dx, dz, wx, wz;
+            if (side < 2) {
+                const int sgn = side == 0 ? 1 : -1;
+                if (span < -(b->ez - 1) || span > b->ez - 1) continue;
+                dx = sgn * b->ex;
+                dz = span;
+                wx = b->cx + sgn * (b->ex + 1);
+                wz = b->cz + dz;
+            } else {
+                const int sgn = side == 2 ? 1 : -1;
+                if (span < -(b->ex - 1) || span > b->ex - 1) continue;
+                dz = sgn * b->ez;
+                dx = span;
+                wx = b->cx + dx;
+                wz = b->cz + sgn * (b->ez + 1);
+            }
+            const int px = b->cx + dx, pz = b->cz + dz;
+            if (b->chests == 1 && b->chest_x[0] == px && b->chest_z[0] == pz)
+                continue;
+            const int height = worldgen_surface_height(seed, version, wx, wz);
+            if (height < 0) continue;
+            const uint8_t biome = worldgen_biome_at(seed, version, wx, wz);
+            uint8_t wall = BLOCK_AIR;
+            terrain_cell(wx, b->cy, wz, height, biome,
+                         column_surface_block(wx, wz, height, biome, seed,
+                                              version),
+                         column_frozen(height, biome), cave_salt, ore_salt,
+                         &wall);
+            if (!dungeon_natural(wall)) continue;
+            b->chest_x[b->chests] = px;
+            b->chest_z[b->chests] = pz;
+            ++b->chests;
+            break;
+        }
+    }
+    return 1;
+}
+
+/* Memo of one try's verdict: pure in (seed, version, chunk, try), so a hit
+   returns what recomputation returns. Direct-mapped by position. */
+typedef struct {
+    uint32_t seed, version;
+    int16_t ccx, ccz;
+    uint8_t which, state;   /* 0 = empty, 1 = no, 2 = terrain-valid */
+    DungeonBox box;
+} DungeonMemo;
+#define DUNGEON_MEMO_SLOTS 256
+static DungeonMemo dungeon_memo[DUNGEON_MEMO_SLOTS];
+
+/* Terrain-valid (before the overlap rule). */
+static int dungeon_terrain_valid(uint32_t seed, uint32_t version, int ccx,
+                                 int ccz, int which, DungeonBox *out) {
+    DungeonMemo *m = &dungeon_memo[(unsigned)(ccx * 7 + ccz * 131 + which) %
+                                   DUNGEON_MEMO_SLOTS];
+    if (m->state && m->seed == seed && m->version == version &&
+        m->ccx == ccx && m->ccz == ccz && m->which == which) {
+        if (m->state == 2) *out = m->box;
+        return m->state == 2;
+    }
+    DungeonBox b;
+    const int ok = dungeon_candidate(seed, ccx, ccz, which, &b) &&
+                   dungeon_fits_terrain(seed, version, &b);
+    m->seed = seed;
+    m->version = version;
+    m->ccx = (int16_t)ccx;
+    m->ccz = (int16_t)ccz;
+    m->which = (uint8_t)which;
+    m->state = ok ? 2 : 1;
+    if (ok) {
+        m->box = b;
+        *out = b;
+    }
+    return ok;
+}
+
+/* The final verdict: terrain-valid and not overlapped by an earlier valid
+   try (lower (chunk z, chunk x, try) order) in the 3x3 neighbourhood. */
+static int dungeon_for_chunk(uint32_t seed, uint32_t version, int ccx, int ccz,
+                             int which, DungeonBox *out) {
+    DungeonBox b;
+    if (!dungeon_candidate(seed, ccx, ccz, which, &b)) return 0;
+    const int mine = (ccz * WORLD_CHUNKS_X + ccx) * DUNGEON_TRIES + which;
+    /* Earlier candidates whose raw boxes overlap this one are checked for
+       terrain validity; a valid one wins the cells. */
+    for (int dz = -1; dz <= 1; ++dz) {
+        for (int dx = -1; dx <= 1; ++dx) {
+            for (int w = 0; w < DUNGEON_TRIES; ++w) {
+                const int ox = ccx + dx, oz = ccz + dz;
+                if (ox < 0 || ox >= WORLD_CHUNKS_X || oz < 0 ||
+                    oz >= WORLD_CHUNKS_Z)
+                    continue;
+                if ((oz * WORLD_CHUNKS_X + ox) * DUNGEON_TRIES + w >= mine)
+                    continue;
+                DungeonBox o;
+                if (!dungeon_candidate(seed, ox, oz, w, &o) ||
+                    !dungeon_boxes_overlap(&b, &o))
+                    continue;
+                if (dungeon_terrain_valid(seed, version, ox, oz, w, &o))
+                    return 0;
+            }
+        }
+    }
+    return dungeon_terrain_valid(seed, version, ccx, ccz, which, out);
+}
+
+/* 1 + claims the cell (writes *out), 0 = untouched. `cur` is the terrain
+   block (boxes never overlap, so nothing else has touched the cell). */
 static int dungeon_box_cell(const DungeonBox *b, int gx, int gy, int gz,
-                            uint8_t cur, int floor_solid, uint8_t *out) {
-    if (gx < b->cx - b->ex || gx > b->cx + b->ex || gz < b->cz - b->ez ||
-        gz > b->cz + b->ez || gy < b->cy - 2 || gy > b->cy + 2)
+                            uint8_t cur, uint8_t *out) {
+    if (gx < b->cx - b->ex - 1 || gx > b->cx + b->ex + 1 ||
+        gz < b->cz - b->ez - 1 || gz > b->cz + b->ez + 1 ||
+        gy < b->cy - 1 || gy > b->cy + 3)
         return 0;
-    const int shell = gx == b->cx - b->ex || gx == b->cx + b->ex ||
-                      gz == b->cz - b->ez || gz == b->cz + b->ez ||
-                      gy == b->cy - 2 || gy == b->cy + 2;
-    const uint32_t h = hash3(gx, gy, gz, b->id ^ 0x9e3779b9u);
+    const int shell = gx == b->cx - b->ex - 1 || gx == b->cx + b->ex + 1 ||
+                      gz == b->cz - b->ez - 1 || gz == b->cz + b->ez + 1 ||
+                      gy == b->cy - 1 || gy == b->cy + 3;
     if (shell) {
-        if (!dungeon_natural(cur)) return 0;
-        *out = (h % 5u) == 0u ? BLOCK_MOSSY_COBBLESTONE : BLOCK_COBBLESTONE;
+        if (!dungeon_natural(cur)) return 0;   /* an opening stays open */
+        if (gy == b->cy - 1 &&
+            hash3(gx, gy, gz, b->id ^ 0x9e3779b9u) % 4u == 0u)
+            *out = BLOCK_MOSSY_COBBLESTONE;
+        else
+            *out = BLOCK_COBBLESTONE;
         return 1;
     }
-    /* Two floor torches on opposite walls, only over a held floor. */
-    if (gy == b->cy - 1 && floor_solid &&
-        ((gx == b->cx - b->ex + 1 && gz == b->cz) ||
-         (gx == b->cx + b->ex - 1 && gz == b->cz))) {
-        *out = BLOCK_TORCH;
-        return 1;
+    if (gy == b->cy) {
+        if (gx == b->cx && gz == b->cz) {
+            *out = BLOCK_MONSTER_SPAWNER;
+            return 1;
+        }
+        for (int c = 0; c < b->chests; ++c) {
+            if (gx == b->chest_x[c] && gz == b->chest_z[c]) {
+                *out = BLOCK_CHEST;
+                return 1;
+            }
+        }
     }
     if (dungeon_natural(cur)) {
         *out = BLOCK_AIR;
         return 1;
+    }
+    return 0;
+}
+
+int worldgen_dungeon_spawners_in_chunk(uint32_t seed, uint32_t version,
+                                       int chunk_x, int chunk_z,
+                                       int out[][3], int max) {
+    if (!WORLDGEN_WG(version) || !out || max <= 0) return 0;
+    int n = 0;
+    for (int w = 0; w < DUNGEON_TRIES && n < max; ++w) {
+        DungeonBox b;
+        if (!dungeon_for_chunk(seed, version, chunk_x, chunk_z, w, &b))
+            continue;
+        out[n][0] = b.cx;
+        out[n][1] = b.cy;
+        out[n][2] = b.cz;
+        ++n;
+    }
+    return n;
+}
+
+int worldgen_dungeon_chest_at(uint32_t seed, uint32_t version, int x, int y,
+                              int z) {
+    if (!WORLDGEN_WG(version) || x < 0 || x >= WORLD_WIDTH || z < 0 ||
+        z >= WORLD_DEPTH)
+        return 0;
+    const int ccx = x >> 4, ccz = z >> 4;
+    for (int dz = -1; dz <= 1; ++dz) {
+        for (int dx = -1; dx <= 1; ++dx) {
+            for (int w = 0; w < DUNGEON_TRIES; ++w) {
+                DungeonBox c;
+                if (!dungeon_candidate(seed, ccx + dx, ccz + dz, w, &c) ||
+                    y != c.cy || x < c.cx - c.ex || x > c.cx + c.ex ||
+                    z < c.cz - c.ez || z > c.cz + c.ez)
+                    continue;
+                DungeonBox b;
+                if (!dungeon_for_chunk(seed, version, ccx + dx, ccz + dz, w,
+                                       &b))
+                    continue;
+                for (int k = 0; k < b.chests; ++k)
+                    if (b.chest_x[k] == x && b.chest_z[k] == z) return 1;
+            }
+        }
     }
     return 0;
 }
@@ -3048,36 +3274,25 @@ int worldgen_block_at(uint32_t seed, uint32_t version, int x, int y, int z,
                    ore_salt, &value);
       WG_END(WG_TERRAIN); }
     /* Dungeons carve and shell right after terrain (their `cur` is pure
-       terrain in both paths); lakes run next and see dungeon-modified cells
-       in both paths too. Trees, plants and structures follow untouched. */
-    {
+       terrain in both paths: valid boxes never overlap); lakes run next and
+       see dungeon-modified cells in both paths too. */
+    if (y >= 5) {
         const int ccx = x >> 4, ccz = z >> 4;
         for (int dz = -1; dz <= 1; ++dz) {
             for (int dx = -1; dx <= 1; ++dx) {
-                for (int w = 0; w < 2; ++w) {
+                for (int w = 0; w < DUNGEON_TRIES; ++w) {
                     DungeonBox box;
+                    if (!dungeon_candidate(seed, ccx + dx, ccz + dz, w, &box))
+                        continue;
+                    if (x < box.cx - box.ex - 1 || x > box.cx + box.ex + 1 ||
+                        z < box.cz - box.ez - 1 || z > box.cz + box.ez + 1 ||
+                        y < box.cy - 1 || y > box.cy + 3)
+                        continue;
                     if (!dungeon_for_chunk(seed, version, ccx + dx, ccz + dz,
                                            w, &box))
                         continue;
-                    if (x < box.cx - box.ex || x > box.cx + box.ex ||
-                        z < box.cz - box.ez || z > box.cz + box.ez ||
-                        y < box.cy - 2 || y > box.cy + 2)
-                        continue;
                     uint8_t dug = BLOCK_AIR;
-                    int torch_spot =
-                        y == box.cy - 1 &&
-                        ((x == box.cx - box.ex + 1 && z == box.cz) ||
-                         (x == box.cx + box.ex - 1 && z == box.cz));
-                    int floor_solid = 0;
-                    if (torch_spot) {
-                        uint8_t fcur = BLOCK_AIR;
-                        terrain_cell(x, box.cy - 2, z, height, biome,
-                                     surface_block, frozen, cave_salt, ore_salt,
-                                     &fcur);
-                        floor_solid = dungeon_natural(fcur);
-                    }
-                    if (dungeon_box_cell(&box, x, y, z, value, floor_solid,
-                                         &dug))
+                    if (dungeon_box_cell(&box, x, y, z, value, &dug))
                         value = dug;
                 }
             }
@@ -3252,57 +3467,39 @@ int worldgen_generate_section(uint32_t seed, uint32_t version, int chunk_x,
         }
     }
     /* Dungeons: candidates from the 3x3 chunk neighbourhood, each stamped
-       over its box clamped to this section. `cur` is the accumulated cell
-       (terrain plus earlier boxes), exactly like the oracle's `value`:
-       reading fresh terrain here instead made overlapping boxes diverge
-       (a shell laid over another room's carved air stuck in the section
-       while the oracle refused it). Torch floors keep reading pure
-       terrain in both paths, since the floor sits below the room. */
+       over its box clamped to this section. Valid boxes never overlap, so
+       `cur` is always pure terrain, exactly like the oracle's. */
     for (int dz = -1; dz <= 1; ++dz) {
         for (int dx = -1; dx <= 1; ++dx) {
-            for (int w = 0; w < 2; ++w) {
+            for (int w = 0; w < DUNGEON_TRIES; ++w) {
                 DungeonBox box;
+                if (!dungeon_candidate(seed, chunk_x + dx, chunk_z + dz, w,
+                                       &box))
+                    continue;
+                const int x0 = box.cx - box.ex - 1 < base_x
+                                   ? base_x : box.cx - box.ex - 1;
+                const int x1 = box.cx + box.ex + 1 > base_x + 15
+                                   ? base_x + 15 : box.cx + box.ex + 1;
+                const int z0 = box.cz - box.ez - 1 < base_z
+                                   ? base_z : box.cz - box.ez - 1;
+                const int z1 = box.cz + box.ez + 1 > base_z + 15
+                                   ? base_z + 15 : box.cz + box.ez + 1;
+                const int y0 = box.cy - 1 < base_y ? base_y : box.cy - 1;
+                const int y1 = box.cy + 3 > base_y + 15 ? base_y + 15
+                                                        : box.cy + 3;
+                if (x0 > x1 || z0 > z1 || y0 > y1) continue;
                 if (!dungeon_for_chunk(seed, version, chunk_x + dx,
                                        chunk_z + dz, w, &box))
                     continue;
-                const int x0 = box.cx - box.ex < base_x ? base_x
-                                                       : box.cx - box.ex;
-                const int x1 = box.cx + box.ex > base_x + 15 ? base_x + 15
-                                                            : box.cx + box.ex;
-                const int z0 = box.cz - box.ez < base_z ? base_z
-                                                       : box.cz - box.ez;
-                const int z1 = box.cz + box.ez > base_z + 15 ? base_z + 15
-                                                            : box.cz + box.ez;
-                const int y0 = box.cy - 2 < base_y ? base_y : box.cy - 2;
-                const int y1 = box.cy + 2 > base_y + 15 ? base_y + 15
-                                                        : box.cy + 2;
                 for (int gy = y0; gy <= y1; ++gy) {
                     for (int gz = z0; gz <= z1; ++gz) {
                         for (int gx = x0; gx <= x1; ++gx) {
                             const size_t i = (size_t)(gy - base_y) * 256 +
                                              (size_t)(gz - base_z) * 16 +
                                              (size_t)(gx - base_x);
-                            /* Accumulated cell, not fresh terrain: an
-                               earlier box's carved air must refuse a later
-                               shell here, the way the oracle does. */
-                            uint8_t cur = blocks[i];
-                            int floor_solid = 0;
-                            if (gy == box.cy - 1 &&
-                                ((gx == box.cx - box.ex + 1 && gz == box.cz) ||
-                                 (gx == box.cx + box.ex - 1 && gz == box.cz))) {
-                                uint8_t fcur = BLOCK_AIR;
-                                terrain_cell(gx, box.cy - 2, gz,
-                                             heights[gz - base_z][gx - base_x],
-                                             biomes[gz - base_z][gx - base_x],
-                                             surfaces[gz - base_z][gx - base_x],
-                                             column_frozen(heights[gz - base_z][gx - base_x],
-                                                           biomes[gz - base_z][gx - base_x]),
-                                             cave_salt, ore_salt, &fcur);
-                                floor_solid = dungeon_natural(fcur);
-                            }
                             uint8_t dug = BLOCK_AIR;
-                            if (dungeon_box_cell(&box, gx, gy, gz, cur,
-                                                 floor_solid, &dug))
+                            if (dungeon_box_cell(&box, gx, gy, gz, blocks[i],
+                                                 &dug))
                                 blocks[i] = dug;
                         }
                     }

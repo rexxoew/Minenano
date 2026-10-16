@@ -585,6 +585,97 @@ static void mob_spawn_attempt(MobPool *pool, float px, float py, float pz,
     }
 }
 
+uint8_t mob_dungeon_kind(uint32_t seed, int x, int y, int z) {
+    const uint32_t h = mob_spot_hash((float)x, (float)y, (float)z,
+                                     (uint8_t)(seed ^ (seed >> 8) ^ 0x5du));
+    switch ((h >> 4) % 4u) {
+        case 0: return MOB_KIND_SKELETON;
+        case 3: return MOB_KIND_SPIDER;
+        default: return MOB_KIND_ZOMBIE;
+    }
+}
+
+int mob_dungeon_tick(MobPool *pool, uint32_t seed, int sx, int sy, int sz,
+                     float dt, float px, float py, float pz,
+                     const MobTerrain *terrain) {
+    if (!pool || !terrain || !terrain->solid || !(dt > 0.0f)) return 0;
+    if (pool->peaceful || pool->nether) return 0;
+    const float cx = (float)sx + 0.5f, cy = (float)sy + 0.5f,
+                cz = (float)sz + 0.5f;
+    const float dx = px - cx, dy = py - cy, dz = pz - cz;
+    if (dx * dx + dy * dy + dz * dz >
+        MOB_DUNGEON_RANGE * MOB_DUNGEON_RANGE)
+        return 0;
+    MobDungeonTimer *t = NULL;
+    for (int i = 0; i < MOB_DUNGEON_SLOTS; ++i) {
+        const MobDungeonTimer *c = &pool->dungeon[i];
+        if (c->used && c->x == sx && c->y == sy && c->z == sz) {
+            t = &pool->dungeon[i];
+            break;
+        }
+    }
+    if (!t) {
+        for (int i = 0; i < MOB_DUNGEON_SLOTS && !t; ++i)
+            if (!pool->dungeon[i].used) t = &pool->dungeon[i];
+        if (!t) return 0;
+        t->used = 1;
+        t->x = sx;
+        t->y = sy;
+        t->z = sz;
+        t->timer = MOB_DUNGEON_INTERVAL_MIN +
+                   mob_rng_unit(pool) * (MOB_DUNGEON_INTERVAL_MAX -
+                                         MOB_DUNGEON_INTERVAL_MIN);
+    }
+    t->timer -= dt;
+    if (t->timer > 0.0f) return 0;
+    t->timer = MOB_DUNGEON_INTERVAL_MIN +
+               mob_rng_unit(pool) * (MOB_DUNGEON_INTERVAL_MAX -
+                                     MOB_DUNGEON_INTERVAL_MIN);
+
+    int nearby = 0;
+    for (int i = 0; i < MOB_LIMIT; ++i) {
+        const Mob *m = &pool->mobs[i];
+        if (!m->alive || !m->dungeon) continue;
+        const float ox = m->x - cx, oz = m->z - cz;
+        if (ox * ox + oz * oz <= 64.0f) ++nearby;
+    }
+    const uint8_t kind = mob_dungeon_kind(seed, sx, sy, sz);
+    float width = 0.0f, height = 0.0f, health = 0.0f;
+    if (!mob_volume(kind, &width, &height, &health)) return 0;
+    const int want =
+        1 + (int)(mob_rng_unit(pool) * (float)MOB_DUNGEON_BATCH_MAX) %
+                MOB_DUNGEON_BATCH_MAX;
+    int made = 0;
+    for (int attempt = 0; attempt < want * 4 && made < want; ++attempt) {
+        if (nearby + made >= MOB_DUNGEON_NEARBY_MAX) break;
+        Mob *slot = mob_free_slot(pool);
+        if (!slot) break;
+        const float mx = cx + (mob_rng_unit(pool) - 0.5f) *
+                                  (float)(2 * MOB_DUNGEON_RADIUS);
+        const float mz = cz + (mob_rng_unit(pool) - 0.5f) *
+                                  (float)(2 * MOB_DUNGEON_RADIUS);
+        const int bx = (int)floorf(mx), bz = (int)floorf(mz);
+        int my = 0, found = 0;
+        for (int by = sy; by <= sy + 1; ++by) {
+            if (!mob_cell_is_solid(terrain, bx, by - 1, bz)) continue;
+            if (mob_cell_blocks(terrain, bx, by, bz)) continue;
+            if (mob_cell_blocks(terrain, bx, by + 1, bz)) continue;
+            my = by;
+            found = 1;
+            break;
+        }
+        if (!found) continue;
+        if (mob_box_blocked(terrain, mx, (float)my, mz, width * 0.5f, height))
+            continue;
+        mob_setup(slot, kind, mx, (float)my, mz);
+        slot->dungeon = 1;
+        slot->yaw = mob_rng_unit(pool) * (2.0f * MOB_PI);
+        slot->attack_cooldown = MOB_ATTACK_COOLDOWN;
+        ++made;
+    }
+    return made;
+}
+
 void mob_spawner_update(MobSpawner *spawner, MobPool *pool, float dt,
                         float px, float py, float pz, int is_night,
                         const MobTerrain *terrain) {
@@ -1415,7 +1506,7 @@ static int mob_update_core(MobPool *pool, Mob *mob, float dt, float px,
 
     /* Day despawns the burners; spiders go neutral instead of dying and
        every kind despawns far from the player. */
-    if (mob_despawns_by_day(mob->kind) && !is_night) {
+    if (mob_despawns_by_day(mob->kind) && !is_night && !mob->dungeon) {
         mob->alive = 0;
         return 0;
     }

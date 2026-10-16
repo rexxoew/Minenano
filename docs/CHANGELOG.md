@@ -1,5 +1,15 @@
 # Changelog
 
+## Masmorras com spawner, mobs e baú de loot (2026-10-16)
+
+Masmorras da era no subsolo: sala de pedregulho (5x5 a 7x7 por dentro, com
+manto de musgo no piso), spawner no centro e 1 ou 2 baús nas paredes, cavadas
+na rocha junto de cavernas. O spawner gera zumbi, esqueleto ou aranha (um tipo
+por spawner) em até 4 por vez, a cada 10–30 s, só com o jogador a até 16
+blocos. O baú tem 8 rolagens de loot da era e persiste como os outros baús.
+Gerador **v10 → v11**: mundos v10 salvos são recusados, como em todo bump.
+Detalhes e números em `docs/DUNGEONS.md`.
+
 ## Mais sprites de item, botões unificados e OPK atualizado (2026-10-16)
 
 59 sprites de item originais (armaduras, arco, isqueiro, carrinho, barco, maçã

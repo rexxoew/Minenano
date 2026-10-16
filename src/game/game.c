@@ -3087,6 +3087,44 @@ static void game_update_portal(Game *game, float dt) {
     game->portal_timer = 0.0f;
 }
 
+/* Dungeon spawners (generator v11): the 3x3 chunks around the player are
+   scanned for spawner positions when the player changes chunk; each one that
+   is still a BLOCK_MONSTER_SPAWNER (an unloaded or mined-out one is skipped)
+   ticks its own timer in the mob pool. Overworld only. */
+static void game_update_dungeon_spawners(Game *game, float dt,
+                                         const MobTerrain *terrain) {
+    if (game->dimension != 0 || !game->world) return;
+    MobPool *pool = &game->mobs;
+    const int cx = (int)floorf(game->x) >> 4, cz = (int)floorf(game->z) >> 4;
+    if (!pool->dungeon_scan_valid || pool->dungeon_scan_cx != cx ||
+        pool->dungeon_scan_cz != cz) {
+        pool->dungeon_scan_valid = 1;
+        pool->dungeon_scan_cx = cx;
+        pool->dungeon_scan_cz = cz;
+        pool->dungeon_n = 0;
+        for (int dz = -1; dz <= 1; ++dz) {
+            for (int dx = -1; dx <= 1; ++dx) {
+                int found[8][3];
+                const int n = worldgen_dungeon_spawners_in_chunk(
+                    game->seed, MINENANO_WORLDGEN_VERSION, cx + dx, cz + dz,
+                    found, 8);
+                for (int i = 0; i < n && pool->dungeon_n < MOB_DUNGEON_SLOTS;
+                     ++i) {
+                    memcpy(pool->dungeon_pos[pool->dungeon_n++], found[i],
+                           sizeof(found[i]));
+                }
+            }
+        }
+    }
+    for (int i = 0; i < pool->dungeon_n; ++i) {
+        const int *p = pool->dungeon_pos[i];
+        if (game_block(game, p[0], p[1], p[2]) != BLOCK_MONSTER_SPAWNER)
+            continue;
+        (void)mob_dungeon_tick(pool, game->seed, p[0], p[1], p[2], dt, game->x,
+                               game->y, game->z, terrain);
+    }
+}
+
 /* One mob step per play frame: hostile contact damage routes through
    game_damage (so creative stays invincible and death respawns), and nothing
    else about the player changes here. */
@@ -3106,6 +3144,7 @@ static void game_update_mobs(Game *game, float dt) {
                                                        : game_is_night(game),
                                  &terrain, &obs);
     if (hurt > 0) game_damage_from_mob(game, hurt);
+    game_update_dungeon_spawners(game, dt, &terrain);
     /* The flock's second product: laid into the world as an ordinary drop, on
        its own slow clock so a pen does not fill up in a minute. */
     egg_lay_tick(game, dt);
@@ -5209,7 +5248,57 @@ static ChestEntity *game_chest_at(Game *game, int x, int y, int z, int create) {
     c->x = (int16_t)x;
     c->y = (int16_t)y;
     c->z = (int16_t)z;
+    /* A chest the generator placed in a dungeon is stocked the first time a
+       record exists for it; the record then persists like any other chest. */
+    if (game->dimension == 0 &&
+        worldgen_dungeon_chest_at(game->seed, MINENANO_WORLDGEN_VERSION, x, y,
+                                  z))
+        game_dungeon_loot(game->seed, x, y, z, c->slots);
     return c;
+}
+
+/* Dungeon chest loot: the era's pool minus what this game lacks (no saddle,
+   no music disc), 8 rolls, weight-picked. */
+static const struct {
+    uint8_t item, min, max, weight;
+} DUNGEON_LOOT[] = {
+    {ITEM_BREAD, 1, 1, 10},      {ITEM_WHEAT, 1, 4, 10},
+    {ITEM_IRON_INGOT, 1, 4, 10}, {ITEM_REDSTONE_DUST, 1, 4, 10},
+    {ITEM_SULPHUR, 1, 4, 10},    {ITEM_STRING, 1, 4, 10},
+    {ITEM_BONE, 1, 4, 10},       {ITEM_BUCKET, 1, 1, 10},
+    {ITEM_SEEDS, 1, 4, 10},      {ITEM_GOLD_INGOT, 1, 4, 5},
+    {ITEM_EGG, 1, 2, 5},         {ITEM_COAL, 1, 4, 5},
+    {ITEM_GOLDEN_APPLE, 1, 1, 1},
+};
+#define DUNGEON_LOOT_COUNT     ((int)(sizeof(DUNGEON_LOOT) / sizeof(DUNGEON_LOOT[0])))
+
+void game_dungeon_loot(uint32_t seed, int x, int y, int z,
+                       InvSlot out[CHEST_SLOT_COUNT]) {
+    if (!out) return;
+    memset(out, 0, sizeof(InvSlot) * CHEST_SLOT_COUNT);
+    uint32_t total = 0;
+    for (int i = 0; i < DUNGEON_LOOT_COUNT; ++i) total += DUNGEON_LOOT[i].weight;
+    uint32_t rng = seed * 2654435761u ^ (uint32_t)x * 73856093u ^
+                   (uint32_t)y * 19349663u ^ (uint32_t)z * 83492791u ^
+                   0xd0c1e5u;
+    for (int roll = 0; roll < 8; ++roll) {
+        rng ^= rng << 13; rng ^= rng >> 17; rng ^= rng << 5;
+        uint32_t pick = (rng >> 3) % total;
+        int e = 0;
+        while (pick >= DUNGEON_LOOT[e].weight) pick -= DUNGEON_LOOT[e++].weight;
+        rng ^= rng << 13; rng ^= rng >> 17; rng ^= rng << 5;
+        const unsigned span = (unsigned)DUNGEON_LOOT[e].max -
+                              DUNGEON_LOOT[e].min + 1u;
+        const uint8_t count =
+            (uint8_t)(DUNGEON_LOOT[e].min + (rng >> 3) % span);
+        /* Random slot; a taken one probes forward, so no roll is lost. */
+        rng ^= rng << 13; rng ^= rng >> 17; rng ^= rng << 5;
+        int slot = (int)((rng >> 3) % CHEST_SLOT_COUNT);
+        while (out[slot].count != 0) slot = (slot + 1) % CHEST_SLOT_COUNT;
+        out[slot].kind = RECIPE_MATERIAL;
+        out[slot].id = DUNGEON_LOOT[e].item;
+        out[slot].count = count;
+    }
 }
 
 const ChestEntity *game_get_chest_at(const Game *game, int x, int y, int z) {
