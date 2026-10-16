@@ -476,6 +476,9 @@ Add-Test 'test_stream_recovery'
 # LOD2 visual-only contract across save -> close -> load.
 Add-Test 'test_lod2_save' -Testing -Link 'minenano_testing' -Tier deep
 Add-Test 'test_worldgen' -Tier deep
+# Generator memos (height, biome, feature cell, tree list): memo ON must be
+# byte-identical to memo OFF for sections, LOD1 cells and oracle cells.
+Add-Test 'test_worldgen_memo'
 Add-Test 'test_lod'
 # Chunk slicing equivalence: 4/8/16 slices byte-identical to one slice.
 Add-Test 'slice_equiv' -Arguments @((Join-Path $testDir 'slice_equiv.csv'))
@@ -563,6 +566,11 @@ if ($Audit) {
     Add-Test 'mob_cost' -Testing -Link 'minenano_testing' -Tier audit -Arguments @($atlas)
     Add-Test 'device_hardening' -Testing -Link 'minenano_testing' -Tier audit `
         -Arguments @($atlas, '40', '240')
+    # Generator cost: per-section and per-LOD1-chunk timing with the byte
+    # hash that gates an optimisation, and the new-world loading-screen cost.
+    Add-Test 'worldgen_bench' -Tier audit
+    Add-Test 'lod_derive_bench' -Tier audit
+    Add-Test 'load_time_bench' -Tier audit
 }
 
 # --- Input and the player's path --------------------------------------------

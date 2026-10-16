@@ -669,9 +669,49 @@ static uint8_t biome_classify(float temperature, float moisture, int height) {
     return (uint8_t)BIOME_PLAINS;
 }
 
+/* Biome memo: the same exact-key scheme as sh_memo above, for the same
+   reason. Tree candidates, feature centres, plant rules and the section
+   field all ask for the biome of columns they already asked about, and each
+   miss is two fbm2 (six noise2) plus a height lookup. Pure function of
+   (seed, version, x, z): a hit returns the identical byte. Version 0 in the
+   zero-init tag never passes WORLDGEN_WG, so it cannot false-hit. Follows
+   worldgen_memo_enable so the A/B arm turns every memo off at once.
+   Cost: 512 x 20 B = 10 KiB static. */
+typedef struct {
+    uint32_t seed;
+    uint32_t version;
+    int32_t x;
+    int32_t z;
+    uint8_t value;
+} BiomeMemoEntry;
+
+static BiomeMemoEntry biome_memo[SH_MEMO_SIZE];
+
+static uint8_t biome_compute(uint32_t seed, uint32_t version, int global_x,
+                             int global_z);
+
 uint8_t worldgen_biome_at(uint32_t seed, uint32_t version, int global_x,
                           int global_z) {
     if (!WORLDGEN_WG(version)) return (uint8_t)BIOME_PLAINS;
+    if (!sh_memo_enabled)
+        return biome_compute(seed, version, global_x, global_z);
+    BiomeMemoEntry *entry =
+        &biome_memo[sh_memo_index(seed ^ 0xb10e5u, version, global_x,
+                                  global_z)];
+    if (entry->seed == seed && entry->version == version &&
+        entry->x == global_x && entry->z == global_z)
+        return entry->value;
+    const uint8_t value = biome_compute(seed, version, global_x, global_z);
+    entry->seed = seed;
+    entry->version = version;
+    entry->x = global_x;
+    entry->z = global_z;
+    entry->value = value;
+    return value;
+}
+
+static uint8_t biome_compute(uint32_t seed, uint32_t version, int global_x,
+                             int global_z) {
     const float fx = (float)global_x, fz = (float)global_z;
     /* Separate climate fields so inland biome borders ignore height borders. */
     const float temperature = fbm2(fx * 0.0052f + 511.0f, fz * 0.0052f + 97.0f,
@@ -1451,8 +1491,58 @@ static int feature_for_cell_ctx(uint32_t seed, uint32_t version, int ax,
 }
 
 
+static int trees_for_chunk_compute(uint32_t seed, uint32_t version, int cx,
+                                   int cz, TreeAnchor *out, int max_out,
+                                   WgFeatureCtx *ctx);
+
+/* Cross-call tree-list memo. Every oracle call gathers the anchors of the
+   3x3 chunks around its cell, and every section does the same, so one
+   chunk's list is rebuilt for each of the ~9,400 straddling cells of a LOD1
+   chunk (each rebuild a biome, a height and a feature-footprint scan per
+   candidate). The list is a pure function of (seed, version, cx, cz) - the
+   ctx argument is only a dedup cache and never changes a decision - so an
+   exact-key memo of the full list (at most 4 anchors) is byte-identical. A
+   caller asking for fewer anchors gets the same prefix the generator would
+   have stopped at. Follows worldgen_memo_enable. Positional 8x8 index for
+   the same reason as feature_memo: no two chunks of one 3x3 neighbourhood
+   (or of a LOD1 chunk's 4x4 reach) can share a slot.
+   Cost: 64 x ~104 B ~ 6.5 KiB static. */
+
+typedef struct {
+    uint32_t seed;
+    uint32_t version;
+    int32_t cx, cz;
+    int32_t count;
+    TreeAnchor trees[4];
+} TreeMemoEntry;
+
+static TreeMemoEntry tree_memo[64];
+
 static int trees_for_chunk(uint32_t seed, uint32_t version, int cx, int cz,
                            TreeAnchor *out, int max_out, WgFeatureCtx *ctx) {
+    if (!out || max_out <= 0) return 0;
+    if (!sh_memo_enabled)
+        return trees_for_chunk_compute(seed, version, cx, cz, out, max_out,
+                                       ctx);
+    TreeMemoEntry *entry =
+        &tree_memo[((unsigned)cx & 7u) | (((unsigned)cz & 7u) << 3)];
+    if (!(entry->version == version && entry->seed == seed &&
+          entry->cx == cx && entry->cz == cz)) {
+        entry->count = trees_for_chunk_compute(seed, version, cx, cz,
+                                               entry->trees, 4, ctx);
+        entry->seed = seed;
+        entry->version = version;
+        entry->cx = cx;
+        entry->cz = cz;
+    }
+    const int n = entry->count < max_out ? entry->count : max_out;
+    for (int i = 0; i < n; ++i) out[i] = entry->trees[i];
+    return n;
+}
+
+static int trees_for_chunk_compute(uint32_t seed, uint32_t version, int cx,
+                                   int cz, TreeAnchor *out, int max_out,
+                                   WgFeatureCtx *ctx) {
     if (!out || max_out <= 0) return 0;
     int produced = 0;
     for (int s_idx = 0; s_idx < 4 && produced < max_out; ++s_idx) {
@@ -1931,8 +2021,57 @@ static int bonus_structure(uint8_t biome, uint8_t *type, unsigned *chance) {
    biome at the cell centre picks the table; rarity, type, rotation and the
    in-cell anchor all come from the same hash, so the result is a pure
    function of (seed, version, cell) and never depends on load order. */
+static int feature_for_cell_compute(uint32_t seed, uint32_t version, int ax,
+                                    int az, WorldFeature *out);
+
+/* Cross-call feature-cell memo. The per-call WgFeatureCtx above only dedups
+   inside one oracle call; across calls the same handful of 96-block cells is
+   re-evaluated for every cell of a LOD1 chunk (~1.15 M evaluations per chunk,
+   each a footprint of up to 25 height samples). feature_for_cell is a pure
+   function of (seed, version, ax, az), so a direct-mapped exact-key memo
+   returns the same struct a recomputation would. Negative results are cached
+   too (most cells hold no structure). Follows worldgen_memo_enable.
+   Indexed by position, not by hash: every query comes from a 3x3 cell
+   neighbourhood, and an 8x8 positional table can never put two keys of one
+   neighbourhood in the same slot (a hashed index did, and the pair then
+   evicted each other on every call). Cost: 64 x 28 B ~ 1.8 KiB static. */
+
+typedef struct {
+    uint32_t seed;
+    uint32_t version;
+    int32_t ax, az;
+    uint8_t ok;
+    WorldFeature value;
+} FeatureMemoEntry;
+
+static FeatureMemoEntry feature_memo[64];
+
 static int feature_for_cell(uint32_t seed, uint32_t version, int ax, int az,
                             WorldFeature *out) {
+    if (!sh_memo_enabled)
+        return feature_for_cell_compute(seed, version, ax, az, out);
+    FeatureMemoEntry *entry =
+        &feature_memo[((unsigned)ax & 7u) | (((unsigned)az & 7u) << 3)];
+    if (entry->version == version && entry->seed == seed &&
+        entry->ax == ax && entry->az == az) {
+        if (entry->ok) *out = entry->value;
+        return entry->ok;
+    }
+    WorldFeature f;
+    memset(&f, 0, sizeof f);
+    const int ok = feature_for_cell_compute(seed, version, ax, az, &f);
+    entry->seed = seed;
+    entry->version = version;
+    entry->ax = ax;
+    entry->az = az;
+    entry->ok = (uint8_t)(ok != 0);
+    entry->value = f;
+    if (ok) *out = f;
+    return ok;
+}
+
+static int feature_for_cell_compute(uint32_t seed, uint32_t version, int ax,
+                                    int az, WorldFeature *out) {
     const uint32_t h = hash4(ax, 0, az, WORLDGEN_LAYOUT_VERSION, seed ^ 0x5a17c0deu);
     const int centre_x = ax * FEATURE_CELL_SIZE + FEATURE_CELL_SIZE / 2;
     const int centre_z = az * FEATURE_CELL_SIZE + FEATURE_CELL_SIZE / 2;

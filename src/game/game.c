@@ -3446,6 +3446,11 @@ void game_set_stream_clock(uint64_t (*fn)(void)) {
 }
 #endif
 
+/* Wall clock one loading-screen game_load_progress call may spend on
+   streaming pairs (see the !world_ready branch). Under a 1/60 s substep, so
+   the loading screen keeps animating and input stays live. */
+#define GAME_LOAD_BUDGET_NS (10u * 1000000u)
+
 static uint64_t stream_clock(void) {
 #ifdef MINENANO_TESTING
     if (stream_clock_override) return stream_clock_override();
@@ -3610,8 +3615,21 @@ WorldStepResult game_load_progress(Game *game) {
        unit per call, so walking into new chunks never pays world + LOD burst
        in the same frame. */
     if (!game->world_ready) {
-        game_step_lod(game);
-        WorldStepResult result = world_stream_step(game->world);
+        /* Behind the loading screen one pair (distant slice + world unit)
+           per call used to pace the load at one pair per 1/60 s substep:
+           226 pairs = 3.8 s of loading screen on a host that spends ~0.5 ms
+           on each. Pairs now repeat until GAME_LOAD_BUDGET_NS of wall clock
+           is spent, so a fast device loads at CPU speed and a slow one still
+           gets one pair per call (the loop always runs once). Same pairs in
+           the same order, so the world, the horizon fill at ready and every
+           byte are unchanged; only how many land per call moves. */
+        const uint64_t load_start = stream_clock();
+        WorldStepResult result;
+        do {
+            game_step_lod(game);
+            result = world_stream_step(game->world);
+        } while (result == WORLD_STEP_PENDING &&
+                 stream_clock() - load_start < GAME_LOAD_BUDGET_NS);
         if (result == WORLD_STEP_PENDING) return WORLD_STEP_PENDING;
         if (result == WORLD_STEP_ERROR) return WORLD_STEP_ERROR;
         if (game->needs_spawn_search || game->needs_pose_recovery)
