@@ -112,9 +112,6 @@ biomas está sendo auditado na sessão paralela de desempenho e geração.
 * O kit inicial (20 terra + 8 tábuas) fica uma tábua abaixo de bancada +
   picareta de madeira. O playtest registra isso como decisão de design, não
   como defeito.
-* A folha do catálogo visual ainda tem itens genéricos fora dos 35 sprites
-  novos (armaduras, arco, flint and steel, carrinho e barco usam o desenho
-  antigo).
 
 ## Verificação
 
@@ -124,3 +121,14 @@ As capturas foram geradas com `tests/render-preview.ps1` (`craft`,
 `mainmenu`, `settings`, `worlds`, `health`, `forest`, `overlook`,
 `cave-torch`, `beach`) e com `tests/mob3d_scene.c`. Tudo isso é host: o
 aparelho RG Nano segue NOT VERIFIED.
+
+## Acréscimo (mesmo dia): mais sprites e botões unificados
+
+* **59 sprites de item**: as 16 peças de armadura (couro, ferro, ouro e
+  diamante), o arco, o isqueiro, o carrinho, o barco, a maçã dourada e os três
+  corantes. Antes essas coisas apareciam com o ícone de um bloco qualquer (o
+  arco era o desenho do dispensador).
+* **Uma linguagem de botão** em todas as telas de título: `draw_stone_button`
+  (pedra, azul com moldura branca no hover, texto amarelo com sombra) agora é
+  usado pelo menu principal, pela criação e pela exclusão de mundo.
+* **Fornalha** com o ícone do item em cada slot.

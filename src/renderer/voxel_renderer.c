@@ -2652,14 +2652,30 @@ static const uint32_t WORLD_TEXT_DIM = 0xa8a8a8;
 static const uint32_t WORLD_HINT = 0x9fb0ba;
 
 /* The title screen's stone button: raised grey face, highlight when chosen. */
+/* Button inks for the title screens: light stone text, yellow on hover. */
+#define MENU_INK 0xe0e0e0u
+#define MENU_HOVER_INK 0xffff90u
+
+/* The era's menu button: raised stone grey; under the cursor it turns the
+   hover blue with a white frame, and its text turns yellow. Every title
+   screen draws its buttons here so the main menu, the world list and the
+   create/delete screens cannot drift apart. */
 static void draw_stone_button(Fbdev *fb, int left, int top, int width,
                               int height, int selected) {
-    rectangle(fb, left, top, width, height, 0x6f6f6f);
-    rectangle(fb, left, top, width, 1, 0x9a9a9a);
-    rectangle(fb, left, top + height - 1, width, 1, 0x3f3f3f);
-    if (selected &&
-        !visual_draw_ui_asset(fb, 5u, left, top, width, height))
-        rectangle(fb, left, top, width, height, 0xa0a0a0);
+    rectangle(fb, left, top, width, height, selected ? 0x6a74b0u : 0x6f6f6fu);
+    rectangle(fb, left, top, width, 1, selected ? 0xffffffu : 0x9a9a9au);
+    rectangle(fb, left, top + height - 1, width, 1,
+              selected ? 0xffffffu : 0x3f3f3fu);
+    if (selected) {
+        rectangle(fb, left, top, 1, height, 0xffffffu);
+        rectangle(fb, left + width - 1, top, 1, height, 0xffffffu);
+    }
+}
+
+static void draw_text_shadow(Fbdev *fb, int x, int y, const char *text,
+                             uint32_t color, int scale) {
+    draw_text(fb, x + 1, y + 1, text, 0x2a2a2au, scale);
+    draw_text(fb, x, y, text, color, scale);
 }
 
 static void draw_title_status(Fbdev *fb, const Game *game) {
@@ -2743,14 +2759,14 @@ static void draw_world_create(Fbdev *fb, const Game *game) {
         const int row_top = top + i * row_height + (i >= CREATE_ROW_CREATE ? 6 : 0);
         const int selected = i == wm->row;
         draw_stone_button(fb, left, row_top, width, row_height - 4, selected);
-        const uint32_t color = selected ? TEXT_GOLD : TEXT_DARK;
+        const uint32_t color = selected ? MENU_HOVER_INK : MENU_INK;
         const int text_top = row_top + 6;
         if (i >= CREATE_ROW_CREATE) {
-            draw_text(fb, left + (width - text_width(labels[i], 2)) / 2,
-                      text_top, labels[i], color, 2);
+            draw_text_shadow(fb, left + (width - text_width(labels[i], 2)) / 2,
+                             text_top, labels[i], color, 2);
             continue;
         }
-        draw_text(fb, left + 6, text_top, labels[i], color, 2);
+        draw_text_shadow(fb, left + 6, text_top, labels[i], color, 2);
         const char *value = line;
         if (i == CREATE_ROW_NAME) value = wm->name;
         else if (i == CREATE_ROW_SEED)
@@ -2770,7 +2786,7 @@ static void draw_world_create(Fbdev *fb, const Game *game) {
                           c == wm->cursor ? TEXT_DARK : WORLD_TEXT_LIGHT, 2);
             }
         } else {
-            draw_text(fb, value_left, text_top, value, color, 2);
+            draw_text_shadow(fb, value_left, text_top, value, color, 2);
         }
     }
     draw_title_status(fb, game);
@@ -2797,23 +2813,14 @@ static void draw_world_delete(Fbdev *fb, const Game *game) {
         const int row_top = 132 + i * 26;
         const int selected = i == wm->row;
         draw_stone_button(fb, left, row_top, width, 22, selected);
-        draw_text(fb, left + (width - text_width(labels[i], 2)) / 2,
-                  row_top + 6, labels[i],
-                  selected ? (i == 0 ? TEXT_BAD : TEXT_GOLD) : TEXT_DARK, 2);
+        draw_text_shadow(fb, left + (width - text_width(labels[i], 2)) / 2,
+                         row_top + 6, labels[i],
+                         selected ? (i == 0 ? 0xffa0a0u : MENU_HOVER_INK)
+                                  : MENU_INK, 2);
     }
     draw_title_status(fb, game);
     draw_prompts_centered(fb, fb->height - 15, "A CONFIRM   B CANCEL",
                           WORLD_HINT);
-}
-
-/* Button inks for the title screens: light stone text, yellow on hover. */
-#define MENU_INK 0xe0e0e0u
-#define MENU_HOVER_INK 0xffff90u
-
-static void draw_text_shadow(Fbdev *fb, int x, int y, const char *text,
-                             uint32_t color, int scale) {
-    draw_text(fb, x + 1, y + 1, text, 0x2a2a2au, scale);
-    draw_text(fb, x, y, text, color, scale);
 }
 
 static void draw_main_menu(Fbdev *fb, const Game *game) {
@@ -2857,18 +2864,10 @@ static void draw_main_menu(Fbdev *fb, const Game *game) {
         /* The cursor button turns the era's hover blue with a white frame
            and yellow text; the rest stay stone grey with light text. Both
            inks carry a one-pixel drop shadow, as the console draws them. */
-        const uint32_t face = selected ? 0x6a74b0u : 0x6f6f6fu;
-        rectangle(fb, left, row_top - 2, panel_width, row_height - 3, face);
-        rectangle(fb, left, row_top - 2, panel_width, 1,
-                  selected ? 0xffffffu : 0x9a9a9au);
-        rectangle(fb, left, row_top + row_height - 4, panel_width, 1,
-                  selected ? 0xffffffu : 0x3f3f3fu);
-        if (selected) {
-            rectangle(fb, left, row_top - 2, 1, row_height - 3, 0xffffffu);
-            rectangle(fb, left + panel_width - 1, row_top - 2, 1,
-                      row_height - 3, 0xffffffu);
+        draw_stone_button(fb, left, row_top - 2, panel_width, row_height - 3,
+                          selected);
+        if (selected)
             draw_text_shadow(fb, left + 3, row_top, ">", MENU_HOVER_INK, scale);
-        }
         const char *label = "";
         char value[16];
         value[0] = '\0';
@@ -3858,6 +3857,26 @@ static void draw_furnace(Fbdev *fb, const Game *game) {
         draw_slot_well(fb, left + 10, row_y[i] - 2, width - 20, 16, sel);
         draw_text(fb, left + 16, row_y[i], labels[i],
                   sel ? TEXT_DARK : TEXT_FAINT, 2);
+        /* The stocked item as an icon between the label and its count. The
+           slot stores a bare id that block and material vocabularies share
+           (planks and sticks are both 6), so the kind is whichever
+           vocabulary the slot's own label came from. */
+        uint8_t shown_id = 0, shown_count = 0;
+        if (f) {
+            if (i == 0) { shown_id = f->input_id; shown_count = f->input_count; }
+            if (i == 1) { shown_id = f->fuel_id; shown_count = f->fuel_count; }
+            if (i == 2) { shown_id = f->output_id; shown_count = f->output_count; }
+        }
+        if (shown_count) {
+            const char *slot_label = game_furnace_slot_label(i, shown_id);
+            if (slot_label[0]) {
+                const uint8_t kind =
+                    strcmp(slot_label, game_block_name(shown_id)) == 0
+                        ? RECIPE_BLOCK : RECIPE_MATERIAL;
+                draw_icon_sized(fb, left + 80, row_y[i] - 2, 16, kind,
+                                shown_id);
+            }
+        }
         uint8_t id = 0, count = 0;
         if (f) {
             if (i == 0) { id = f->input_id; count = f->input_count; }

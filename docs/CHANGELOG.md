@@ -1,5 +1,13 @@
 # Changelog
 
+## Mais sprites de item, botões unificados e OPK atualizado (2026-10-16)
+
+59 sprites de item originais (armaduras, arco, isqueiro, carrinho, barco, maçã
+dourada, corantes), ícones na fornalha e um único estilo de botão em todas as
+telas de título. `dist/minenano.opk` foi reconstruído com a UI nova, as
+texturas, os rostos dos mobs e o gerador de mundo v10 (mundos v9 salvos são
+recusados, como em todo bump de terreno).
+
 ## UI estilo Xbox 360, texturas, ícones de item e rostos de mobs (2026-10-16)
 
 **UI:** dicas de controle desenhadas como os botões (A verde, B vermelho,
