@@ -52,21 +52,21 @@ static const float MOB_SWING[8] = {0.0f, 0.25f,  0.35f,  0.25f,
 #define PIG_DARK 0xc97b8cu
 #define PIG_EYES 0x2a2028u
 #define SHEEP_WOOL 0xdcdcd2u
-#define SHEEP_FACE 0x8a8a82u
-#define SHEEP_LEGS 0x6e6e66u
+#define SHEEP_FACE 0xcdb59eu
+#define SHEEP_LEGS 0xbfa78fu
 #define SHEEP_EYES 0x2a2028u
-#define ZOMBIE_SHIRT 0x567e3eu
-#define ZOMBIE_ARMS 0x6a9450u
-#define ZOMBIE_SKIN 0x6e9a4eu
-#define ZOMBIE_PANTS 0x3a4a6bu
+#define ZOMBIE_SHIRT 0x2e8a8cu
+#define ZOMBIE_ARMS 0x5a8a44u
+#define ZOMBIE_SKIN 0x5e9048u
+#define ZOMBIE_PANTS 0x3f3b8au
 #define ZOMBIE_EYES 0x7a1a1au
-#define CREEPER_BODY 0x4a9442u
-#define CREEPER_DARK 0x2e6628u
+#define CREEPER_BODY 0x5aa848u
+#define CREEPER_DARK 0x3f7f34u
 #define CREEPER_FACE 0x1b2d18u
-#define SKELETON_BONE 0xc4c4bbu
-#define SKELETON_DARK 0x76766cu
+#define SKELETON_BONE 0xc8c8c8u
+#define SKELETON_DARK 0x8c8c8cu
 #define SKELETON_EYES 0x222220u
-#define COW_BODY 0x4d3826u
+#define COW_BODY 0x45362au
 #define COW_PATCH 0xdcdcd2u
 #define COW_HORNS 0x8a8a82u
 #define COW_NOSE 0xb08874u
@@ -76,16 +76,16 @@ static const float MOB_SWING[8] = {0.0f, 0.25f,  0.35f,  0.25f,
 #define CHICKEN_COMB 0xb82828u
 #define CHICKEN_LEGS 0xd88c24u
 #define CHICKEN_EYES 0x2a2028u
-#define SPIDER_BODY 0x3a2c26u
-#define SPIDER_HEAD 0x2e231eu
+#define SPIDER_BODY 0x3a3230u
+#define SPIDER_HEAD 0x302826u
 #define SPIDER_EYES 0xd8443cu
 #define SPIDER_LEGS 0x2a201cu
 #define GHAST_BODY 0xe8e8e0u
 #define GHAST_DARK 0xb8b8a8u
 #define GHAST_EYES 0x2a2a2au
-#define PIGMAN_SKIN 0xd8a080u
-#define PIGMAN_SHIRT 0x3a6e8cu
-#define PIGMAN_PANTS 0x5a4a6bu
+#define PIGMAN_SKIN 0xe5948eu
+#define PIGMAN_SHIRT 0xdb8a86u
+#define PIGMAN_PANTS 0x7a5a3cu
 #define PIGMAN_EYES 0x2a2028u
 #define PIGMAN_SWORD 0xe8c832u
 #define SLIME_BODY 0x6fc46fu
@@ -105,6 +105,94 @@ typedef struct {
     uint32_t color;
 } Part;
 
+/* Face decals: the painted faces the era's mobs wear on the front of their
+   heads, 8x8, top row first, as seen from in front. '.' keeps the part's own
+   hide; every other letter is a fixed ink (see decal_ink). Eyes used to be
+   protruding detail cubes, which at 240x240 read as two dark dots on a box;
+   a painted face reads as the creature. Original pixel art, drawn for this
+   renderer. */
+enum {
+    MOB_DECAL_NONE = 0,
+    MOB_DECAL_PIG,
+    MOB_DECAL_PIG_SNOUT,
+    MOB_DECAL_SHEEP,
+    MOB_DECAL_ZOMBIE,
+    MOB_DECAL_CREEPER,
+    MOB_DECAL_SKELETON,
+    MOB_DECAL_COW,
+    MOB_DECAL_CHICKEN,
+    MOB_DECAL_SPIDER,
+    MOB_DECAL_PIGMAN,
+    MOB_DECAL_COUNT
+};
+
+static const char *const MOB_DECALS[MOB_DECAL_COUNT][8] = {
+    [MOB_DECAL_PIG] = {"........", "........", "........", "wk....kw",
+                       "........", "........", "........", "........"},
+    [MOB_DECAL_PIG_SNOUT] = {"pppppppp", "pnpppnpp", "pnpppnpp", "pppppppp",
+                             "pppppppp", "pppppppp", "pppppppp", "pppppppp"},
+    [MOB_DECAL_SHEEP] = {"........", "........", "........", "kw....wk",
+                         "........", "...ss...", "...ss...", "........"},
+    [MOB_DECAL_ZOMBIE] = {"........", "........", "........", ".kk..kk.",
+                          "........", "...dd...", "..dddd..", "........"},
+    [MOB_DECAL_CREEPER] = {"........", ".kk..kk.", ".kk..kk.", "...kk...",
+                           "..kkkk..", "..kkkk..", "..k..k..", "........"},
+    [MOB_DECAL_SKELETON] = {"........", "........", ".kk..kk.", ".kk..kk.",
+                            "...kk...", "........", ".kkkkkk.", ".k.k.k.."},
+    [MOB_DECAL_COW] = {"hh....hh", "........", "........", "wk....kw",
+                       "........", "........", "........", "........"},
+    [MOB_DECAL_CHICKEN] = {"........", "........", "k......k", "........",
+                           "........", "........", "........", "........"},
+    [MOB_DECAL_SPIDER] = {"........", "..r..r..", ".r.rr.r.", "........",
+                          "..rr.rr.", "..rr.rr.", "........", "........"},
+    [MOB_DECAL_PIGMAN] = {"....gggg", "....gbgg", "........", "wk...kbw",
+                          "....gggg", "....gbbg", "....gggg", "........"},
+};
+
+/* Fixed decal inks; '.' is the hide and never reaches here. */
+static uint32_t decal_ink(char c) {
+    switch (c) {
+    case 'k': return 0x1c1c1cu;   /* pupils, sockets, the creeper's face */
+    case 'w': return 0xf2f2f2u;   /* eye whites */
+    case 'p': return 0xf2b2bcu;   /* pig snout */
+    case 'n': return 0x8e4a58u;   /* nostrils */
+    case 'd': return 0x3a5e2cu;   /* zombie's sunken mouth */
+    case 's': return 0xe8a8b0u;   /* sheep's pink nose */
+    case 'h': return 0xd8d8d0u;   /* cow's pale brow */
+    case 'r': return 0xd02828u;   /* spider eyes */
+    case 'g': return 0x6f9a54u;   /* pigman rot */
+    case 'b': return 0xe8e4d4u;   /* pigman bone */
+    default: return 0x000000u;
+    }
+}
+
+/* Which built part wears which face, by kind: the head (and the pig's
+   snout). Indices follow the build_* order. */
+typedef struct {
+    int8_t part;
+    uint8_t decal;
+} DecalSlot;
+static const DecalSlot MOB_DECAL_SLOTS[MOB_KIND_COUNT][2] = {
+    [MOB_KIND_PIG] = {{1, MOB_DECAL_PIG}, {2, MOB_DECAL_PIG_SNOUT}},
+    [MOB_KIND_SHEEP] = {{1, MOB_DECAL_SHEEP}, {-1, 0}},
+    [MOB_KIND_ZOMBIE] = {{5, MOB_DECAL_ZOMBIE}, {-1, 0}},
+    [MOB_KIND_CREEPER] = {{5, MOB_DECAL_CREEPER}, {-1, 0}},
+    [MOB_KIND_SKELETON] = {{5, MOB_DECAL_SKELETON}, {-1, 0}},
+    [MOB_KIND_COW] = {{1, MOB_DECAL_COW}, {-1, 0}},
+    [MOB_KIND_CHICKEN] = {{1, MOB_DECAL_CHICKEN}, {-1, 0}},
+    [MOB_KIND_SPIDER] = {{1, MOB_DECAL_SPIDER}, {-1, 0}},
+    [MOB_KIND_ZOMBIE_PIGMAN] = {{5, MOB_DECAL_PIGMAN}, {-1, 0}},
+};
+
+static uint8_t decal_for(uint8_t kind, int part) {
+    if (kind >= MOB_KIND_COUNT) return 0;
+    for (int i = 0; i < 2; ++i) {
+        const DecalSlot *slot = &MOB_DECAL_SLOTS[kind][i];
+        if (slot->decal != 0 && slot->part == part) return slot->decal;
+    }
+    return 0;
+}
+
 /* Head rig per kind: which built parts are the head and where the neck
    pivots, in mob-local blocks. count 0 = no head pose (spider, ghast,
    slimes keep their whole body rigid). */
@@ -113,14 +201,14 @@ typedef struct {
     float px, py, pz;
 } HeadRig;
 static const HeadRig HEAD_RIGS[MOB_KIND_COUNT] = {
-    [MOB_KIND_PIG] = {1, 6, 0.0f, 0.50f, 0.22f},
-    [MOB_KIND_SHEEP] = {1, 4, 0.0f, 0.80f, 0.30f},
-    [MOB_KIND_ZOMBIE] = {5, 3, 0.0f, 1.45f, 0.0f},
-    [MOB_KIND_CREEPER] = {5, 2, 0.0f, 1.15f, 0.0f},
-    [MOB_KIND_SKELETON] = {5, 3, 0.0f, 1.45f, 0.0f},
-    [MOB_KIND_COW] = {1, 6, 0.0f, 0.80f, 0.30f},
+    [MOB_KIND_PIG] = {1, 4, 0.0f, 0.50f, 0.22f},
+    [MOB_KIND_SHEEP] = {1, 2, 0.0f, 0.80f, 0.30f},
+    [MOB_KIND_ZOMBIE] = {5, 1, 0.0f, 1.45f, 0.0f},
+    [MOB_KIND_CREEPER] = {5, 1, 0.0f, 1.15f, 0.0f},
+    [MOB_KIND_SKELETON] = {5, 1, 0.0f, 1.45f, 0.0f},
+    [MOB_KIND_COW] = {1, 4, 0.0f, 0.80f, 0.30f},
     [MOB_KIND_CHICKEN] = {1, 3, 0.0f, 0.42f, 0.10f},
-    [MOB_KIND_ZOMBIE_PIGMAN] = {5, 4, 0.0f, 1.45f, 0.0f},
+    [MOB_KIND_ZOMBIE_PIGMAN] = {5, 2, 0.0f, 1.45f, 0.0f},
 };
 
 /* Steps per block travelled (8 phases = one stride): short legs patter,
@@ -151,6 +239,7 @@ typedef struct {
     uint32_t tex;
     float u[4], v[4];
     float shade;
+    uint8_t decal;    /* MOB_DECAL_* for a painted front face, else 0 */
 } Face;
 
 static int stat_boxes, stat_faces, stat_pixels;
@@ -202,7 +291,7 @@ static int build_pig(Part *parts, float swing) {
         (Part){-0.18f, 0.50f, 0.22f, 0.18f, 0.80f, 0.40f, 0, 0, 0, 0,
                PIG_HEAD};
     parts[n++] =
-        (Part){-0.07f, 0.54f, 0.40f, 0.07f, 0.64f, 0.45f, 0, 0, 0, 0,
+        (Part){-0.09f, 0.53f, 0.40f, 0.09f, 0.65f, 0.46f, 0, 0, 0, 0,
                PIG_DARK};
     parts[n++] =
         (Part){-0.18f, 0.80f, 0.24f, -0.10f, 0.88f, 0.32f, 0, 0, 0, 0,
@@ -210,16 +299,6 @@ static int build_pig(Part *parts, float swing) {
     parts[n++] =
         (Part){0.10f, 0.80f, 0.24f, 0.18f, 0.88f, 0.32f, 0, 0, 0, 0,
                PIG_DARK};
-    /* Eyes as real protruding cubes, not painted pixels: they parallax
-       against the head when the camera orbits, which flat detail cannot.
-       Sized >= 0.08 blocks: a 0.06 eye projects to ~1 px at five blocks
-       and vanishes on rounding, while these survive as 2-3 px. */
-    parts[n++] =
-        (Part){-0.15f, 0.62f, 0.40f, -0.05f, 0.72f, 0.47f, 0, 0, 0, 0,
-               PIG_EYES};
-    parts[n++] =
-        (Part){0.05f, 0.62f, 0.40f, 0.15f, 0.72f, 0.47f, 0, 0, 0, 0,
-               PIG_EYES};
     const float leg_y0 = 0.0f, leg_y1 = 0.28f;
     const float xs[4] = {-0.16f, 0.16f, -0.16f, 0.16f};
     const float zs[4] = {0.20f, 0.20f, -0.20f, -0.20f};
@@ -245,12 +324,6 @@ static int build_sheep(Part *parts, float swing, uint32_t wool, int sheared) {
     parts[n++] =
         (Part){-0.20f, 1.05f, 0.24f, 0.20f, 1.22f - trim, 0.44f, 0, 0, 0, 0,
                sheared ? SHEEP_FACE : wool};
-    parts[n++] =
-        (Part){-0.11f, 0.92f, 0.44f, -0.03f, 1.00f, 0.50f, 0, 0, 0, 0,
-               SHEEP_EYES};
-    parts[n++] =
-        (Part){0.03f, 0.92f, 0.44f, 0.11f, 1.00f, 0.50f, 0, 0, 0, 0,
-               SHEEP_EYES};
     const float xs[4] = {-0.18f, 0.18f, -0.18f, 0.18f};
     const float zs[4] = {0.20f, 0.20f, -0.25f, -0.25f};
     const float sw[4] = {swing, -swing, -swing, swing};
@@ -284,12 +357,6 @@ static int build_zombie(Part *parts, float swing, int attacking) {
     parts[n++] =
         (Part){-0.19f, 1.45f, -0.17f, 0.19f, 1.80f, 0.17f, 0, 0, 0, 0,
                ZOMBIE_SKIN};
-    parts[n++] =
-        (Part){-0.13f, 1.60f, 0.17f, -0.05f, 1.70f, 0.25f, 0, 0, 0, 0,
-               ZOMBIE_EYES};
-    parts[n++] =
-        (Part){0.05f, 1.60f, 0.17f, 0.13f, 1.70f, 0.25f, 0, 0, 0, 0,
-               ZOMBIE_EYES};
     return n;
 }
 
@@ -306,7 +373,6 @@ static int build_creeper(Part *parts, float swing, int attacking) {
     parts[n++] = (Part){-0.18f, 0.40f, -0.10f, 0.18f, 1.15f, 0.10f, 0, 0, 0, 0, CREEPER_BODY};
     const uint32_t head_col = attacking ? 0x6ac462u : CREEPER_BODY;
     parts[n++] = (Part){-0.18f, 1.15f, -0.16f, 0.18f, 1.55f, 0.16f, 0, 0, 0, 0, head_col};
-    parts[n++] = (Part){-0.08f, 1.25f, 0.16f, 0.08f, 1.45f, 0.22f, 0, 0, 0, 0, CREEPER_FACE};
     return n;
 }
 
@@ -320,8 +386,6 @@ static int build_skeleton(Part *parts, float swing, int attacking) {
     parts[n++] = (Part){0.18f, 0.90f, -0.06f, 0.28f, 1.40f, 0.06f, 0.23f, 1.35f, 0,
                         attacking ? ZOMBIE_ARM_ATTACK : (ZOMBIE_ARM_REST - swing * 0.5f), SKELETON_BONE};
     parts[n++] = (Part){-0.17f, 1.45f, -0.15f, 0.17f, 1.80f, 0.15f, 0, 0, 0, 0, SKELETON_BONE};
-    parts[n++] = (Part){-0.12f, 1.60f, 0.15f, -0.04f, 1.70f, 0.22f, 0, 0, 0, 0, SKELETON_EYES};
-    parts[n++] = (Part){0.04f, 1.60f, 0.15f, 0.12f, 1.70f, 0.22f, 0, 0, 0, 0, SKELETON_EYES};
     return n;
 }
 
@@ -332,8 +396,6 @@ static int build_cow(Part *parts, float swing) {
     parts[n++] = (Part){-0.10f, 0.75f, 0.48f, 0.10f, 0.90f, 0.55f, 0, 0, 0, 0, COW_NOSE};
     parts[n++] = (Part){-0.22f, 1.12f, 0.32f, -0.16f, 1.25f, 0.38f, 0, 0, 0, 0, COW_HORNS};
     parts[n++] = (Part){0.16f, 1.12f, 0.32f, 0.22f, 1.25f, 0.38f, 0, 0, 0, 0, COW_HORNS};
-    parts[n++] = (Part){-0.17f, 0.95f, 0.44f, -0.10f, 1.05f, 0.51f, 0, 0, 0, 0, COW_EYES};
-    parts[n++] = (Part){0.10f, 0.95f, 0.44f, 0.17f, 1.05f, 0.51f, 0, 0, 0, 0, COW_EYES};
     const float xs[4] = {-0.18f, 0.18f, -0.18f, 0.18f};
     const float zs[4] = {0.20f, 0.20f, -0.25f, -0.25f};
     const float sw[4] = {swing, -swing, -swing, swing};
@@ -365,8 +427,6 @@ static int build_spider(Part *parts, float swing) {
     int n = 0;
     parts[n++] = (Part){-0.30f, 0.45f, -0.55f, 0.30f, 0.85f, -0.05f, 0, 0, 0, 0, SPIDER_BODY};
     parts[n++] = (Part){-0.24f, 0.45f, -0.05f, 0.24f, 0.78f, 0.45f, 0, 0, 0, 0, SPIDER_HEAD};
-    parts[n++] = (Part){-0.14f, 0.68f, 0.45f, -0.04f, 0.76f, 0.51f, 0, 0, 0, 0, SPIDER_EYES};
-    parts[n++] = (Part){0.04f, 0.68f, 0.45f, 0.14f, 0.76f, 0.51f, 0, 0, 0, 0, SPIDER_EYES};
     parts[n++] = (Part){-0.34f, 0.40f, -0.10f, -0.26f, 0.60f, 0.30f, 0, 0, 0, 0, SPIDER_HEAD};
     parts[n++] = (Part){0.26f, 0.40f, -0.10f, 0.34f, 0.60f, 0.30f, 0, 0, 0, 0, SPIDER_HEAD};
     /* Four legs a side, pivoted at the body so the swing scythes them. */
@@ -458,12 +518,6 @@ static int build_pigman(Part *parts, float swing, int attacking) {
     parts[n++] =
         (Part){-0.08f, 1.52f, 0.17f, 0.08f, 1.64f, 0.26f, 0, 0, 0, 0,
                PIGMAN_SKIN};
-    parts[n++] =
-        (Part){-0.13f, 1.60f, 0.17f, -0.05f, 1.70f, 0.25f, 0, 0, 0, 0,
-               PIGMAN_EYES};
-    parts[n++] =
-        (Part){0.05f, 1.60f, 0.17f, 0.13f, 1.70f, 0.25f, 0, 0, 0, 0,
-               PIGMAN_EYES};
     /* Gold sword upright in the right fist. */
     parts[n++] =
         (Part){0.36f, 0.90f, 0.05f, 0.42f, 1.70f, 0.11f, 0, 0, 0, 0,
@@ -596,8 +650,18 @@ static const uint8_t *mob_tone_tile(uint32_t seed) {
             h *= 0x5bd1e995u;
             h ^= h >> 15;
             const unsigned pick = h & 7u;
-            cache_tone[slot][ty * 8 + tx] =
+            uint8_t tone =
                 (uint8_t)(pick >= 5u ? (pick == 7u ? 2u : 1u) : 0u);
+            if (seed == COW_BODY) {
+                /* The cow's white patches: 3x3-texel blobs, about a third
+                   of the hide, so they read as markings and not as grain. */
+                uint32_t b = (uint32_t)((tx + 1) / 3 * 31 + (ty + 1) / 3 * 17) ^
+                             0x2545f491u;
+                b ^= b >> 7;
+                b *= 0x9e3779b1u;
+                if (((b >> 11) % 3u) == 0u) tone = 3u;
+            }
+            cache_tone[slot][ty * 8 + tx] = tone;
         }
     }
     return cache_tone[slot];
@@ -605,6 +669,10 @@ static const uint8_t *mob_tone_tile(uint32_t seed) {
 
 static uint32_t mob_shaded_texel(uint32_t seed, unsigned tone, float shade) {
     static const float TONE_MUL[3] = {1.0f, 0.90f, 0.78f};
+    if (tone == 3u) {
+        seed = COW_PATCH;
+        tone = 0u;
+    }
     const float mul = shade * TONE_MUL[tone > 2u ? 2u : tone];
     float r = (float)((seed >> 16) & 255u) * mul;
     float g = (float)((seed >> 8) & 255u) * mul;
@@ -681,11 +749,16 @@ static void fill_tri_textured(uint32_t *target, int w, int h, int x0, int y0,
             const int w2 = (x0 - x2) * (y - y2) - (x - x2) * (y0 - y2);
             if ((w0 >= 0 && w1 >= 0 && w2 >= 0) ||
                 (w0 <= 0 && w1 <= 0 && w2 <= 0)) {
-                const float a0 = (float)w0 * inv_area;
-                const float a1 = (float)w1 * inv_area;
-                const float a2 = (float)w2 * inv_area;
-                float uu = a0 * u0 + a1 * u1 + a2 * u2;
-                float vv = a0 * v0 + a1 * v1 + a2 * v2;
+                /* Each edge function weights the vertex OPPOSITE its edge:
+                   w0 (edge v0->v1) belongs to v2, w1 (v1->v2) to v0 and
+                   w2 (v2->v0) to v1. Pairing w0 with v0 sheared every hide
+                   into diagonal smears and turned painted eyes into
+                   slashes. */
+                const float b0 = (float)w1 * inv_area;
+                const float b1 = (float)w2 * inv_area;
+                const float b2 = (float)w0 * inv_area;
+                float uu = b0 * u0 + b1 * u1 + b2 * u2;
+                float vv = b0 * v0 + b1 * v1 + b2 * v2;
                 int txx = (int)(uu * 8.0f);
                 int tyy = (int)(vv * 8.0f);
                 if ((unsigned)txx > 7u) txx = txx < 0 ? 0 : 7;
@@ -955,6 +1028,7 @@ void mob_model_draw(uint32_t *target, int w, int h, const MobCam *cam,
                 dst->color = (r << 16) | (g << 8) | b;
                 dst->tex = 0;
                 dst->shade = 1.0f;
+                dst->decal = 0;
             } else {
                 float shade;
                 if (wny > 0.5f) {
@@ -976,6 +1050,8 @@ void mob_model_draw(uint32_t *target, int w, int h, const MobCam *cam,
                 if (dst->tex) shade *= tint;   /* details stay true */
                 dst->shade = shade;
                 dst->color = shade_rgb(pt->color, shade);
+                /* Only the front (+z) face of a decal part wears it. */
+                dst->decal = f == 5 ? decal_for(mob->kind, p) : 0;
             }
             ++face_count;
         }
@@ -1018,8 +1094,9 @@ void mob_model_draw(uint32_t *target, int w, int h, const MobCam *cam,
                positions without UVs, so a clipped face falls back to its
                flat shade (extreme close-ups only). The tile is preshaded
                once per face (64 texels); the inner loop is fetch+store. */
-            if (faces[f].tex != 0 && n == 4) {
-                const uint8_t *tones = mob_tone_tile(faces[f].tex);
+            if ((faces[f].tex != 0 || faces[f].decal != 0) && n == 4) {
+                const uint8_t *tones =
+                    faces[f].tex != 0 ? mob_tone_tile(faces[f].tex) : NULL;
                 uint32_t tile[64];
                 if (tones != NULL) {
                     for (int t = 0; t < 64; ++t)
@@ -1027,6 +1104,22 @@ void mob_model_draw(uint32_t *target, int w, int h, const MobCam *cam,
                                                    faces[f].shade);
                 } else {
                     for (int t = 0; t < 64; ++t) tile[t] = faces[f].color;
+                }
+                if (faces[f].decal != 0 && faces[f].decal < MOB_DECAL_COUNT) {
+                    /* Rows are drawn top first and v grows upward; the
+                       front face is seen from +z, where +x is the viewer's
+                       left, so the columns mirror too. */
+                    const char *const *rows = MOB_DECALS[faces[f].decal];
+                    for (int ty = 0; ty < 8; ++ty) {
+                        const char *row = rows[7 - ty];
+                        if (!row) continue;
+                        for (int tx = 0; tx < 8; ++tx) {
+                            const char c = row[7 - tx];
+                            if (c == '.' || c == '\0') continue;
+                            tile[ty * 8 + tx] =
+                                shade_rgb(decal_ink(c), faces[f].shade);
+                        }
+                    }
                 }
                 const int i0 = 0, i1 = k, i2 = k + 1;
                 fill_tri_textured(target, w, h, sx[i0], sy[i0], sx[i1],

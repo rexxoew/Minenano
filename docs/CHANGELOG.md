@@ -1,5 +1,32 @@
 # Changelog
 
+## UI estilo Xbox 360, texturas, ícones de item e rostos de mobs (2026-10-16)
+
+**UI:** dicas de controle desenhadas como os botões (A verde, B vermelho,
+X azul, Y amarelo, L/R/SEL e D-pad) em todas as telas. O craft foi refeito
+com abas de categoria em ícone, lista rolável com ícones e ✓ de "dá para
+fazer", e um cartão de detalhe com grade 3x3, slot de resultado, linhas
+`tem/precisa` e o botão `A CRAFT`; o mapa de entrada não mudou. Inventário,
+catálogo, hotbar, baú e dispensador ganharam ícones de 16 px (blocos como
+cubos isométricos), contagem branca com sombra e barra de desgaste nas
+ferramentas. A pausa e o menu principal ganharam destaques de alto contraste.
+
+**Texturas:** novo `scripts/texture_painter.py` com painters no estilo
+clássico para cerca de 50 tiles opacos (terra, pedra, pedregulho, cascalho,
+minérios, troncos, tábuas, tijolo, blocos metálicos etc.). A bedrock ganhou
+tile próprio.
+
+**Itens:** 35 sprites 16x16 originais (`scripts/generate_item_sprites.py` →
+`src/renderer/item_sprites.h`) para lingotes, gemas, pós, bolas, baldes,
+comida e materiais.
+
+**Mobs:** corrigido o mapeamento baricêntrico do rasterizador texturizado, que
+cisalhava toda pele em diagonal. Os mobs ganharam rostos pintados (porco,
+ovelha, zumbi, creeper, esqueleto, vaca, galinha, aranha e pigman), e as
+cores ficaram mais fiéis: zumbi de camisa ciano e calça azul, vaca com
+manchas e pigman rosado. Detalhes e a lista do que ainda falta estão em
+`docs/UI_VISUAL_PASS.md`.
+
 ## Suíte de testes paralela + cama recusa com monstros perto (2026-10-16)
 
 **Testes:** `tests/run.ps1` deixou de compilar e rodar o tier rápido um teste

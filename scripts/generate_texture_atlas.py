@@ -25,6 +25,8 @@ from __future__ import annotations
 import math
 from pathlib import Path
 
+import texture_painter
+
 TILE = 16
 # Keep existing tiles 0..96 in place. Row 14 holds face variants; row 15 holds
 # ten mining crack stages (112..121).
@@ -1300,6 +1302,12 @@ def tool_pixel(tile: int, x: int, y: int) -> tuple[tuple[int, int, int], int]:
 
 
 def color_for(tile: int, x: int, y: int) -> tuple[int, int, int]:
+    # The Minecraft-style painters own the opaque materials; everything
+    # they do not draw (cutouts, neutral grass/leaf layers, cracks, tools,
+    # the fringe mask) keeps the painters below.
+    painted = texture_painter.paint(tile, x, y)
+    if painted is not None:
+        return painted
     n = variation(x, y, tile + 1, 19)
     if tile in FACE_TILES:
         kind = FACE_TILES[tile]
