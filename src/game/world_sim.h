@@ -29,4 +29,8 @@ int world_sim_fertilize(Game *game, int x, int y, int z, uint32_t roll);
 int world_sim_lightning(Game *game, uint32_t h, int *out_x, int *out_y,
                         int *out_z);
 
+/* Tells the fire pass a flame now stands at (x,y,z) (flint, lightning, lava),
+   so it is ticked without waiting for the discovery scan. Advisory. */
+void world_sim_note_fire(int x, int y, int z);
+
 #endif

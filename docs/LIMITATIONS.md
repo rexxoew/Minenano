@@ -151,12 +151,14 @@
   item where it stopped (walk over it to pick it up); eggs hatch and
   snowballs shove. Sand and gravel
   fall as animated entities (one mini-cube each, landing back into the
-  world or dropping as an item); there is no crush damage, and no
+  world or dropping as an item); a falling block that lands on a head
+  crushes for up to 10 half-hearts (a MineNano rule, not verified against
+  Beta 1.7.3; see `docs/MECHANICS_PASS.md`), and no
   gravity for any other block. Flint and steel (flint + iron) lights
   fires, portals and TNT. A bed sleeps instantly through to dawn and
   anchors the respawn, but refuses the sleep with a hostile within 8
-  blocks ("MONSTERS NEARBY"); there is no sleep animation, no "bed is
-  obstructed" rule. Monster spawn reads the candidate's own light in a
+  blocks ("MONSTERS NEARBY") or with a solid block in either cell above it
+  ("BED OBSTRUCTED"); there is no sleep animation. Monster spawn reads the candidate's own light in a
   24–128 ring with packs of four (caves breed hostiles at noon,
   lamplight shelters at midnight); spiders are neutral by day and never
   burn, slimes breed in swamp dark and split, pigmen forgive after 30 s,
@@ -164,12 +166,13 @@
   with attenuation, inverts, delays 1–4 clicks on the repeater, feels
   plates (wood hears drops too) and sings the note block on the edge;
   doors open and shut on power (wire opens both, hand only wood),
-  pistons push one block with sticky pull-back, dispensers fire on the
-  rising edge, and detector rails read hulls live; there is no piston
-  chaining and no torch burnout. Fire spreads and burns out in the
-  bounded hashed pass in `src/game/world_sim.c`, so a forest fire eats a
-  few cells per batch rather than running on the era's per-chunk tick;
-  netherrack burns forever, rain beats fire down, lightning strikes in
+  pistons push up to 12 blocks in a line with sticky pull-back of one
+  block (an immovable in the line refuses the push), dispensers fire on the
+  rising edge, and detector rails read hulls live; there is no torch
+  burnout. Fire runs a bounded registry pass in `src/game/world_sim.c`
+  (12 flame visits per batch, a flame acts about every 2 s, era burn rates
+  per material; numbers in `docs/MECHANICS_PASS.md`), not the era's
+  per-chunk tick; netherrack burns forever, rain beats fire down, lightning strikes in
   storms, and snow accumulates and skins water with ice. Lava, fire,
   cactus and suffocation burn the body; water can be swum upward and
   ladders climbed; sneak (L+down) crawls at 1.3 and refuses edges.

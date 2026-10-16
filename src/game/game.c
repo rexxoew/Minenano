@@ -1151,7 +1151,7 @@ static const char *const status_texts[] = {
     "FIRE LIT", "PORTAL LIT", "BARTERED", "TNT LIT", "SHEARED",
     "ALREADY SHEARED",
     "WORLD DELETED", "DELETE FAILED", "OLD WORLD IN SLOT",
-    "MONSTERS NEARBY"
+    "MONSTERS NEARBY", "BED OBSTRUCTED"
 };
 _Static_assert(sizeof(status_texts) / sizeof(status_texts[0]) == STATUS_COUNT,
                "status_texts must name every STATUS_* in declaration order");
@@ -1180,6 +1180,7 @@ int game_status_is_bad(uint8_t message) {
         case STATUS_TOOL_BROKE:
         case STATUS_NOT_NIGHT:
         case STATUS_MONSTERS_NEARBY:
+        case STATUS_BED_OBSTRUCTED:
         case STATUS_NO_ARROWS:
         case STATUS_NOT_ARMOR:
         case STATUS_ARMOR_BROKE:
@@ -1737,16 +1738,17 @@ void game_door_power_update(Game *game, int x, int y, int z) {
 /* Piston arm protocol, in the base meta: bits 0..1 face (0:-z, 1:+x, 2:+z,
    3:-x, the placement_facing order), bit 0x4 marks the arm out. */
 #define PISTON_META_EXTENDED 0x4u
+#define PISTON_PUSH_LIMIT 12
 
 static void piston_face_dir(int facing, int *dx, int *dz) {
     *dx = facing == 1 ? 1 : (facing == 3 ? -1 : 0);
     *dz = facing == 2 ? 1 : (facing == 0 ? -1 : 0);
 }
 
-/* What an arm may shove one cell: solid single-cell blocks only. Tile
-   entities (chest, furnace, dispenser), two-cell doors and beds, the
-   unbreakables and anything not solid stay put — and so does the path when
-   it is not air. One block, never a chain. */
+/* What an arm may shove: solid single-cell blocks only. Tile entities
+   (chest, furnace, dispenser, spawner), two-cell doors and beds, the
+   unbreakables and an arm that is out stay put. A retracted piston body may
+   ride in a chain, like the era's (an extended one is anchored by its head). */
 static int piston_pushable(uint8_t id) {
     if (!game_block_is_solid(id)) return 0;
     switch (id) {
@@ -1756,8 +1758,7 @@ static int piston_pushable(uint8_t id) {
     case BLOCK_FURNACE:
     case BLOCK_LIT_FURNACE:
     case BLOCK_DISPENSER:
-    case BLOCK_PISTON:
-    case BLOCK_STICKY_PISTON:
+    case BLOCK_MONSTER_SPAWNER:
     case BLOCK_PISTON_HEAD:
     case BLOCK_MOVING_BLOCK:
     case BLOCK_LOCKED_CHEST:
@@ -1768,6 +1769,18 @@ static int piston_pushable(uint8_t id) {
     default:
         return 1;
     }
+}
+
+/* A piston body in a chain is movable only while its arm is in. */
+static int piston_cell_pushable(Game *game, int x, int y, int z) {
+    const uint8_t id = game_block(game, x, y, z);
+    if (id == BLOCK_PISTON || id == BLOCK_STICKY_PISTON) {
+        uint8_t meta = 0;
+        if (world_get_meta(game->world, x, y, z, &meta) != WORLD_ACCESS_OK)
+            return 0;
+        return (meta & PISTON_META_EXTENDED) == 0;
+    }
+    return piston_pushable(id);
 }
 
 /* Breaking an extended base takes its arm with it (the head is unbreakable
@@ -1812,20 +1825,30 @@ void game_piston_power_update(Game *game, int x, int y, int z) {
     const int hx = x + dx, hz = z + dz;
     if (hx < 0 || hx >= WORLD_WIDTH || hz < 0 || hz >= WORLD_DEPTH) return;
     if (powered) {
-        const uint8_t head = game_block(game, hx, y, hz);
-        if (head != BLOCK_AIR) {
-            uint8_t head_meta = 0;
-            if (!piston_pushable(head)) return;
-            const int px = hx + dx, pz = hz + dz;
-            if (px < 0 || px >= WORLD_WIDTH || pz < 0 || pz >= WORLD_DEPTH)
+        /* The era's chain: up to PISTON_PUSH_LIMIT blocks in a line move
+           one cell together; a thirteenth block, an immovable one or the
+           world edge in the line refuses the whole extension. */
+        int n = 0;
+        while (n <= PISTON_PUSH_LIMIT) {
+            const int cx = hx + n * dx, cz = hz + n * dz;
+            if (cx < 0 || cx >= WORLD_WIDTH || cz < 0 || cz >= WORLD_DEPTH)
                 return;
-            if (game_block(game, px, y, pz) != BLOCK_AIR) return;
-            if (world_get_meta(game->world, hx, y, hz, &head_meta) !=
+            if (game_block(game, cx, y, cz) == BLOCK_AIR) break;
+            if (!piston_cell_pushable(game, cx, y, cz)) return;
+            ++n;
+        }
+        if (n > PISTON_PUSH_LIMIT) return;
+        for (int i = n - 1; i >= 0; --i) {
+            const int sx = hx + i * dx, sz = hz + i * dz;
+            uint8_t cell_meta = 0;
+            const uint8_t cell = game_block(game, sx, y, sz);
+            if (world_get_meta(game->world, sx, y, sz, &cell_meta) !=
                 WORLD_ACCESS_OK)
-                head_meta = 0;
-            if (game_set_block(game, px, y, pz, head) != WORLD_ACCESS_OK)
+                cell_meta = 0;
+            if (game_set_block(game, sx + dx, y, sz + dz, cell) !=
+                WORLD_ACCESS_OK)
                 return;
-            (void)game_set_meta(game, px, y, pz, head_meta);
+            (void)game_set_meta(game, sx + dx, y, sz + dz, cell_meta);
         }
         if (game_set_block(game, hx, y, hz, BLOCK_PISTON_HEAD) !=
             WORLD_ACCESS_OK)
@@ -1842,7 +1865,7 @@ void game_piston_power_update(Game *game, int x, int y, int z) {
                 if (px >= 0 && px < WORLD_WIDTH && pz >= 0 &&
                     pz < WORLD_DEPTH) {
                     const uint8_t pulled = game_block(game, px, y, pz);
-                    if (piston_pushable(pulled)) {
+                    if (piston_cell_pushable(game, px, y, pz)) {
                         uint8_t pulled_meta = 0;
                         if (world_get_meta(game->world, px, y, pz,
                                            &pulled_meta) != WORLD_ACCESS_OK)
@@ -2433,6 +2456,11 @@ static int tnt_prime(Game *game, int x, int y, int z) {
         return 1;
     }
     return 0;   /* fuse pool full: nothing lit, nothing spent */
+}
+
+/* Fire reaching a TNT block lights its fuse (world_sim.c's burn rolls). */
+int game_ignite_tnt(Game *game, int x, int y, int z) {
+    return tnt_prime(game, x, y, z);
 }
 
 /* A creeper's blast tears the terrain out. The hole is a sphere around the
@@ -3169,6 +3197,7 @@ static int falling_spawn(Game *game, uint8_t id, int x, int y, int z) {
         f->y = (float)y + 0.5f;
         f->z = (float)z + 0.5f;
         f->vy = 0.0f;
+        f->start_y = f->y;
         f->id = id;
         f->alive = 1;
         return 1;
@@ -3200,6 +3229,50 @@ static void falling_land(Game *game, FallingBlock *f) {
     game_mark_persistent_change(game);
 }
 
+/* Crush rule (documented in docs/MECHANICS_PASS.md). The era's exact falling
+   block damage could not be confirmed from the sources available here, so
+   this is a MineNano design choice, not a verified Beta 1.7.3 behaviour: when
+   the faller's floor sweeps through the head of the player or of a mob, it
+   hits for ceil(blocks fallen) half-hearts (1..FALL_CRUSH_MAX) and shatters
+   into its item at the victim's feet. */
+
+/* Returns 1 when the faller crushed something (and is spent). */
+static int falling_crush(Game *game, FallingBlock *f, float next_y) {
+    const float prev_bottom = f->y - 0.5f;
+    const float next_bottom = next_y - 0.5f;
+    float d = f->start_y - next_y;
+    int dmg = (int)ceilf(d);
+    if (dmg < 1) dmg = 1;
+    if (dmg > FALL_CRUSH_MAX) dmg = FALL_CRUSH_MAX;
+    const float feet = game->y - PLAYER_EYE_HEIGHT;
+    const float head = feet + PLAYER_HEIGHT;
+    int hit = 0;
+    float drop_y = feet;
+    if (fabsf(f->x - game->x) < 0.5f + PLAYER_RADIUS &&
+        fabsf(f->z - game->z) < 0.5f + PLAYER_RADIUS &&
+        prev_bottom >= head - 0.05f && next_bottom < head) {
+        game_damage(game, dmg);
+        hit = 1;
+    } else {
+        const MobObserver obs = game_mob_observer(game);
+        /* The mob box is probed at head height of a typical body (1 block
+           up): the sweep passes through it between prev and next bottoms. */
+        const float probe = next_bottom < prev_bottom ? next_bottom : prev_bottom;
+        if (mobs_damage_at(&game->mobs, f->x, probe + 0.2f, f->z, 0.6f, dmg,
+                           &obs) > 0) {
+            hit = 1;
+            drop_y = probe;
+        }
+    }
+    if (!hit) return 0;
+    f->alive = 0;
+    (void)game_spawn_item(game, RECIPE_BLOCK, f->id, 1, f->x, drop_y + 0.2f,
+                          f->z);
+    game->changed_blocks++;
+    game_mark_persistent_change(game);
+    return 1;
+}
+
 static void falling_update(Game *game, float dt) {
     if (!(dt > 0.0f)) return;
     for (int i = 0; i < FALLING_LIMIT; ++i) {
@@ -3208,6 +3281,7 @@ static void falling_update(Game *game, float dt) {
         f->vy -= FALL_GRAVITY * dt;
         if (f->vy < FALL_TERMINAL_VY) f->vy = FALL_TERMINAL_VY;
         const float next_y = f->y + f->vy * dt;
+        if (falling_crush(game, f, next_y)) continue;
         const float ground =
             ground_support_surface(game, f->x, next_y, f->z);
         if (next_y - 0.5f <= ground) {
@@ -8725,6 +8799,7 @@ static int use_flint(Game *game) {
         return 0;
     }
     (void)game_set_meta(game, lx, ly, lz, 0);
+    world_sim_note_fire(lx, ly, lz);
     held_slot->count = (uint8_t)(held_slot->count - 1);
     if (held_slot->count == 0) memset(held_slot, 0, sizeof(*held_slot));
     game->changed_blocks++;
@@ -9880,7 +9955,13 @@ static void use_bed(Game *game, int x, int y, int z) {
     game->bed_y = (int16_t)y;
     game->bed_z = (int16_t)z;
     game->has_bed_spawn = 1;
-    if (game_is_night(game) &&
+    /* The era's "bed is obstructed": sleeping needs the two cells above the
+       bed free of anything solid (a roof an inch above the pillow refuses). */
+    const int obstructed = game_block_is_solid(game_block(game, x, y + 1, z)) ||
+                           game_block_is_solid(game_block(game, x, y + 2, z));
+    if (game_is_night(game) && obstructed) {
+        game_notify(game, STATUS_BED_OBSTRUCTED);
+    } else if (game_is_night(game) &&
         mobs_hostile_near(&game->mobs, game->x, game->y - 1.0f, game->z,
                           BED_MONSTER_RADIUS, BED_MONSTER_HEIGHT)) {
         game_notify(game, STATUS_MONSTERS_NEARBY);
