@@ -438,6 +438,8 @@ Add-Test 'test_audio' -Testing -Link 'minenano_testing'
 Add-Test 'test_inventory_flow'
 # Survival pass: chests, armor, buckets, arrows, gravity, leaf decay, bed.
 Add-Test 'test_survival_pass'
+# Mechanics pass: chain piston, fire rates, bed obstruction, crush damage.
+Add-Test 'test_mechanics_pass'
 # Feel pass: Beta-paced jump and fall, look acceleration, difficulties, flight.
 Add-Test 'test_feel_pass'
 # Plant growth: saplings, cane, cactus, bonemeal.
@@ -568,6 +570,8 @@ if ($Audit) {
     }
     # System-cost report and the post-audit device harness smoke.
     Add-Test 'mob_cost' -Testing -Link 'minenano_testing' -Tier audit -Arguments @($atlas)
+    # Fire budget: us per deferred batch with 0-256 live flames (report only).
+    Add-Test 'fire_budget_bench' -Tier audit -Defines @('-DBENCH_FIRE_NOTE')
     Add-Test 'device_hardening' -Testing -Link 'minenano_testing' -Tier audit `
         -Arguments @($atlas, '40', '240')
     # Generator cost: per-section and per-LOD1-chunk timing with the byte

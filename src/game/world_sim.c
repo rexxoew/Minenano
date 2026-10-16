@@ -75,16 +75,64 @@ static void grass_spread_tick(Game *game) {
 
 /* block_is_fluid(), block_is_lava() and block_is_water() live in game.h. */
 
-/* Beta 1.7.3 flammables: timber, foliage, cloth, books, plants. */
+/* Beta 1.7.3 flammables (BlockFire.setBurnRate): each material carries two
+   numbers, how strongly it feeds a flame beside it (`encourage`) and how
+   readily it catches (`catch`). Timber, foliage, cloth, books, TNT and dry
+   plants burn; the rest of the old list (doors, signs, ladder, plate,
+   trapdoor, sapling, crops) keeps burning at the planks' rate so existing
+   worlds do not lose a behaviour. */
+static void fire_rates(uint8_t id, int *encourage, int *catch_) {
+    int e = 0, c = 0;
+    if (block_is_wood(id)) { e = 5; c = 5; }
+    else if (block_is_leaf(id)) { e = 30; c = 60; }
+    else if (id == BLOCK_WOOL) { e = 30; c = 60; }
+    else if (id == BLOCK_BOOKSHELF) { e = 30; c = 20; }
+    else if (id == BLOCK_TNT) { e = 15; c = 100; }
+    else if (id == BLOCK_TALL_GRASS || id == BLOCK_DEAD_BUSH ||
+             id == BLOCK_SAPLING || id == BLOCK_CROPS) { e = 60; c = 100; }
+    else if (id == BLOCK_PLANKS || id == BLOCK_FENCE ||
+             id == BLOCK_WOOD_STAIRS || id == BLOCK_TRAPDOOR ||
+             id == BLOCK_WOOD_DOOR || id == BLOCK_STANDING_SIGN ||
+             id == BLOCK_WALL_SIGN || id == BLOCK_WOOD_PRESSURE_PLATE ||
+             id == BLOCK_LADDER || id == BLOCK_COBWEB) { e = 5; c = 20; }
+    *encourage = e;
+    *catch_ = c;
+}
+
 static int block_is_flammable(uint8_t id) {
-    return block_is_wood(id) || block_is_leaf(id) || id == BLOCK_PLANKS ||
-           id == BLOCK_BOOKSHELF || id == BLOCK_WOOL || id == BLOCK_COBWEB ||
-           id == BLOCK_TALL_GRASS || id == BLOCK_DEAD_BUSH ||
-           id == BLOCK_FENCE || id == BLOCK_WOOD_STAIRS ||
-           id == BLOCK_TRAPDOOR || id == BLOCK_WOOD_DOOR ||
-           id == BLOCK_STANDING_SIGN || id == BLOCK_WALL_SIGN ||
-           id == BLOCK_WOOD_PRESSURE_PLATE || id == BLOCK_LADDER ||
-           id == BLOCK_SAPLING || id == BLOCK_CROPS;
+    int e, c;
+    fire_rates(id, &e, &c);
+    return e > 0;
+}
+
+/* Registry of live flames. The old pass sampled six random columns of a
+   25x25 window and scanned each top-down, so a given flame was visited about
+   once in a hundred batches; the registry lets the tick visit actual fires
+   at a fixed cost. Entries are advisory: each is re-checked against the
+   world when visited, so a stale one (an old world, an extinguished flame)
+   just drops out. Fires the registry never heard of (loaded from disk) are
+   found by a two-column scan per batch. */
+#define FIRE_REGISTRY_LIMIT 256
+#define FIRE_VISITS_PER_BATCH 12
+/* Batches between two ticks of one flame: the era ticks a flame every
+   30-40 game ticks (1.5-2 s) and a batch runs every third frame (about 0.1 s
+   at 30 fps). */
+#define FIRE_BATCHES_PER_TICK 20
+typedef struct { int16_t x, y, z; } FireCell;
+static FireCell fire_registry[FIRE_REGISTRY_LIMIT];
+static int fire_registry_count = 0;
+static int fire_registry_cursor = 0;
+
+void world_sim_note_fire(int x, int y, int z) {
+    for (int i = 0; i < fire_registry_count; ++i)
+        if (fire_registry[i].x == x && fire_registry[i].y == y &&
+            fire_registry[i].z == z)
+            return;
+    if (fire_registry_count >= FIRE_REGISTRY_LIMIT) return;
+    fire_registry[fire_registry_count].x = (int16_t)x;
+    fire_registry[fire_registry_count].y = (int16_t)y;
+    fire_registry[fire_registry_count].z = (int16_t)z;
+    fire_registry_count++;
 }
 
 static int block_is_redstone_wire(uint8_t id) {
@@ -211,6 +259,7 @@ static void fluid_tick(Game *game) {
                     game_set_block(game, fx, y + 1, fz, BLOCK_FIRE) ==
                         WORLD_ACCESS_OK) {
                     (void)game_set_meta(game, fx, y + 1, fz, 0);
+                    world_sim_note_fire(fx, y + 1, fz);
                     game->changed_blocks++;
                     game_mark_persistent_change(game);
                 }
@@ -295,6 +344,7 @@ int world_sim_lightning(Game *game, uint32_t h, int *out_x, int *out_y,
         game_block(game, sx, sy + 1, sz) == BLOCK_AIR &&
         game_set_block(game, sx, sy + 1, sz, BLOCK_FIRE) == WORLD_ACCESS_OK) {
         (void)game_set_meta(game, sx, sy + 1, sz, 0);
+        world_sim_note_fire(sx, sy + 1, sz);
         game->changed_blocks++;
         game_mark_persistent_change(game);
     }
@@ -304,62 +354,186 @@ int world_sim_lightning(Game *game, uint32_t h, int *out_x, int *out_y,
     return 1;
 }
 
-/* One bounded fire step: a fire cell spreads to a flammable neighbour, dies
-   out when it has nothing to eat, and is extinguished by water next to it
-   or rain overhead. Fire on netherrack never burns out, the era's eternal
-   flame. */
+static uint32_t fire_rng(uint32_t *state) {
+    uint32_t x = *state;
+    x ^= x << 13;
+    x ^= x >> 17;
+    x ^= x << 5;
+    *state = x;
+    return x;
+}
+
+static int fire_rand(uint32_t *state, int n) {
+    return (int)(fire_rng(state) % (uint32_t)n);
+}
+
+static void fire_put(Game *game, int x, int y, int z, uint8_t id,
+                     uint8_t meta) {
+    if (y < 0 || y >= WORLD_HEIGHT) return;
+    if (game_set_block(game, x, y, z, id) != WORLD_ACCESS_OK) return;
+    (void)game_set_meta(game, x, y, z, meta);
+    if (id == BLOCK_FIRE) world_sim_note_fire(x, y, z);
+    game->changed_blocks++;
+    game_mark_persistent_change(game);
+}
+
+/* BlockFire.tryToCatchBlockOnFire: the neighbour burns when a roll under
+   `chance` lands below its `catch` rate; it then either becomes a flame
+   (more likely while the fire is young) or just vanishes. TNT is primed
+   instead of consumed, the block being left to the fuse. */
+static void fire_try_catch(Game *game, int x, int y, int z, int chance,
+                           uint32_t *rng, int age, int raining) {
+    if (y < 0 || y >= WORLD_HEIGHT) return;
+    const uint8_t id = game_block(game, x, y, z);
+    int enc, catch_;
+    fire_rates(id, &enc, &catch_);
+    if (catch_ <= 0) return;
+    if (fire_rand(rng, chance) >= catch_) return;
+    if (id == BLOCK_TNT) {
+        (void)game_ignite_tnt(game, x, y, z);
+        return;
+    }
+    if (fire_rand(rng, age + 10) < 5 && !raining) {
+        int a = age + fire_rand(rng, 5) / 4;
+        fire_put(game, x, y, z, BLOCK_FIRE, (uint8_t)(a > 15 ? 15 : a));
+    } else {
+        fire_put(game, x, y, z, BLOCK_AIR, 0);
+    }
+}
+
+/* Strongest encouragement among the six neighbours of an air cell. */
+static int fire_encouragement(Game *game, int x, int y, int z) {
+    static const int dirs[6][3] = {{1, 0, 0},  {-1, 0, 0}, {0, 0, 1},
+                                   {0, 0, -1}, {0, 1, 0},  {0, -1, 0}};
+    if (game_block(game, x, y, z) != BLOCK_AIR) return 0;
+    int best = 0;
+    for (int d = 0; d < 6; ++d) {
+        int e, c;
+        fire_rates(game_block(game, x + dirs[d][0], y + dirs[d][1],
+                              z + dirs[d][2]), &e, &c);
+        if (e > best) best = e;
+    }
+    return best;
+}
+
+/* One flame's tick, after BlockFire.updateTick in Beta 1.7.3: water or rain
+   puts it out; it ages (meta 0-15); with nothing to eat it dies at once on
+   an unsupported cell or past age 3; a fully aged flame over unburnable
+   ground dies a quarter of the time; otherwise it tries to ignite each of
+   the six neighbours (rolls of 300 sideways, 250 up and down) and to spread
+   a new flame into the 3x6x3 box around it, harder with height. Fire on
+   netherrack never goes out. */
+static void fire_burn_one(Game *game, int x, int y, int z, uint32_t *rng,
+                          int raining) {
+    static const int dirs[6][3] = {{1, 0, 0},  {-1, 0, 0}, {0, 0, 1},
+                                   {0, 0, -1}, {0, 1, 0},  {0, -1, 0}};
+    int doused = 0;
+    for (int d = 0; d < 6 && !doused; ++d)
+        if (block_is_water(game_block(game, x + dirs[d][0], y + dirs[d][1],
+                                      z + dirs[d][2])))
+            doused = 1;
+    if (!doused && raining) {
+        int open = 1;
+        for (int k = 1; k <= 8 && open; ++k)
+            if (game_block(game, x, y + k, z) != BLOCK_AIR) open = 0;
+        doused = open;
+    }
+    const uint8_t below = y > 0 ? game_block(game, x, y - 1, z) : BLOCK_BEDROCK;
+    const int eternal = below == BLOCK_NETHERRACK;
+    if (doused && !eternal) {
+        fire_put(game, x, y, z, BLOCK_AIR, 0);
+        return;
+    }
+    uint8_t age = 0;
+    if (world_get_meta(game->world, x, y, z, &age) != WORLD_ACCESS_OK) age = 0;
+    if (age > 15) age = 15;
+    if (age < 15) {
+        age = (uint8_t)(age + fire_rand(rng, 3) / 2);
+        (void)game_set_meta(game, x, y, z, age);
+    }
+    int neighbour_burns = 0;
+    for (int d = 0; d < 6 && !neighbour_burns; ++d)
+        neighbour_burns = block_is_flammable(game_block(
+            game, x + dirs[d][0], y + dirs[d][1], z + dirs[d][2]));
+    if (!eternal && !neighbour_burns) {
+        if (!game_block_is_solid(below) || age > 3)
+            fire_put(game, x, y, z, BLOCK_AIR, 0);
+        return;
+    }
+    if (!eternal && !block_is_flammable(below) && age == 15 &&
+        fire_rand(rng, 4) == 0) {
+        fire_put(game, x, y, z, BLOCK_AIR, 0);
+        return;
+    }
+    fire_try_catch(game, x + 1, y, z, 300, rng, age, raining);
+    fire_try_catch(game, x - 1, y, z, 300, rng, age, raining);
+    fire_try_catch(game, x, y - 1, z, 250, rng, age, raining);
+    fire_try_catch(game, x, y + 1, z, 250, rng, age, raining);
+    fire_try_catch(game, x, y, z + 1, 300, rng, age, raining);
+    fire_try_catch(game, x, y, z - 1, 300, rng, age, raining);
+    if (raining) return;
+    for (int i = x - 1; i <= x + 1; ++i)
+        for (int k = z - 1; k <= z + 1; ++k)
+            for (int j = y - 1; j <= y + 4; ++j) {
+                if (i == x && j == y && k == z) continue;
+                if (j < 0 || j >= WORLD_HEIGHT) continue;
+                int r = 100;
+                if (j > y + 1) r += (j - (y + 1)) * 100;
+                const int enc = fire_encouragement(game, i, j, k);
+                if (enc <= 0 || fire_rand(rng, r) > enc) continue;
+                int a = age + fire_rand(rng, 5) / 4;
+                fire_put(game, i, j, k, BLOCK_FIRE, (uint8_t)(a > 15 ? 15 : a));
+            }
+}
+
+/* One bounded fire step. At most FIRE_VISITS_PER_BATCH registered flames are
+   visited per batch, round-robin; with fewer flames than that each visit is
+   thinned so a lone flame still ticks about once per FIRE_BATCHES_PER_TICK
+   batches (the era's 1.5-2 s) instead of every batch. Two hashed columns are
+   scanned for flames the registry has not met (fires loaded from a save). */
 static void fire_tick(Game *game) {
     if (!game || !game->world) return;
     const int px = minenano_floorf(game->x);
     const int pz = minenano_floorf(game->z);
     const uint32_t frame = (uint32_t)(game->anim_time * 20.0f);
     const int raining = game->weather == WEATHER_RAIN;
-    static const int dirs[6][3] = {{1, 0, 0},  {-1, 0, 0}, {0, 0, 1},
-                                   {0, 0, -1}, {0, 1, 0},  {0, -1, 0}};
-    for (int k = 0; k < 6; ++k) {
-        uint32_t h = game->seed ^ (uint32_t)(k * 3266489917u) ^ (frame * 131u) ^
-                     (game->changed_blocks * 17u);
-        h ^= h >> 16;
-        h *= 0x7feb352du;
-        h ^= h >> 15;
-        const int x = px - 12 + (int)(h % 25u);
-        const int z = pz - 12 + (int)((h >> 8) % 25u);
-        int y = WORLD_HEIGHT - 2;
-        for (; y >= 0; --y) {
-            if (game_block(game, x, y, z) == BLOCK_FIRE) break;
-        }
-        if (y < 0) continue;
-        /* Water next to fire puts it out; an open sky in rain puts it out
-           about half the time, so storms beat fires down without magic. */
-        int doused = raining && y > 0 &&
-                     game_block(game, x, y + 1, z) == BLOCK_AIR &&
-                     (h >> 8) % 2u == 0u;
-        for (int d = 0; d < 6 && !doused; ++d)
-            if (block_is_water(game_block(game, x + dirs[d][0], y + dirs[d][1],
-                                          z + dirs[d][2])))
-                doused = 1;
-        /* Eternal flame on netherrack: never burns out on its own. */
-        const int eternal =
-            y > 0 && game_block(game, x, y - 1, z) == BLOCK_NETHERRACK;
-        if ((doused || (!eternal && (h >> 24) % 5u == 0u))) {
-            if (game_set_block(game, x, y, z, BLOCK_AIR) == WORLD_ACCESS_OK) {
-                (void)game_set_meta(game, x, y, z, 0);
-                game->changed_blocks++;
-                game_mark_persistent_change(game);
+    uint32_t rng = (game->seed ^ (frame * 2654435761u) ^
+                    (game->changed_blocks * 40503u)) | 1u;
+    (void)fire_rng(&rng);
+    /* Discovery of unregistered flames. */
+    for (int k = 0; k < 2; ++k) {
+        const int x = px - 12 + fire_rand(&rng, 25);
+        const int z = pz - 12 + fire_rand(&rng, 25);
+        for (int y = WORLD_HEIGHT - 2; y >= 0; --y) {
+            if (game_block(game, x, y, z) == BLOCK_FIRE) {
+                world_sim_note_fire(x, y, z);
+                break;
             }
+        }
+    }
+    const int n = fire_registry_count;
+    if (n == 0) return;
+    const int visits = n < FIRE_VISITS_PER_BATCH ? n : FIRE_VISITS_PER_BATCH;
+    /* Round-robin: each flame is visited every `period` batches. It should
+       tick every FIRE_BATCHES_PER_TICK batches, so a visit ticks with chance
+       period/FIRE_BATCHES_PER_TICK (always, once the period reaches it). */
+    const int period = (n + FIRE_VISITS_PER_BATCH - 1) / FIRE_VISITS_PER_BATCH;
+    const int tick_num = period;
+    const int tick_den = FIRE_BATCHES_PER_TICK;
+    for (int v = 0; v < visits && fire_registry_count > 0; ++v) {
+        if (fire_registry_cursor >= fire_registry_count)
+            fire_registry_cursor = 0;
+        const FireCell c = fire_registry[fire_registry_cursor];
+        if (game_block(game, c.x, c.y, c.z) != BLOCK_FIRE) {
+            /* Stale: swap-remove, keep the cursor on the swapped-in entry. */
+            fire_registry[fire_registry_cursor] =
+                fire_registry[--fire_registry_count];
             continue;
         }
-        if ((h >> 16) % 2u != 0u) continue;
-        const int d = (int)((h >> 20) % 6u);
-        const int nx = x + dirs[d][0], ny = y + dirs[d][1], nz = z + dirs[d][2];
-        if (ny < 0 || ny >= WORLD_HEIGHT) continue;
-        const uint8_t target = game_block(game, nx, ny, nz);
-        if (!block_is_flammable(target)) continue;
-        if (game_set_block(game, nx, ny, nz, BLOCK_FIRE) == WORLD_ACCESS_OK) {
-            (void)game_set_meta(game, nx, ny, nz, 0);
-            game->changed_blocks++;
-            game_mark_persistent_change(game);
-        }
+        fire_registry_cursor++;
+        if (tick_num < tick_den && fire_rand(&rng, tick_den) >= tick_num)
+            continue;
+        fire_burn_one(game, c.x, c.y, c.z, &rng, raining);
     }
 }
 

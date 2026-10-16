@@ -100,15 +100,18 @@ precisa, porque ele nunca nasce na era.
 coloca e ele não gera mobs, nem há baú de masmorra). O resto do worldgen e dos
 biomas está sendo auditado na sessão paralela de desempenho e geração.
 
-**Mecânicas presentes, mas abaixo da era:**
+**Mecânicas presentes, mas abaixo da era** (passe de fidelidade em
+`docs/MECHANICS_PASS.md`; o que ficou aberto está lá):
 
-* O baú tem **18 slots**, e o da era tem 27 (54 no duplo). Mudar isso mexe no
-  formato de save e no layout do painel.
-* O pistão empurra **um** bloco, e o da era empurra até 12 em cadeia.
-* Areia e cascalho caindo não causam dano por esmagamento (a sufocação
-  existe), e a cama não tem a regra de "obstruída".
-* O fogo se espalha num passe limitado por lote, e não no tick por chunk da
-  era, então incêndio em floresta é mais lento.
+* O baú continua com **18 slots**, e o da era tem 27 (54 no duplo). Não foi
+  feito: o save grava o baú como memória bruta e ampliá-lo quebraria a leitura
+  de todo save existente; o motivo completo está no passe.
+* O pistão empurra **até 12** blocos em cadeia (feito).
+* Areia e cascalho que caem sobre a cabeça causam dano por esmagamento (feito,
+  regra do MineNano, não verificada contra o Beta), e a cama tem a regra de
+  "obstruída" (feito).
+* O fogo agora roda por registro de fogos vivos, com taxas de queima por
+  material e cadência de ~2 s (feito; custo medido no passe).
 * O kit inicial (20 terra + 8 tábuas) fica uma tábua abaixo de bancada +
   picareta de madeira. O playtest registra isso como decisão de design, não
   como defeito.

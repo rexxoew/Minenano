@@ -65,6 +65,8 @@
 /* The era's sleep refusal box around the player: 8 blocks out, 5 up/down. */
 #define BED_MONSTER_RADIUS 8.0f
 #define BED_MONSTER_HEIGHT 5.0f
+/* Most half-hearts one falling block can crush for (see docs/MECHANICS_PASS.md). */
+#define FALL_CRUSH_MAX 10
 /* Seconds a storm lightning strike lights the frame (Game.lightning_flash). */
 #define LIGHTNING_FLASH_SECONDS 0.3f
 /* Milk is a drink: Beta's only use for it was cake, which this game does not
@@ -927,6 +929,8 @@ enum {
     /* Bed at night with a hostile within 8 blocks: the era's "you may not
        rest now" refusal. The spawn still moves; only the sleep is denied. */
     STATUS_MONSTERS_NEARBY,
+    /* Bed at night with a solid block in the two cells above it. */
+    STATUS_BED_OBSTRUCTED,
     STATUS_COUNT
 };
 
@@ -998,6 +1002,7 @@ typedef struct {
 typedef struct {
     float x, y, z; /* centre of the falling cube */
     float vy;
+    float start_y; /* where the fall began, for the crush damage */
     uint8_t id;    /* BLOCK_SAND or BLOCK_GRAVEL */
     uint8_t alive;
 } FallingBlock;
@@ -1446,6 +1451,9 @@ void game_update(Game *game, uint32_t held, uint32_t pressed, float dt);
    chunk can never behave like air; setters reject writes there. */
 uint8_t game_block(const Game *game, int x, int y, int z);
 WorldAccess game_set_block(Game *game, int x, int y, int z, uint8_t id);
+/* Primes the TNT block at the cell (fire's touch); 0 when it is not TNT, is
+   already lit, or the fuse pool is full. */
+int game_ignite_tnt(Game *game, int x, int y, int z);
 WorldAccess game_set_meta(Game *game, int x, int y, int z, uint8_t value);
 /* Bumps the state revision, which is what marks the world as worth saving.
    Public because the deferred world simulation (world_sim.c) edits cells
