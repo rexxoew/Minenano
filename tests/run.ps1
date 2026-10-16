@@ -483,6 +483,10 @@ Add-Test 'test_worldgen_memo'
 # bedrock floor, cave lava, rare surface lava, trees per biome, desert and
 # cold ground.
 Add-Test 'test_worldgen_beta'
+# Monster dungeons (generator v11): deterministic placement, the room's oracle
+# and section agreement, the spawner's activation rules, dungeon loot, and the
+# chest record surviving a save and reload.
+Add-Test 'test_dungeons'
 Add-Test 'test_lod'
 # Chunk slicing equivalence: 4/8/16 slices byte-identical to one slice.
 Add-Test 'slice_equiv' -Arguments @((Join-Path $testDir 'slice_equiv.csv'))

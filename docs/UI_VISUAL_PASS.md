@@ -96,9 +96,9 @@ lã colorida como bloco (a lã tem uma cor só no pool de itens).
 **Mobs que faltam:** lobo (domesticável com osso) e lula. O Gigante não
 precisa, porque ele nunca nasce na era.
 
-**Mundo:** **masmorras** (o bloco de spawner existe, mas o gerador nunca o
-coloca e ele não gera mobs, nem há baú de masmorra). O resto do worldgen e dos
-biomas está sendo auditado na sessão paralela de desempenho e geração.
+**Mundo:** masmorras — feitas no gerador v11 (salas de pedregulho com spawner,
+mobs e baú de loot); ver `docs/DUNGEONS.md`. O resto do worldgen e dos biomas
+está sendo auditado na sessão paralela de desempenho e geração.
 
 **Mecânicas presentes, mas abaixo da era:**
 

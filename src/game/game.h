@@ -962,7 +962,9 @@ typedef struct {
 } FurnaceEntity;
 
 #define CHEST_SLOT_COUNT 18
-#define CHEST_ENTITY_LIMIT 16
+/* 48: dungeon chests join the village ones, and each opened chest keeps a
+   record for the life of the world. */
+#define CHEST_ENTITY_LIMIT 48
 /* A double chest is two adjacent chest blocks opened as one 36-slot grid:
    the targeted chest's 18 slots first, the neighbour's 18 second. Pairing is
    resolved at open time and never serialized: each half keeps its own
@@ -1664,6 +1666,11 @@ const char *game_catalog_name(int index);
 int game_catalog_index_of_block(uint8_t block);
 const FurnaceEntity *game_furnace_at(const Game *game, int x, int y, int z);
 const ChestEntity *game_get_chest_at(const Game *game, int x, int y, int z);
+/* Era loot for the dungeon chest at (x, y, z): 8 weighted rolls of items that
+   exist in this game, dropped into random empty slots. Pure in (seed, x, y,
+   z): the same chest always rolls the same contents. Clears `out` first. */
+void game_dungeon_loot(uint32_t seed, int x, int y, int z,
+                       InvSlot out[CHEST_SLOT_COUNT]);
 /* The chest currently open for storage (NULL when none). `chest_open` stores
    the chest's index+1; this is the one accessor the renderer reads. */
 const ChestEntity *game_open_chest(const Game *game);

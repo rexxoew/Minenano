@@ -455,6 +455,22 @@ zig cc -target x86_64-linux-gnu -O2 -Wall -Wextra \
   "$root/tests/test_worldgen_beta.c" "$root/src/game/worldgen.c" \
   -lm -o "$root/build/tests/test_worldgen_beta"
 "$root/build/tests/test_worldgen_beta"
+# Monster dungeons (generator v11): placement, room/oracle agreement, spawner
+# activation, dungeon loot and the chest record across a save. Private save dir.
+zig cc -target x86_64-linux-gnu -O2 -Wall -Wextra \
+  -I"$root/src/game" \
+  "$root/tests/test_dungeons.c" "$root/src/game/mobs.c" \
+  "$root/src/game/farming.c" "$root/src/game/world_sim.c" "$root/src/game/shapes.c" \
+  "$root/src/game/game.c" "$root/src/game/save.c" \
+  "$root/src/game/world.c" "$root/src/game/region_store.c" \
+  "$root/src/game/worldgen.c" "$root/src/game/lod.c" \
+  "$root/src/game/lod2.c" -lm \
+  -o "$root/build/tests/test_dungeons"
+rm -rf "$root/build/tests/dungeons-save"
+mkdir -p "$root/build/tests/dungeons-save"
+HOME="$root/build/tests" \
+MINENANO_SAVE_DIR="$root/build/tests/dungeons-save" \
+"$root/build/tests/test_dungeons"
 # test_worldgen_integrity shares this build line: it needs the generator, the
 # world cache and the LOD1 derivation, and nothing else. Deep gates: slow
 # whole-world and LOD sweeps, skipped by the fast default.

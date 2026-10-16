@@ -231,8 +231,48 @@ static int find_lava_pocket(const Game *game, int *out_x, int *out_y,
     return 0;
 }
 
+/* The first monster dungeon whose spawner sits away from the world edge, from
+   the generator alone (no streaming needed to find it). */
+static int find_dungeon(uint32_t seed, int *out_x, int *out_y, int *out_z) {
+    for (int cz = 4; cz < WORLD_CHUNKS_Z - 4; ++cz) {
+        for (int cx = 4; cx < WORLD_CHUNKS_X - 4; ++cx) {
+            int spawns[8][3];
+            const int n = worldgen_dungeon_spawners_in_chunk(
+                seed, MINENANO_WORLDGEN_VERSION, cx, cz, spawns, 8);
+            for (int i = 0; i < n; ++i) {
+                *out_x = spawns[i][0];
+                *out_y = spawns[i][1];
+                *out_z = spawns[i][2];
+                return 1;
+            }
+        }
+    }
+    return 0;
+}
+
 int preview_setup_scene(Game *game, const char *name) {
     if (!name) return 0;
+
+    if (strcmp(name, "dungeon") == 0) {
+        /* A monster dungeon: the camera stands inside the room, a block off its
+           spawner's corner, and looks diagonally at the spawner. The room is dug into rock with
+           no light of its own, so a torch stands on the floor beside the
+           camera: the frame reads the cobblestone shell, the spawner and the
+           wall chests, not a black box. */
+        int sx = 0, sy = 0, sz = 0;
+        if (!find_dungeon(game->seed, &sx, &sy, &sz)) {
+            fputs("no dungeon found for the dungeon scene\n", stderr);
+            return -1;
+        }
+        /* (sx-1, sz-1) and (sx-1, sz+1) are interior cells no wall chest can
+           take (chests sit on the ring, at least two blocks from the centre),
+           so neither the camera nor the torch replaces one. */
+        place(game, (float)(sx - 1) + 0.5f, (float)sy, (float)(sz - 1) + 0.5f,
+              atan2f(1.0f, 1.0f), -0.25f);
+        if (!recenter_caches(game)) return -2;
+        (void)game_set_block(game, sx - 1, sy, sz + 1, BLOCK_TORCH);
+        return 1;
+    }
 
     if (strcmp(name, "deep-cave") == 0) {
         /* The bottom of the caves: lava floors at y <= 10, the era's

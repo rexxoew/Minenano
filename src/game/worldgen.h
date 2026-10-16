@@ -59,8 +59,13 @@
    tree, with the era's species mix (forest birch 1 in 5, big oaks, no
    acacia or bushes); dead bushes only in the desert, ~2 per chunk. Layout
    hashes stay frozen at 6, so no surviving tree or structure moves. Older
-   worlds are refused, as with every terrain change. */
-#define MINENANO_WORLDGEN_VERSION 10u
+   worlds are refused, as with every terrain change.
+
+   Version 11 adds the era's monster dungeons over version 10: cobblestone rooms
+   dug into rock beside caves, a monster spawner in the middle and one or two
+   chests on the walls (8 tries per chunk, see docs/DUNGEONS.md). Replaces the
+   old torch-lit empty shell. Older worlds are refused. */
+#define MINENANO_WORLDGEN_VERSION 11u
 
 /* Nether generation version: a separate lineage from the overworld's, so
    region records stamped (nether-seed, 110) never collide with overworld
@@ -204,5 +209,17 @@ size_t worldgen_features_for_chunk(uint32_t seed, uint32_t version,
 /* Bounding span in blocks for one feature type (used by the tree and ground
    cover rules to stay out of a footprint). */
 int worldgen_feature_span(uint8_t type);
+
+/* Monster dungeons (generator v11). Spawner centres of the dungeons whose
+   centre lies inside the chunk: out[i] = {x, y, z} of the spawner block.
+   Returns the count (<= max, at most 8). Pure in (seed, version, chunk). */
+int worldgen_dungeon_spawners_in_chunk(uint32_t seed, uint32_t version,
+                                       int chunk_x, int chunk_z,
+                                       int out[][3], int max);
+
+/* 1 when (x, y, z) is the cell of a dungeon chest the generator places. The
+   game fills such a chest with era loot the first time it is opened. */
+int worldgen_dungeon_chest_at(uint32_t seed, uint32_t version, int x, int y,
+                              int z);
 
 #endif

@@ -1,4 +1,5 @@
-/* Beta 1.7.3 terrain-rule gate (generator v10).
+/* Beta 1.7.3 terrain-rule gate (generator v10 rules; v11 leaves them alone
+ * and adds dungeons, which this file does not measure).
  *
  * Generates whole chunk columns over a spread of the map for several seeds
  * and checks the rules v10 aligned with Beta 1.7.3's generator, as measured
