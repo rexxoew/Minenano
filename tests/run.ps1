@@ -495,6 +495,23 @@ $env:MINENANO_SAVE_DIR = $feelSave
 $feelCode = $LASTEXITCODE
 $env:MINENANO_SAVE_DIR = $prevFeelDir
 if ($feelCode -ne 0) { throw "Feel-pass checks failed (exit $feelCode)." }
+# Plant growth: saplings become oaks, cane and cactus climb to three,
+# bonemeal fertilizes — direct rules and through game_update.
+$plantExe = Join-Path $testDir 'test_plant_growth.exe'
+Invoke-Zig cc -target x86_64-windows-gnu -O2 -Wall -Wextra `
+    -I (Join-Path $root 'src\game') `
+    (Join-Path $root 'tests\test_plant_growth.c') `
+    -L $testDir -lminenano -lm -o $plantExe
+if ($LASTEXITCODE -ne 0) { throw 'Plant-growth test build failed.' }
+$plantSave = Join-Path $testDir 'plant-save'
+try { Remove-Item -Recurse -Force $plantSave -ErrorAction SilentlyContinue } catch { }
+New-Item -ItemType Directory -Force -Path $plantSave | Out-Null
+$prevPlantDir = $env:MINENANO_SAVE_DIR
+$env:MINENANO_SAVE_DIR = $plantSave
+& $plantExe
+$plantCode = $LASTEXITCODE
+$env:MINENANO_SAVE_DIR = $prevPlantDir
+if ($plantCode -ne 0) { throw "Plant-growth checks failed (exit $plantCode)." }
 # Nether crossing: portal ignition, 8:1 travel both ways, arrival
 # ring, dimension persistence across save/load. Private save
 # directory like the survival pass above.

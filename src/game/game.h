@@ -1269,6 +1269,13 @@ typedef struct Game {
        starts clear, like a fresh morning. */
     uint8_t weather;
     float weather_timer;
+    /* Plant growth clock (world_sim.c): the anim_time already turned into
+       growth samples, and a serial that hashes each sample's column, so
+       saplings and stalks age per second of play rather than per frame —
+       the same pace at 15 FPS on the panel as at 60 on the host. Transient:
+       a load restarts both, which costs at most one batch of samples. */
+    float growth_mark;
+    uint32_t growth_serial;
     float autosave_timer;
     /* Animation clock (seconds since world creation). Transient, never
        serialized: save.c writes explicit manifest fields and never touches it.

@@ -8051,6 +8051,23 @@ static int dye_wool_target(Game *game, uint8_t hand_item) {
     return 1;
 }
 
+/* Bonemeal in hand on a sapling, a crop or a lawn: the era's fertilizer
+   (world_sim_fertilize owns what each target does). One dose per press. */
+static int use_bonemeal(Game *game, uint8_t hand_item) {
+    if (hand_item != ITEM_BONEMEAL) return 0;
+    int hx, hy, hz, lx, ly, lz;
+    if (!game_ray_target(game, &hx, &hy, &hz, &lx, &ly, &lz)) return 0;
+    if (!world_sim_fertilize(game, hx, hy, hz,
+                             block_drop_roll(game, hx, hy, hz)))
+        return 0;
+    if (game->game_mode == GAME_MODE_SURVIVAL)
+        (void)game_inv_remove(game, RECIPE_MATERIAL, hand_item, 1);
+    game_sync_hand(game);
+    emit_break_particles(game, BLOCK_LEAVES, hx, hy, hz, 4);
+    game_audio(MINENANO_SOUND_PLACE);
+    return 1;
+}
+
 /* Flint and steel: lights the aimed cell on fire, or the portal when
    the strike lands inside obsidian (try_portal_ignite runs first).
    One spark per press; the spark spends one steel. */
@@ -8908,6 +8925,10 @@ static void game_update_actions(Game *game, uint32_t held, uint32_t pressed,
                    dye_wool_target(game, game_held_material(game))) {
             game->held_swing = 1.0f;
             game->place_cooldown = PLACE_REPEAT;
+        } else if ((pressed & INPUT_PLACE) &&
+                   use_bonemeal(game, game_held_material(game))) {
+            game->held_swing = 1.0f;
+            game->place_cooldown = PLACE_REPEAT;
         } else {
         /* A bow or a bucket in the hand owns this button: a material cannot
            place a block, so the press is the item's own use. */
@@ -9200,10 +9221,13 @@ static void farm_tick(Game *game) {
                 if (world_get_meta(game->world, x, y, z, &meta) !=
                     WORLD_ACCESS_OK)
                     break;
-                /* No growth in the dark: the era wants light 9 and up. */
-                uint8_t lamp = 0;
-                if (world_get_light(game->world, x, y, z, &lamp) !=
-                    WORLD_ACCESS_OK)
+                /* No growth in the dark: the era wants light 9 and up. With
+                   the LIGHTING option off there is no volume to read, and a
+                   render setting must not freeze the field: count it lit. */
+                uint8_t lamp = 0xF0u;
+                if (world_lighting_enabled(game->world) &&
+                    world_get_light(game->world, x, y, z, &lamp) !=
+                        WORLD_ACCESS_OK)
                     break;
                 const int sky = (lamp >> 4) & 15;
                 const int blk = lamp & 15;

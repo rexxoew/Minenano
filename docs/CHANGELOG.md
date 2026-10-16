@@ -1,5 +1,21 @@
 # Changelog
 
+## Passe de mundo vivo — plantas, tempestades e mineração (2026-10-15)
+
+- **Plantas crescem.** A muda caía das folhas mas nunca virava árvore, e a
+  cana e o cacto nunca subiam: num mapa finito, a madeira acabava. Agora a
+  muda (luz 9+, duas etapas na meta como na era) vira o carvalho do Beta —
+  tronco 4–6, duas camadas largas com cantos no cara-ou-coroa, topo em cruz,
+  e a grama sob o tronco vira terra; cana e cacto sobem um bloco por vez até
+  3. A amostragem é por **segundo de jogo** (120 amostras/s no anel de 49×49
+  em volta do jogador, ≈ uma visita por coluna a cada 20 s, o período do
+  random tick da era), não por frame, então o ritmo no aparelho a 15 FPS é o
+  mesmo do host a 60. **Farinha de osso** agora aduba: muda vira árvore na
+  hora (gasta mesmo bloqueada, como na era), trigo amadurece e grama brota
+  capim e flores em volta. Bug junto: com a opção LIGHTING desligada não
+  havia volume de luz para ler e **o trigo nunca crescia**; plantas agora
+  contam como iluminadas nesse caso. Prova: `tests/test_plant_growth.c`.
+
 ## Passe de sensação clássica — som, câmera, física, dificuldade e voo (2026-10-15)
 
 Primeiro lote da direção de produto "sentir como Minecraft clássico", atacando
