@@ -35,10 +35,10 @@
   cap, worlds cannot be renamed or copied after creation, and the list shows
   no play time or last-played date (the handheld has no reliable clock).
   The **Survival/Creative** mode is chosen per world at creation (creative is
-  invincible, breaks in one hit and places for free); creative has no flight
-  and no separate item picker: it reuses the same inventory list, just
-  without the stock filter. The startup menu has no animated background or
-  music.
+  invincible, breaks in one hit, places for free and flies — double-tap jump,
+  jump rises, sneak sinks, landing ends it). Creative has no separate item
+  picker: it reuses the same inventory list, just without the stock filter.
+  The startup menu has no animated background or music.
 * The world is a **finite 864x864x128 map** (54x54 chunk columns, 4x4 region
   files) with a bounded 5x5 column cache (about 1.56 MiB of block/metadata).
   Streaming advances at most one 16^3 section per loop step; there is no
@@ -207,14 +207,14 @@
    buffer: five rays vote (feet/mid/head plus one per shoulder) and any clear
    sample draws the whole mob, so a mob half behind a wall still draws whole.
    Audio is
-   **off by default**: the driver is a best-effort mono 8-bit 16 kHz path on
-   `/dev/dsp` behind a SOUND toggle (settings v6), playing deterministic
-   harmonic-plus-noise voices baked at open (30 events, ten of them mob
-   voices: oink, moo, baa, cluck, groan, rattle, chitter, wail, grunt,
-   squish), and a silent
-   driver was
-   chosen over the always-on square-wave beeper, which is not the target sound
-   either. Events (break, place, step, hurt, craft, pickup) are centralised and
+   **on by default** (settings v7): the driver configures `/dev/dsp` through
+   the OSS ioctls (format, channels, rate — any rate the device answers is
+   honoured by a 16.16 resampling step), mixes up to 8 voices of
+   deterministic harmonic-plus-noise bakes (30 events; footsteps and digging
+   are noise-led per material, and ten are mob voices: oink, moo, baa, cluck,
+   groan, rattle, chitter, wail, grunt, squish) and keeps ~100 ms queued,
+   pumped once per frame. Device playback itself is still NOT VERIFIED on an
+   RG Nano. Events (break, place, step, hurt, craft, pickup) are centralised and
    cost ~1 ns while off (docs/SYSTEM_COST_REPORT.md). On a 240x240 screen the
    only feedback for
    break and place used to be the pixels, and

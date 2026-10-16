@@ -187,6 +187,9 @@ typedef struct {
     /* Nether roster when set (the game mirrors game->dimension here):
        pigmen and ghasts instead of the overworld tables. Session state. */
     uint8_t nether;
+    /* PEACEFUL difficulty when set (mirrored by the game every frame):
+       hostiles never spawn and any live one vanishes, as in the era. */
+    uint8_t peaceful;
 } MobPool;
 
 /* 1 = solid (blocks movement); 0 = passable (air/plants/water);

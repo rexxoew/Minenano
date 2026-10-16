@@ -272,21 +272,30 @@ static void audio_fill_all(void) {
     s_filled = 1;
     audio_fill_voice(s_break, BREAK_SAMPLES, 160u, 46, 55, 85, 65);
     audio_fill_voice(s_place, PLACE_SAMPLES, 880u, 44, 40, 100, 60);
-    audio_fill_voice(s_step, STEP_SAMPLES, 180u, 42, 45, 90, 70);
+    /* The generic step is a soft scuff (a low knock under a little grit),
+       not a beep: footsteps are the most frequent sound in the game. */
+    audio_fill_voice(s_step, STEP_SAMPLES, 170u, 24, 35, 90, 75);
+    audio_add_noise(s_step, STEP_SAMPLES, 26, 0.30f, 85);
     audio_fill_voice(s_hurt, HURT_SAMPLES, 140u, 50, 50, 65, 55);
     audio_fill_voice(s_craft, CRAFT_TONE_A, 523u, 44, 45, 100, 45);
     audio_fill_voice(s_craft + CRAFT_TONE_A, CRAFT_TONE_B, 784u, 44, 45, 100, 45);
     audio_fill_voice(s_pickup, PICKUP_SAMPLES, 1320u, 40, 50, 150, 60);
-    /* Material variants: stone cracks lowest, timber thuds mid, sand hisses
-       high and dry, foliage rustles highest. */
-    audio_fill_voice(s_break_stone, BREAK_SAMPLES, 110u, 50, 60, 80, 60);
-    audio_fill_voice(s_break_wood, BREAK_SAMPLES, 240u, 46, 50, 85, 60);
-    audio_fill_voice(s_break_sand, BREAK_SAMPLES, 620u, 34, 30, 90, 75);
-    audio_fill_voice(s_break_grass, BREAK_SAMPLES, 900u, 32, 35, 95, 75);
-    audio_fill_voice(s_step_stone, STEP_SAMPLES, 150u, 42, 50, 90, 70);
-    audio_fill_voice(s_step_wood, STEP_SAMPLES, 300u, 42, 50, 90, 70);
-    audio_fill_voice(s_step_sand, STEP_SAMPLES, 560u, 34, 30, 90, 75);
-    audio_fill_voice(s_step_grass, STEP_SAMPLES, 780u, 32, 35, 95, 75);
+    /* Material variants. The era's dig and step sounds are textured noise,
+       not notes, so these are noise-led: stone is a gritty crack over a low
+       knock, timber a hollow thunk with a little splinter, sand a dry hiss
+       and foliage a bright rustle. Tones alone read as a beeper. */
+    audio_fill_voice(s_break_stone, BREAK_SAMPLES, 110u, 26, 60, 80, 70);
+    audio_add_noise(s_break_stone, BREAK_SAMPLES, 42, 0.35f, 85);
+    audio_fill_voice(s_break_wood, BREAK_SAMPLES, 230u, 36, 40, 80, 75);
+    audio_add_noise(s_break_wood, BREAK_SAMPLES, 22, 0.12f, 85);
+    audio_fill_noise(s_break_sand, BREAK_SAMPLES, 46, 0.55f, 70, 0);
+    audio_fill_noise(s_break_grass, BREAK_SAMPLES, 42, 0.78f, 80, 0);
+    audio_fill_voice(s_step_stone, STEP_SAMPLES, 140u, 20, 50, 85, 80);
+    audio_add_noise(s_step_stone, STEP_SAMPLES, 32, 0.40f, 85);
+    audio_fill_voice(s_step_wood, STEP_SAMPLES, 280u, 30, 40, 85, 80);
+    audio_add_noise(s_step_wood, STEP_SAMPLES, 16, 0.15f, 85);
+    audio_fill_noise(s_step_sand, STEP_SAMPLES, 36, 0.60f, 75, 0);
+    audio_fill_noise(s_step_grass, STEP_SAMPLES, 32, 0.80f, 80, 0);
     /* Blast: a falling low tone with a rumble burst over it. Bowstring: a
        sharp falling twang. Struck mob: a lower, duller hurt than the
        player's own. */
@@ -322,38 +331,196 @@ static void audio_fill_all(void) {
     audio_add_noise(s_slime, SLIME_SAMPLES, 16, 0.12f, 80);
 }
 
+/* ------------------------------------------------------------------------- */
+/* Voice mixer                                                               */
+/* ------------------------------------------------------------------------- */
+/* Events start voices; the frame loop pumps the mix into the device. Before
+   the mixer every event was its own write(), so a footstep queued behind a
+   break played after it instead of with it, and a burst of events stacked a
+   second of latency into the driver. Mixing overlaps them the way the era's
+   sound engine does and keeps the queue short and steady.
+   Positions are 16.16 fixed point so a device that refuses 16 kHz (OSS
+   emulation that only offers 44.1/48 kHz) still plays at the right pitch:
+   the step is the baked rate over the device rate. */
+#define AUDIO_VOICE_LIMIT 8
+
+typedef struct {
+    const unsigned char *data;
+    int len;
+    uint32_t pos;   /* 16.16 */
+    int vol;        /* 0-256 */
+} AudioVoice;
+
+static AudioVoice s_voices[AUDIO_VOICE_LIMIT];
+static uint32_t s_mix_step = 1u << 16;
+
+static void audio_voice_start(int sound, unsigned vol) {
+    if (sound < 0 || sound >= MINENANO_SOUND_COUNT || vol == 0u) return;
+    audio_fill_all();
+    int pick = -1;
+    /* A free voice first; otherwise steal the one nearest its end, which is
+       the one the ear will miss least. */
+    uint32_t best_left = 0xffffffffu;
+    for (int i = 0; i < AUDIO_VOICE_LIMIT; ++i) {
+        const AudioVoice *v = &s_voices[i];
+        if (!v->data) {
+            pick = i;
+            break;
+        }
+        const uint32_t end = (uint32_t)v->len << 16;
+        const uint32_t left = end > v->pos ? end - v->pos : 0u;
+        if (left < best_left) {
+            best_left = left;
+            pick = i;
+        }
+    }
+    AudioVoice *v = &s_voices[pick];
+    v->data = s_buffers[sound];
+    v->len = s_lengths[sound];
+    v->pos = 0;
+    v->vol = vol >= 255u ? 256 : (int)vol;
+}
+
+/* Mixes n mono samples into out as signed levels (-127..127). Returns the
+   number of voices that were live when the call began. A soft knee above
+   96 keeps a pile-up (explosion + hurt + break) from hard-clipping. */
+static int audio_mix_levels(int *out, int n) {
+    int live = 0;
+    for (int i = 0; i < n; ++i) out[i] = 0;
+    for (int k = 0; k < AUDIO_VOICE_LIMIT; ++k) {
+        AudioVoice *v = &s_voices[k];
+        if (!v->data) continue;
+        ++live;
+        const uint32_t end = (uint32_t)v->len << 16;
+        for (int i = 0; i < n && v->pos < end; ++i) {
+            const int s = (int)v->data[v->pos >> 16] - 128;
+            out[i] += (s * v->vol) >> 8;
+            v->pos += s_mix_step;
+        }
+        if (v->pos >= end) v->data = 0;
+    }
+    for (int i = 0; i < n; ++i) {
+        int s = out[i];
+        const int mag = s < 0 ? -s : s;
+        if (mag > 96) {
+            int knee = 96 + (mag - 96) / 3;
+            if (knee > 127) knee = 127;
+            s = s < 0 ? -knee : knee;
+        }
+        out[i] = s;
+    }
+    return live;
+}
+
 #endif /* defined(__linux__) || defined(MINENANO_TESTING) */
 
 #if defined(__linux__)
 
 #include <fcntl.h>
+#include <sys/ioctl.h>
+#include <sys/soundcard.h>
 #include <unistd.h>
 
 static int s_fd = -1;
 static int s_probed = 0;
 static int s_enabled = 0;
+/* Negotiated output: OSS opens at 8 kHz U8 mono unless told otherwise, which
+   is why the unconfigured driver played every voice an octave low and twice
+   as long. The ioctls ask for the baked format; whatever the device answers
+   is what the mixer then writes. */
+static int s_rate = MINENANO_AUDIO_RATE;
+static int s_s16 = 0;
+static int s_stereo = 0;
+/* 1 when GETOSPACE works and the frame loop paces the queue; 0 falls back to
+   the old direct write per event (still mixed one event at a time). */
+static int s_paced = 0;
+
+/* Queue the pump keeps in the device, in device frames. ~100 ms covers a
+   15 FPS frame with margin, so a slow frame never underruns into a click,
+   while a new event still starts within about one frame of being raised. */
+static int audio_target_frames(void) { return s_rate / 10; }
+#define AUDIO_PUMP_MAX 4096
 
 static void audio_open(void) {
     if (s_fd >= 0) return;
     const int fd = open("/dev/dsp", O_WRONLY | O_NONBLOCK | O_CLOEXEC);
     if (fd < 0) return;
     audio_fill_all();
+    /* 8 fragments of 1 KiB: a short hardware queue (the pump never fills
+       more than ~100 ms of it anyway). Must precede the format calls. */
+    int frag = (8 << 16) | 10;
+    (void)ioctl(fd, SNDCTL_DSP_SETFRAGMENT, &frag);
+    int fmt = AFMT_U8;
+    if (ioctl(fd, SNDCTL_DSP_SETFMT, &fmt) < 0) fmt = AFMT_U8;
+    if (fmt != AFMT_U8) {
+        fmt = AFMT_S16_LE;
+        if (ioctl(fd, SNDCTL_DSP_SETFMT, &fmt) < 0 || fmt != AFMT_S16_LE) {
+            close(fd);
+            return;
+        }
+    }
+    s_s16 = fmt == AFMT_S16_LE;
+    int channels = 1;
+    if (ioctl(fd, SNDCTL_DSP_CHANNELS, &channels) < 0) channels = 1;
+    s_stereo = channels == 2;
+    if (channels != 1 && channels != 2) {
+        close(fd);
+        return;
+    }
+    int rate = MINENANO_AUDIO_RATE;
+    if (ioctl(fd, SNDCTL_DSP_SPEED, &rate) < 0 || rate < 4000 ||
+        rate > 192000)
+        rate = 8000;   /* OSS's documented default when SPEED is refused */
+    s_rate = rate;
+    s_mix_step = (uint32_t)(((uint64_t)MINENANO_AUDIO_RATE << 16) /
+                            (uint64_t)rate);
+    audio_buf_info info;
+    s_paced = ioctl(fd, SNDCTL_DSP_GETOSPACE, &info) == 0 &&
+              info.fragsize > 0 && info.fragstotal > 0;
+    for (int i = 0; i < AUDIO_VOICE_LIMIT; ++i) s_voices[i].data = 0;
     s_fd = fd;
 }
 
 static void audio_close(void) {
     if (s_fd >= 0) close(s_fd);
     s_fd = -1;
+    for (int i = 0; i < AUDIO_VOICE_LIMIT; ++i) s_voices[i].data = 0;
+}
+
+/* Mixes `frames` device frames and writes them. Short writes are dropped
+   like every other best-effort path here: the next pump re-measures. */
+static void audio_write_mix(int frames) {
+    static int levels[AUDIO_PUMP_MAX];
+    static unsigned char bytes[AUDIO_PUMP_MAX * 4];
+    if (frames > AUDIO_PUMP_MAX) frames = AUDIO_PUMP_MAX;
+    if (frames <= 0) return;
+    (void)audio_mix_levels(levels, frames);
+    const int per = (s_s16 ? 2 : 1) * (s_stereo ? 2 : 1);
+    int o = 0;
+    for (int i = 0; i < frames; ++i) {
+        for (int c = 0; c < (s_stereo ? 2 : 1); ++c) {
+            if (s_s16) {
+                const int v = levels[i] * 256;
+                bytes[o++] = (unsigned char)(v & 0xff);
+                bytes[o++] = (unsigned char)((v >> 8) & 0xff);
+            } else {
+                bytes[o++] = (unsigned char)(128 + levels[i]);
+            }
+        }
+    }
+    (void)write(s_fd, bytes, (size_t)(frames * per));
 }
 
 void minenano_audio_init(void) {
     if (s_probed) return;
     s_probed = 1;
-    /* Silent by default: the device is only opened through set_enabled, so
-       a fresh boot never bleeps before the player opts in. */
+    /* The device is only opened through set_enabled: init alone never
+       touches /dev/dsp, so the setting (on by default since the mixer
+       landed) is what decides. */
 }
 
 void minenano_audio_set_enabled(int enabled) {
+    if ((enabled ? 1 : 0) == s_enabled && (!enabled || s_fd >= 0)) return;
     s_enabled = enabled ? 1 : 0;
     if (s_enabled) audio_open();
     else audio_close();
@@ -361,32 +528,40 @@ void minenano_audio_set_enabled(int enabled) {
 
 void minenano_audio_shutdown(void) {
     audio_close();
+    s_enabled = 0;
+}
+
+/* Same event at reduced volume (0-255, 255 = full): the distance model. */
+void minenano_audio_event_vol(int sound, unsigned vol) {
+    if (s_fd < 0 || sound < 0 || sound >= MINENANO_SOUND_COUNT) return;
+    if (vol == 0u) return;
+    audio_voice_start(sound, vol);
+    /* Unpaced fallback: no queue measurement, so flush this voice now the
+       way the driver always did. */
+    if (!s_paced) {
+        const int frames =
+            (int)(((uint64_t)s_lengths[sound] << 16) / s_mix_step);
+        audio_write_mix(frames);
+    }
 }
 
 void minenano_audio_event(int sound) {
-    if (s_fd < 0 || sound < 0 || sound >= MINENANO_SOUND_COUNT) return;
-    (void)write(s_fd, s_buffers[sound], (size_t)s_lengths[sound]);
+    minenano_audio_event_vol(sound, 255u);
 }
 
-/* Same event at reduced volume (0-255, 255 = full): the distance model.
-   Scales the baked buffer into a stack temp, so no per-volume storage and
-   no change to the tables above. Best-effort like the rest: short writes
-   are ignored, exactly as minenano_audio_event already does. */
-void minenano_audio_event_vol(int sound, unsigned vol) {
-    if (s_fd < 0 || sound < 0 || sound >= MINENANO_SOUND_COUNT) return;
-    if (vol >= 255u) {
-        minenano_audio_event(sound);
-        return;
-    }
-    if (vol == 0u) return;
-    unsigned char tmp[AUDIO_VOICE_SCRATCH];
-    const int n = s_lengths[sound];
-    if (n > (int)sizeof(tmp)) return;
-    for (int i = 0; i < n; ++i) {
-        const int centered = (int)s_buffers[sound][i] - 128;
-        tmp[i] = (unsigned char)(128 + centered * (int)vol / 255);
-    }
-    (void)write(s_fd, tmp, (size_t)n);
+/* Once per frame: top the device queue back up to the target with the live
+   mix (silence when nothing plays, so the latency stays constant). */
+void minenano_audio_pump(void) {
+    if (s_fd < 0 || !s_paced) return;
+    audio_buf_info info;
+    if (ioctl(s_fd, SNDCTL_DSP_GETOSPACE, &info) < 0) return;
+    const int frame_bytes = (s_s16 ? 2 : 1) * (s_stereo ? 2 : 1);
+    const int queued =
+        (info.fragstotal * info.fragsize - info.bytes) / frame_bytes;
+    int want = audio_target_frames() - queued;
+    const int room = info.bytes / frame_bytes;
+    if (want > room) want = room;
+    audio_write_mix(want);
 }
 
 int minenano_audio_available(void) {
@@ -403,6 +578,7 @@ void minenano_audio_event_vol(int sound, unsigned vol) {
     (void)sound;
     (void)vol;
 }
+void minenano_audio_pump(void) {}
 int minenano_audio_available(void) { return 0; }
 
 #endif
@@ -429,6 +605,19 @@ const unsigned char *minenano_audio_test_data(int sound) {
     if (sound < 0 || sound >= MINENANO_SOUND_COUNT) return 0;
     audio_fill_all();
     return s_buffers[sound];
+}
+
+/* The mixer without a device: start a voice and pull levels out of it. */
+void minenano_audio_test_start(int sound, unsigned vol) {
+    audio_voice_start(sound, vol);
+}
+
+int minenano_audio_test_mix(int *levels, int n) {
+    return audio_mix_levels(levels, n);
+}
+
+int minenano_audio_test_voice_limit(void) {
+    return AUDIO_VOICE_LIMIT;
 }
 
 #endif

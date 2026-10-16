@@ -1274,18 +1274,19 @@ int game_save_settings(const Game *game) {
     char temp[PATH_LIMIT + 8];
     const int temp_length = snprintf(temp, sizeof(temp), "%s.tmp", settings_path);
     if (temp_length < 0 || (size_t)temp_length >= sizeof(temp)) return 0;
-    const uint8_t payload[8] = {
+    const uint8_t payload[9] = {
         game->settings.invert_pitch, game->settings.invert_x,
         game->settings.sensitivity, game->settings.render_size,
         game->settings.fps_limit, game->settings.render_dist,
         game->settings.lighting ? 1 : 0,
-        game->settings.sound ? 1 : 0};
+        game->settings.sound ? 1 : 0,
+        game->settings.difficulty};
     FILE *file = fopen(temp, "wb");
     if (!file) return 0;
     const char magic[8] = {'M','N','C','F','G','S','E','T'};
     const uint32_t hash = checksum(payload, sizeof(payload));
     const int ok = write_bytes(file, magic, sizeof(magic)) &&
-        write_u32(file, 6) && write_bytes(file, payload, sizeof(payload)) &&
+        write_u32(file, 7) && write_bytes(file, payload, sizeof(payload)) &&
         write_u32(file, hash) && sync_file(file);
     if (fclose(file) != 0 || !ok) {
         (void)remove(temp);
@@ -1303,9 +1304,11 @@ int game_load_settings(Game *game) {
     /* Defaults first: lighting ships on, the device can turn it off from
        either settings menu. A missing or unreadable settings file therefore
        leaves the game fully lit rather than dark by accident. Sound ships
-       off (silent by default); only a v6 file can turn it on. */
+       on since the driver mixes and configures the device; a file that
+       stored the bit keeps the player's choice. */
     game->settings.lighting = 1;
-    game->settings.sound = 0;
+    game->settings.sound = 1;
+    game->settings.difficulty = DIFFICULTY_NORMAL;
     game->settings.render_dist = RENDER_DIST_NORMAL;
     char world_path[PATH_LIMIT], settings_path[PATH_LIMIT];
     if (!resolve_paths(world_path, sizeof(world_path), settings_path,
@@ -1320,7 +1323,7 @@ int game_load_settings(Game *game) {
     }
     char magic[8];
     uint32_t version = 0, hash = 0;
-    uint8_t payload[8];
+    uint8_t payload[9];
     memset(payload, 0, sizeof(payload));
     if (!read_bytes(file, magic, sizeof(magic)) ||
         !read_u32(file, &version)) {
@@ -1332,14 +1335,17 @@ int game_load_settings(Game *game) {
        lighting, v4 adds an obsolete CPU clock preference, v5 removes it, and
        v6 appends the sound bit. A v4 payload is still checksummed/read as
        eight bytes, but its final byte is deliberately ignored; writing v6
-       keeps the eight supported fields. Files before v6 have no sound byte
-       and stay silent by default. */
+       keeps the eight supported fields. v7 appends the difficulty byte.
+       Files before v7 come back with sound ON: the bit they stored was
+       written while the driver played unconfigured (an octave low) and off
+       by default, so it says nothing about the mixed driver. */
     const size_t payload_size = version == 1 ? 5u
                                 : version == 2 ? 6u
                                 : version == 3 ? 7u
-                                : version == 4 ? sizeof(payload)
+                                : version == 4 ? 8u
                                 : version == 5 ? 7u
-                                : version == 6 ? sizeof(payload) : 0u;
+                                : version == 6 ? 8u
+                                : version == 7 ? 9u : 0u;
     const int ok = payload_size != 0 &&
         read_bytes(file, payload, payload_size) &&
         read_u32(file, &hash);
@@ -1360,9 +1366,13 @@ int game_load_settings(Game *game) {
         game->settings.render_dist =
             payload[5] < RENDER_DIST_COUNT ? payload[5] : RENDER_DIST_NORMAL;
     if (payload_size >= 7) game->settings.lighting = payload[6] ? 1 : 0;
-    /* Only v6 owns the eighth byte: v4's eighth byte was the removed CPU
-       clock preference and must never become sound. */
-    if (version == 6) game->settings.sound = payload[7] ? 1 : 0;
+    /* v4's eighth byte was the removed CPU clock preference and must never
+       become sound; v6's sound bit is superseded (see above). */
+    if (version >= 7) {
+        game->settings.sound = payload[7] ? 1 : 0;
+        game->settings.difficulty =
+            payload[8] < DIFFICULTY_COUNT ? payload[8] : DIFFICULTY_NORMAL;
+    }
     game_apply_lighting(game);
     return 1;
 }

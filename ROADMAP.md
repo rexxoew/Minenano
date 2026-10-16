@@ -84,8 +84,9 @@ calls, captures in `build/tests/playtest/`:
   regenerates.
 - A chest is storage (18 slots, cursor over chest + pool, 16 persisted per
   world) and a bed sleeps through to dawn and anchors the respawn. Audio is
-  still a best-effort square-wave beeper on /dev/dsp (break, place, step, hurt,
-  craft), silent when the device has no DSP.
+  on by default: an 8-voice mixer over a configured /dev/dsp (20 baked
+  events, noise-led footsteps and digging per material), silent when the
+  device has no DSP.
 - The world comes up in ~354 streaming units (5.9 s on the host) behind a
   loading screen with real progress. The "94–125 ms edit frame" this line used
   to quote is retired: it came from a pre-A1 measurement with a 15.6 ms

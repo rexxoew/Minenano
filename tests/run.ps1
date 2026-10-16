@@ -477,6 +477,24 @@ $env:MINENANO_SAVE_DIR = $survivalSave
 $survivalCode = $LASTEXITCODE
 $env:MINENANO_SAVE_DIR = $prevSurvivalDir
 if ($survivalCode -ne 0) { throw "Survival-pass checks failed (exit $survivalCode)." }
+# Feel pass: Beta-paced jump and fall, look acceleration, the four
+# difficulties (damage scaling, peaceful regen and despawn) and creative
+# flight. Private save directory like the survival pass above.
+$feelExe = Join-Path $testDir 'test_feel_pass.exe'
+Invoke-Zig cc -target x86_64-windows-gnu -O2 -Wall -Wextra `
+    -I (Join-Path $root 'src\game') `
+    (Join-Path $root 'tests\test_feel_pass.c') `
+    -L $testDir -lminenano -lm -o $feelExe
+if ($LASTEXITCODE -ne 0) { throw 'Feel-pass test build failed.' }
+$feelSave = Join-Path $testDir 'feel-save'
+try { Remove-Item -Recurse -Force $feelSave -ErrorAction SilentlyContinue } catch { }
+New-Item -ItemType Directory -Force -Path $feelSave | Out-Null
+$prevFeelDir = $env:MINENANO_SAVE_DIR
+$env:MINENANO_SAVE_DIR = $feelSave
+& $feelExe
+$feelCode = $LASTEXITCODE
+$env:MINENANO_SAVE_DIR = $prevFeelDir
+if ($feelCode -ne 0) { throw "Feel-pass checks failed (exit $feelCode)." }
 # Nether crossing: portal ignition, 8:1 travel both ways, arrival
 # ring, dimension persistence across save/load. Private save
 # directory like the survival pass above.

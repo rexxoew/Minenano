@@ -513,6 +513,7 @@ static void mob_spawn_attempt(MobPool *pool, float px, float py, float pz,
                 kind = MOB_KIND_CHICKEN;
             }
         }
+        if (pool->peaceful && mob_is_hostile(kind)) continue;
         float width = 0.0f, height = 0.0f, health = 0.0f;
         if (!mob_volume(kind, &width, &height, &health)) return;
         if (mob_box_blocked(terrain, sx, (float)ground_y, sz, width * 0.5f,
@@ -1511,6 +1512,12 @@ int mobs_update(MobPool *pool, float dt, float px, float py, float pz,
     for (int i = 0; i < MOB_LIMIT; ++i) {
         Mob *mob = &pool->mobs[i];
         if (!mob->alive) continue;
+        /* Peaceful clears hostiles outright, without loot: they were never
+           fought, so they leave nothing behind. */
+        if (pool->peaceful && mob_is_hostile(mob->kind)) {
+            mob->alive = 0;
+            continue;
+        }
         damage += mob_update_one(pool, mob, dt, px, py, pz, is_night, terrain,
                                  obs);
     }

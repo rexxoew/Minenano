@@ -1165,7 +1165,8 @@ void game_notify(Game *game, uint8_t message) {
 /* Settings page of the startup menu, in display order. */
 const uint8_t MAIN_SETTINGS_ITEMS[] = {
     MENU_INVERT_Y, MENU_INVERT_X, MENU_SENSITIVITY, MENU_RENDER_SIZE,
-    MENU_FPS_LIMIT, MENU_RENDER_DIST, MENU_LIGHTING, MENU_SOUND
+    MENU_FPS_LIMIT, MENU_RENDER_DIST, MENU_LIGHTING, MENU_SOUND,
+    MENU_DIFFICULTY
 };
 const int MAIN_SETTINGS_ITEM_COUNT =
     (int)(sizeof(MAIN_SETTINGS_ITEMS) / sizeof(MAIN_SETTINGS_ITEMS[0]));
@@ -1178,6 +1179,8 @@ void game_set_game_mode(Game *game, uint8_t mode) {
     if (!game || mode >= GAME_MODE_COUNT) return;
     if (game->game_mode == mode) return;
     game->game_mode = mode;
+    /* Leaving creative mid-flight drops the body: the fall starts here. */
+    game->flying = 0;
     /* Survival cannot keep a creative virtual selection: re-derive the hand
        under the new mode's rules before anything reads it. */
     game_sync_hand(game);
@@ -1916,6 +1919,31 @@ static void item_entities_update(Game *game, float dt) {
 /* ------------------------------------------------------------------------- */
 /* Health, food and respawn                                                  */
 /* ------------------------------------------------------------------------- */
+
+void game_damage_from_mob(Game *game, int amount) {
+    if (!game || amount <= 0) return;
+    switch (game->settings.difficulty) {
+        case DIFFICULTY_PEACEFUL:
+            return;
+        case DIFFICULTY_EASY:
+            amount = amount / 3 + 1;
+            break;
+        case DIFFICULTY_HARD:
+            amount = amount * 3 / 2;
+            break;
+        default:
+            break;
+    }
+    game_damage(game, amount);
+}
+
+void game_apply_difficulty(Game *game) {
+    if (!game) return;
+    if (game->settings.difficulty >= DIFFICULTY_COUNT)
+        game->settings.difficulty = DIFFICULTY_NORMAL;
+    game->mobs.peaceful =
+        game->settings.difficulty == DIFFICULTY_PEACEFUL ? 1 : 0;
+}
 
 void game_damage(Game *game, int amount) {
     if (amount <= 0 || game->health == 0) return;
@@ -3032,11 +3060,12 @@ static void game_update_mobs(Game *game, float dt) {
     /* The pool mirrors the dimension (nether roster) and the Nether has no
        day: down there it is always night for spawning and despawn. */
     game->mobs.nether = game->dimension == -1 ? 1 : 0;
+    game_apply_difficulty(game);
     const int hurt = mobs_update(&game->mobs, dt, game->x, game->y, game->z,
                                  game->dimension == -1 ? 1
                                                        : game_is_night(game),
                                  &terrain, &obs);
-    if (hurt > 0) game_damage(game, hurt);
+    if (hurt > 0) game_damage_from_mob(game, hurt);
     /* The flock's second product: laid into the world as an ordinary drop, on
        its own slow clock so a pen does not fill up in a minute. */
     egg_lay_tick(game, dt);
@@ -3255,6 +3284,19 @@ static void survival_tick(Game *game, float dt) {
         }
     } else if (game->fall_start_y <= 0.0f && game->vertical_velocity <= 0.0f) {
         game->fall_start_y = game->y;
+    }
+
+    /* Peaceful regenerates 1 point a second, the era's peaceful rule; every
+       other difficulty heals only through food and sleep. */
+    if (game->settings.difficulty == DIFFICULTY_PEACEFUL &&
+        game->health > 0 && game->health < MAX_PLAYER_HEALTH) {
+        game->regen_timer += dt;
+        if (game->regen_timer >= 1.0f) {
+            game->regen_timer -= 1.0f;
+            game->health = (uint8_t)(game->health + 1);
+        }
+    } else {
+        game->regen_timer = 0.0f;
     }
 
     /* Beta 1.7.3 has no hunger and no passive regeneration in survival: the
@@ -4038,6 +4080,9 @@ int game_alloc(Game *game) {
     game->menu_index = MENU_RESUME;
     game->menu_confirm = 0;
     game->settings.render_dist = RENDER_DIST_NORMAL;
+    /* Zero is PEACEFUL, so a zeroed Game must be told NORMAL explicitly;
+       game_load_settings overrides it from the file afterwards. */
+    game->settings.difficulty = DIFFICULTY_NORMAL;
     game->status_message = STATUS_NONE;
     game->status_timer = 0.0f;
     game->autosave_timer = AUTOSAVE_SECONDS;
@@ -4065,6 +4110,10 @@ int game_alloc(Game *game) {
     game->fall_start_y = 0.0f;
     game->air_timer = 0.0f;
     game->regen_timer = 0.0f;
+    game->flying = 0;
+    game->jump_tap_timer = 0.0f;
+    game->look_hold_yaw = 0.0f;
+    game->look_hold_pitch = 0.0f;
     game->burn_timer = 0.0f;
     game->burn_acc = 0.0f;
     game->hazard_acc = 0.0f;
@@ -4274,6 +4323,10 @@ int game_new_world(Game *game, uint32_t seed) {
     game->fall_start_y = 0.0f;
     game->air_timer = 0.0f;
     game->regen_timer = 0.0f;
+    game->flying = 0;
+    game->jump_tap_timer = 0.0f;
+    game->look_hold_yaw = 0.0f;
+    game->look_hold_pitch = 0.0f;
     game->burn_timer = 0.0f;
     game->burn_acc = 0.0f;
     game->hazard_acc = 0.0f;
@@ -5761,6 +5814,12 @@ static void menu_activate(Game *game) {
             game->settings.sound = !game->settings.sound;
             settings_changed(game);
             break;
+        case MENU_DIFFICULTY:
+            game->settings.difficulty = (uint8_t)(
+                (game->settings.difficulty + 1) % DIFFICULTY_COUNT);
+            game_apply_difficulty(game);
+            settings_changed(game);
+            break;
         case MENU_GAME_MODE:
             game_set_game_mode(game, (uint8_t)((game->game_mode + 1) %
                                                GAME_MODE_COUNT));
@@ -5849,6 +5908,11 @@ static void main_menu_settings_activate(Game *game, int index) {
             break;
         case MENU_SOUND:
             game->settings.sound = !game->settings.sound;
+            break;
+        case MENU_DIFFICULTY:
+            game->settings.difficulty = (uint8_t)(
+                (game->settings.difficulty + 1) % DIFFICULTY_COUNT);
+            game_apply_difficulty(game);
             break;
         default:
             break;
@@ -7651,15 +7715,45 @@ static void game_update_prefetch_window(Game *game, uint32_t held) {
     }
 }
 
+/* Look acceleration. The camera lives on four face buttons, so it is all or
+   nothing per axis: one fixed rate is either too slow to turn around or too
+   coarse to put the crosshair on a block. A press starts at
+   LOOK_ACCEL_START of the axis rate (a one-frame tap nudges ~1.5 degrees)
+   and eases up to LOOK_ACCEL_PEAK over LOOK_ACCEL_RAMP seconds of holding;
+   reversing or releasing starts over. The ramp's average over its first
+   half-second is about the old constant rate, so a medium hold feels
+   unchanged and only the two ends move. */
+#define LOOK_ACCEL_START 0.45f
+#define LOOK_ACCEL_PEAK 1.45f
+#define LOOK_ACCEL_RAMP 0.45f
+
+static float look_axis_scale(float *hold, int dir, float dt) {
+    if (dir == 0) {
+        *hold = 0.0f;
+        return 0.0f;
+    }
+    if ((dir > 0 && *hold < 0.0f) || (dir < 0 && *hold > 0.0f)) *hold = 0.0f;
+    *hold += dir > 0 ? dt : -dt;
+    float t = fabsf(*hold) / LOOK_ACCEL_RAMP;
+    if (t > 1.0f) t = 1.0f;
+    t = t * t * (3.0f - 2.0f * t);
+    return (float)dir *
+           (LOOK_ACCEL_START + (LOOK_ACCEL_PEAK - LOOK_ACCEL_START) * t);
+}
+
 /* Camera rotation from the look input, clamped to the pitch range. */
 static void game_update_camera(Game *game, uint32_t held, float dt) {
     const float speed_scale = game_sensitivity_scale(game->settings.sensitivity);
     const float yaw_sign = game->settings.invert_x ? -1.0f : 1.0f;
     const float pitch_sign = game->settings.invert_pitch ? -1.0f : 1.0f;
-    if (held & INPUT_LOOK_LEFT) game->yaw -= 1.8f * speed_scale * dt * yaw_sign;
-    if (held & INPUT_LOOK_RIGHT) game->yaw += 1.8f * speed_scale * dt * yaw_sign;
-    if (held & INPUT_LOOK_UP) game->pitch += 1.2f * speed_scale * dt * pitch_sign;
-    if (held & INPUT_LOOK_DOWN) game->pitch -= 1.2f * speed_scale * dt * pitch_sign;
+    const int yaw_dir = ((held & INPUT_LOOK_RIGHT) ? 1 : 0) -
+                        ((held & INPUT_LOOK_LEFT) ? 1 : 0);
+    const int pitch_dir = ((held & INPUT_LOOK_UP) ? 1 : 0) -
+                          ((held & INPUT_LOOK_DOWN) ? 1 : 0);
+    game->yaw += 1.8f * speed_scale * dt * yaw_sign *
+                 look_axis_scale(&game->look_hold_yaw, yaw_dir, dt);
+    game->pitch += 1.2f * speed_scale * dt * pitch_sign *
+                   look_axis_scale(&game->look_hold_pitch, pitch_dir, dt);
     if (game->pitch > MAX_PITCH) game->pitch = MAX_PITCH;
     if (game->pitch < -MAX_PITCH) game->pitch = -MAX_PITCH;
 }
@@ -7770,6 +7864,10 @@ static void game_update_movement(Game *game, uint32_t held, float dt) {
         sneaking =
             (held & INPUT_SNEAK) && game->grounded && !game->in_water;
         if (sneaking) base_speed = 1.3f;
+        /* Creative flight cruises faster than a walk but below the era's
+           10.9: the 5x5 window streams one section per frame, and a faster
+           body would spend the flight parked at the loading border. */
+        if (game->flying) base_speed = (held & INPUT_SPRINT) ? 9.0f : 7.0f;
         if (game->in_water) base_speed *= 0.62f;
         const float speed = base_speed * dt;
         const float dx = (sinf(game->yaw) * forward + cosf(game->yaw) * side) * speed;
@@ -7874,11 +7972,77 @@ static void game_update_movement(Game *game, uint32_t held, float dt) {
    Water is swum, not jumped: holding jump rises toward 2 blocks/s and
    letting go sinks toward 2 blocks/s, the era's rates. Ladders climb at
    2 blocks/s while jump is held against them. */
+/* Beta pacing. The era integrates 0.08 blocks/tick^2 with a 2%-per-tick
+   drag and jumps at 0.42 blocks/tick: a 1.25-block apex, 0.6 s in the air
+   and a 10-block drop in 0.9 s. These continuous constants reproduce all
+   three at the 60 Hz fixed step (the earlier 13 / 5.6 pair hung in the air
+   for 0.88 s and took 1.25 s to fall ten blocks: floaty). */
+#define PLAYER_GRAVITY 29.0f
+#define PLAYER_AIR_DRAG 0.4f
+#define PLAYER_JUMP_VELOCITY 8.6f
+/* Creative flight: vertical rate while jump/sneak is held, and the window
+   for the double tap that toggles it. */
+#define FLY_VERTICAL_SPEED 6.0f
+#define FLY_DOUBLE_TAP_SECONDS 0.30f
+
+/* Creative flight step: no gravity, jump rises, sneak sinks, the ground
+   lands. Returns 1 while the body is flying (the walking gravity below must
+   not run). */
+static int game_update_flight(Game *game, uint32_t held, uint32_t pressed,
+                              float dt) {
+    if (game->jump_tap_timer > 0.0f) game->jump_tap_timer -= dt;
+    if (game->game_mode != GAME_MODE_CREATIVE) {
+        game->flying = 0;
+        game->jump_tap_timer = 0.0f;
+        return 0;
+    }
+    if (pressed & INPUT_JUMP) {
+        if (game->jump_tap_timer > 0.0f && !game->in_water) {
+            game->flying = !game->flying;
+            game->jump_tap_timer = 0.0f;
+            game->vertical_velocity = 0.0f;
+            if (game->flying) game->grounded = 0;
+            if (game->flying) return 1;
+        } else {
+            game->jump_tap_timer = FLY_DOUBLE_TAP_SECONDS;
+        }
+    }
+    if (!game->flying) return 0;
+    float vy = 0.0f;
+    if (held & INPUT_JUMP) vy += FLY_VERTICAL_SPEED;
+    if (held & INPUT_SNEAK) vy -= FLY_VERTICAL_SPEED;
+    game->vertical_velocity = 0.0f;
+    game->fall_start_y = 0.0f;
+    game->grounded = 0;
+    if (vy == 0.0f) return 1;
+    const float old_feet = game->y - PLAYER_EYE_HEIGHT;
+    const float next_y = game->y + vy * dt;
+    if (vy > 0.0f) {
+        if (next_y + 0.2f < (float)WORLD_HEIGHT &&
+            clear_player_at(game, game->x, game->z,
+                            next_y - PLAYER_EYE_HEIGHT))
+            game->y = next_y;
+        return 1;
+    }
+    const float floor_feet =
+        player_support_surface(game, game->x, game->z, old_feet);
+    if (next_y - PLAYER_EYE_HEIGHT <= floor_feet) {
+        /* Sinking onto the ground ends the flight, as in the era. */
+        game->y = floor_feet + PLAYER_EYE_HEIGHT;
+        game->flying = 0;
+        game->grounded = 1;
+        return 0;
+    }
+    game->y = next_y;
+    return 1;
+}
+
 static void game_update_jump_gravity(Game *game, uint32_t held,
                                      uint32_t pressed, float dt) {
     /* Riding sets the pose: gravity never touches a seated body. Jump steps
        off instead (handled with the dismount input below). */
     if (game->riding) return;
+    if (game_update_flight(game, held, pressed, dt)) return;
     const int fpx = minenano_floorf(game->x);
     const int fpz = minenano_floorf(game->z);
     const float feet_y = game->y - PLAYER_EYE_HEIGHT;
@@ -7891,7 +8055,8 @@ static void game_update_jump_gravity(Game *game, uint32_t held,
         game->grounded = 0;
         game->fall_start_y = 0.0f;
     } else if ((pressed & INPUT_JUMP) && (game->grounded || game->in_water)) {
-        game->vertical_velocity = game->in_water ? 3.0f : 5.6f;
+        game->vertical_velocity =
+            game->in_water ? 3.0f : PLAYER_JUMP_VELOCITY;
         game->grounded = 0;
     } else if (game->in_water && (held & INPUT_JUMP)) {
         if (game->vertical_velocity < 2.0f)
@@ -7899,6 +8064,7 @@ static void game_update_jump_gravity(Game *game, uint32_t held,
         game->grounded = 0;
     }
     if (!game->grounded) {
+        const float old_feet = game->y - PLAYER_EYE_HEIGHT;
         const float next_y = game->y + game->vertical_velocity * dt;
         if (game->vertical_velocity > 0.0f &&
             !clear_player_at(game, game->x, game->z, next_y - PLAYER_EYE_HEIGHT)) {
@@ -7906,13 +8072,22 @@ static void game_update_jump_gravity(Game *game, uint32_t held,
         } else {
             game->y = next_y;
         }
-        const float gravity = game->in_water ? 4.5f : 13.0f;
-        game->vertical_velocity -= gravity * dt;
+        if (game->in_water) {
+            game->vertical_velocity -= 4.5f * dt;
+        } else {
+            game->vertical_velocity -= PLAYER_GRAVITY * dt;
+            game->vertical_velocity -=
+                game->vertical_velocity * PLAYER_AIR_DRAG * dt;
+        }
         /* Swimmers sink feet-first at the era rate instead of accelerating. */
         if (game->in_water && game->vertical_velocity < -2.0f)
             game->vertical_velocity = -2.0f;
-        const float floor_feet = player_support_surface(game, game->x, game->z,
-                                                         game->y - PLAYER_EYE_HEIGHT);
+        /* The floor is searched from the higher of the two feet: a fast fall
+           (up to ~1 block per step near terminal speed) must still meet the
+           slab or ledge it crossed this step, not the floor below it. */
+        const float new_feet = game->y - PLAYER_EYE_HEIGHT;
+        const float floor_feet = player_support_surface(
+            game, game->x, game->z, old_feet > new_feet ? old_feet : new_feet);
         const float floor_eye = floor_feet + PLAYER_EYE_HEIGHT;
         if (game->y <= floor_eye) {
             game->y = floor_eye;
@@ -9003,8 +9178,8 @@ static void arrows_update(Game *game, float dt) {
                     const float pd = sqrtf(pdx * pdx + pdy * pdy + pdz * pdz);
                     const float blast = MOB_GHAST_BLAST_RADIUS + 1.5f;
                     if (pd < blast)
-                        game_damage(game,
-                                    (int)(6.0f * (1.0f - pd / blast)) + 1);
+                        game_damage_from_mob(
+                            game, (int)(6.0f * (1.0f - pd / blast)) + 1);
                 }
                 game_audio_at(game, MINENANO_SOUND_EXPLODE, px, py, pz);
             } else if (a->projectile == PROJECTILE_EGG) {
@@ -9016,7 +9191,7 @@ static void arrows_update(Game *game, float dt) {
                    Never drops back, like the egg. */
                 (void)mobs_nudge_at(&game->mobs, px, py, pz, 0.6f, 0.45f);
             } else if (hit == 4) {
-                game_damage(game, 3);
+                game_damage_from_mob(game, 3);
             } else if (!a->hostile && hit != 2 && hit != 5) {
                 /* A skeleton's spent shaft stays on the ground where it fell:
                    a mob's ammunition is not the player's quiver top-up. */

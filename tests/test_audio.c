@@ -89,6 +89,55 @@ int main(void) {
         }
         CHECK(loud * 20 >= n);
     }
+    /* The mixer: one full-volume voice reproduces its bake exactly, two
+       voices sum, half volume halves, a finished voice frees its slot, and
+       a pile-up never leaves the signed 8-bit range. */
+    {
+        static int levels[16000];
+        const int n = minenano_audio_test_len(MINENANO_SOUND_BREAK);
+        const unsigned char *bake = minenano_audio_test_data(MINENANO_SOUND_BREAK);
+        CHECK(minenano_audio_test_mix(levels, 64) == 0);
+        for (int i = 0; i < 64; ++i) CHECK(levels[i] == 0);
+        minenano_audio_test_start(MINENANO_SOUND_BREAK, 255u);
+        CHECK(minenano_audio_test_mix(levels, n) == 1);
+        int exact = 1;
+        for (int i = 0; i < n; ++i) {
+            int want = (int)bake[i] - 128;
+            const int mag = want < 0 ? -want : want;
+            if (mag > 96) {
+                int knee = 96 + (mag - 96) / 3;
+                want = want < 0 ? -knee : knee;
+            }
+            if (levels[i] != want) exact = 0;
+        }
+        CHECK(exact);
+        CHECK(minenano_audio_test_mix(levels, 16) == 0);   /* freed */
+        minenano_audio_test_start(MINENANO_SOUND_BREAK, 128u);
+        (void)minenano_audio_test_mix(levels, n);
+        int peak = 0;
+        for (int i = 0; i < n; ++i) {
+            const int m = levels[i] < 0 ? -levels[i] : levels[i];
+            if (m > peak) peak = m;
+        }
+        CHECK(peak > 0 && peak <= 61);
+        minenano_audio_test_start(MINENANO_SOUND_STEP, 255u);
+        minenano_audio_test_start(MINENANO_SOUND_PLACE, 255u);
+        CHECK(minenano_audio_test_mix(levels, 8) == 2);
+        (void)minenano_audio_test_mix(levels, 16000);
+        CHECK(minenano_audio_test_mix(levels, 8) == 0);
+        /* More events than voices: the pool steals, never overflows. */
+        for (int i = 0; i < minenano_audio_test_voice_limit() * 3; ++i)
+            minenano_audio_test_start(MINENANO_SOUND_EXPLODE, 255u);
+        CHECK(minenano_audio_test_mix(levels, 4000) ==
+              minenano_audio_test_voice_limit());
+        for (int i = 0; i < 4000; ++i)
+            CHECK(levels[i] >= -127 && levels[i] <= 127);
+        (void)minenano_audio_test_mix(levels, 16000);
+        minenano_audio_test_start(MINENANO_SOUND_BREAK, 0u);   /* silence */
+        minenano_audio_test_start(-1, 255u);
+        minenano_audio_test_start(MINENANO_SOUND_COUNT, 255u);
+        CHECK(minenano_audio_test_mix(levels, 8) == 0);
+    }
 #else
     /* Without MINENANO_TESTING the fill inspection does not exist; the
        contract checks below still run. */

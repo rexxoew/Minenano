@@ -892,10 +892,12 @@ int main(void) {
         new_game(&game, TEST_SEED);
         game.settings.invert_pitch = 1;
         game.settings.render_size = RENDER_200;
-        game.settings.sound = 1;
+        game.settings.sound = 0;
+        game.settings.difficulty = DIFFICULTY_PEACEFUL;
         CHECK(game_save_settings(&game));
 
-        /* The current writer emits v6 with the eight still-supported fields. */
+        /* The current writer emits v7: the eight still-supported fields plus
+           the difficulty byte. */
         char settings_path[512];
         const int path_length = snprintf(settings_path, sizeof(settings_path),
                                          "%s/minenano.cfg", game_save_dir());
@@ -903,13 +905,13 @@ int main(void) {
         FILE *settings_file = fopen(settings_path, "rb");
         CHECK(settings_file != NULL);
         CHECK(fseek(settings_file, 0, SEEK_END) == 0);
-        CHECK(ftell(settings_file) == 24L);
+        CHECK(ftell(settings_file) == 25L);
         CHECK(fseek(settings_file, 8, SEEK_SET) == 0);
         uint8_t version_bytes[4];
         CHECK(fread(version_bytes, 1, sizeof(version_bytes), settings_file) ==
               sizeof(version_bytes));
         CHECK(fclose(settings_file) == 0);
-        CHECK(version_bytes[0] == 6 && version_bytes[1] == 0 &&
+        CHECK(version_bytes[0] == 7 && version_bytes[1] == 0 &&
               version_bytes[2] == 0 && version_bytes[3] == 0);
 
         Game reloaded;
@@ -917,11 +919,12 @@ int main(void) {
         CHECK(game_load_settings(&reloaded));
         CHECK(reloaded.settings.invert_pitch == 1);
         CHECK(reloaded.settings.render_size == RENDER_200);
-        CHECK(reloaded.settings.sound == 1);
+        CHECK(reloaded.settings.sound == 0);
+        CHECK(reloaded.settings.difficulty == DIFFICULTY_PEACEFUL);
 
         /* Existing v4 files had an eighth byte for CPU FREQ. It must remain
            readable, while that obsolete preference is ignored completely;
-           files without a sound byte stay silent by default. */
+           every pre-v7 file comes back with sound on and NORMAL. */
         const uint8_t old_v4_payload[8] = {
             1, 1, SENS_HIGH, RENDER_176, FPS_60, RENDER_DIST_FAR, 0, 4};
         CHECK(write_v4_settings_fixture(old_v4_payload));
@@ -933,15 +936,16 @@ int main(void) {
         CHECK(reloaded.settings.fps_limit == FPS_60);
         CHECK(reloaded.settings.render_dist == RENDER_DIST_FAR);
         CHECK(reloaded.settings.lighting == 0);
-        CHECK(reloaded.settings.sound == 0);
+        CHECK(reloaded.settings.sound == 1);
+        CHECK(reloaded.settings.difficulty == DIFFICULTY_NORMAL);
 
-        /* A v5 file (seven bytes, no sound) also loads silent. */
+        /* A v5 file (seven bytes, no sound) also loads with sound on. */
         const uint8_t old_v5_payload[7] = {
             1, 1, SENS_HIGH, RENDER_176, FPS_60, RENDER_DIST_FAR, 1};
         CHECK(write_v5_settings_fixture(old_v5_payload));
         CHECK(game_load_settings(&reloaded));
         CHECK(reloaded.settings.lighting == 1);
-        CHECK(reloaded.settings.sound == 0);
+        CHECK(reloaded.settings.sound == 1);
 
         game_new_world(&reloaded, 999u);
         CHECK(reloaded.settings.invert_pitch == 1);
