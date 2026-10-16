@@ -413,7 +413,7 @@ if ($LASTEXITCODE -ne 0) { throw "Plant-target checks failed (exit $LASTEXITCODE
 # New self-contained modules: mob simulation, farming rules, the best-effort
 # beeper and the crafting-browser contract. Pure-logic unit tests that touch
 # no saves, linked against the archive like the shapes check above.
-foreach ($name in @('test_mobs', 'test_mob_shapes', 'test_farming',
+foreach ($name in @('test_mobs', 'test_mob_life', 'test_mob_shapes', 'test_farming',
                     'test_craft_browser',
                     'test_inventory_slots')) {
     $moduleExe = Join-Path $testDir "$name.exe"

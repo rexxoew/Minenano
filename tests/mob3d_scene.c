@@ -405,6 +405,82 @@ int main(int argc, char **argv) {
     render_frame();
     CHECK(write_ppm("pigman-front") == 0);
 
+    /* 15: a herd of individuals — natural fleeces (white, black, brown)
+       and a sheared sheep, side by side. Variants are forced to the
+       fleece bands so the shot does not depend on spawn spots. */
+    {
+        static const uint8_t variants[4] = {10u, 240u, 250u, 10u};
+        static const float zs[4] = {5.5f, 7.5f, 9.5f, 11.5f};
+        arena_reset();
+        camera_at(CAM_X, PLATFORM_EYE);
+        memset(&game.mobs, 0, sizeof(game.mobs));
+        for (int i = 0; i < 4; ++i) {
+            place(MOB_KIND_SHEEP, i, MOB_X, NEG_HALF_PI, MOB_AI_IDLE, 0.0f);
+            game.mobs.mobs[i].z = zs[i];
+            game.mobs.mobs[i].variant = variants[i];
+        }
+        game.mobs.mobs[3].sheared = 1;
+        CHECK(mob_fleece(&game.mobs.mobs[1]) == MOB_FLEECE_BLACK);
+        CHECK(mob_fleece(&game.mobs.mobs[2]) == MOB_FLEECE_BROWN);
+        render_frame();
+        static uint32_t herd[WIDTH * HEIGHT];
+        memcpy(herd, fb.pixels, sizeof(herd));
+        /* The black sheep must not paint like the white one: swap its
+           fleece and the frame changes. */
+        game.mobs.mobs[1].variant = 10u;
+        render_frame();
+        int fleece_delta = 0;
+        for (size_t i = 0; i < (size_t)WIDTH * HEIGHT; ++i)
+            if (fb.pixels[i] != herd[i]) ++fleece_delta;
+        CHECK(fleece_delta > 30);
+        memcpy(fb.pixels, herd, sizeof(herd));
+        CHECK(write_ppm("herd") == 0);
+    }
+
+    /* 16: a grazing cow (head down) and a pig turning its head to the
+       camera. Each pose must move pixels against the rest pose. */
+    {
+        arena_reset();
+        camera_at(CAM_X, PLATFORM_EYE);
+        memset(&game.mobs, 0, sizeof(game.mobs));
+        place(MOB_KIND_COW, 0, MOB_X, 0.0f, MOB_AI_IDLE, 0.0f);
+        game.mobs.mobs[0].z = 6.5f;
+        place(MOB_KIND_PIG, 1, MOB_X - 1.5f, 0.0f, MOB_AI_IDLE, 0.0f);
+        game.mobs.mobs[1].z = 10.5f;
+        render_frame();
+        static uint32_t rest[WIDTH * HEIGHT];
+        memcpy(rest, fb.pixels, sizeof(rest));
+        game.mobs.mobs[0].head_pitch = 0.85f;
+        game.mobs.mobs[0].graze_timer = 1.0f;
+        game.mobs.mobs[1].head_yaw = -1.1f;
+        render_frame();
+        int pose_delta = 0;
+        for (size_t i = 0; i < (size_t)WIDTH * HEIGHT; ++i)
+            if (fb.pixels[i] != rest[i]) ++pose_delta;
+        CHECK(pose_delta > 40);
+        CHECK(write_ppm("graze-look") == 0);
+    }
+
+    /* 17: the hit flash is red, on a passive animal too. */
+    {
+        arena_reset();
+        camera_at(CAM_X, PLATFORM_EYE);
+        memset(&game.mobs, 0, sizeof(game.mobs));
+        place(MOB_KIND_PIG, 0, MOB_X, 0.0f, MOB_AI_FLEE, 2.0f);
+        game.mobs.mobs[0].anim_time = 0.0f;
+        game.mobs.mobs[0].hurt_timer = 0.3f;
+        render_frame();
+        int red = 0;
+        for (size_t i = 0; i < (size_t)WIDTH * HEIGHT; ++i) {
+            const uint32_t c = fb.pixels[i];
+            const unsigned r = (c >> 16) & 255u, g = (c >> 8) & 255u,
+                           b = c & 255u;
+            if (r > 150u && r > g + 60u && r > b + 60u) ++red;
+        }
+        CHECK(red > 50);
+        CHECK(write_ppm("hurt-flash") == 0);
+    }
+
     voxel_renderer_set_ray_budget(0, 0.0f, 0.0f);
     game_free(&game);
     free(fb.pixels);

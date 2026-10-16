@@ -255,7 +255,8 @@ contextual em `game.c`:
 Colocar (`L+X` / soltar `L`) com a mão no item também usa: arco dispara,
 ovo/bola de neve arremessam, balde enche/derrama, pederneira acende,
 carrinho assenta no trilho mirado, barco na água mirada, bolo mirado come
-por fatia e tinta na mão tinge a lã mirada.
+por fatia, tinta na mão tinge a lã mirada e tesoura numa ovelha mirada
+tosquia (1-3 lãs; ovelha já tosquiada → `ALREADY SHEARED`).
 
 ---
 

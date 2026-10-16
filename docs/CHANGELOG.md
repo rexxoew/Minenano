@@ -1,5 +1,31 @@
 # Changelog
 
+## Mobs vivos — temperamento, vozes, ovelhas tosquiáveis (2026-10-15)
+
+Os mobs deixaram de ser um corpo genérico por espécie. **Comportamento:** cada
+espécie tem ritmo próprio (passo, pausas, velocidade de giro — a vaca se
+demora, a galinha dispara), o corpo vira suavemente em vez de estalar para a
+nova direção, e um animal atingido **entra em pânico em zigue-zague** (não mais
+em linha reta) levando junto os da mesma espécie a até 8 blocos. Mobs calmos
+**viram a cabeça para o jogador** a até 6 blocos; porcos, vacas e ovelhas
+**pastam** (cabeça baixa); a **galinha plana** ao cair e nunca se machuca; o
+**slime anda pulando**. **Visual:** todo mob pisca **vermelho** ao levar dano
+(passivos também), as pernas andam no ritmo da distância percorrida, cada
+indivíduo tem um leve tom próprio e as ovelhas nascem com lã natural (branca,
+cinzas, preta, marrom e, rara, rosa). **Tosquia:** tesoura numa ovelha dá 1-3
+lãs (gasta a tesoura); a ovelha tosquiada mostra a pele e recupera a lã ao
+pastar num bloco de grama (que vira terra). **Som:** dez vozes sintetizadas
+novas — oinc, mugido, balido, cacarejo, gemido de zumbi, chocalho de esqueleto,
+chiado de aranha, lamento de ghast, grunhido de pigman e o "plof" do slime ao
+cair — usadas nas falas ociosas (cada corpo no seu ritmo, só a até 24 blocos,
+creeper calado), no grito de dano e na morte, que agora solta uma nuvem cinza;
+o antigo "o mob mais próximo geme a cada 7 s" saiu. Tudo é estado de sessão
+(o formato de save não muda) e sem alocação por frame. Novo
+`tests/test_mob_life.c` (tier rápido) cobre lãs, pânico/manada, flash, vozes,
+giro, olhar, pastar/recrescer, planar, pulo do slime e passo por distância;
+`test_survival_pass` ganhou a tosquia completa; `mob3d_scene` ganhou os shots
+`herd`, `graze-look` e `hurt-flash`.
+
 ## Seleção de mundos — até 5 mundos, estilo Minecraft clássico (2026-10-15)
 
 A tela inicial agora é **CONTINUE / SELECT WORLD / SETTINGS / QUIT**. CONTINUE

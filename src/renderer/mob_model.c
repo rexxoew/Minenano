@@ -91,6 +91,12 @@ static const float MOB_SWING[8] = {0.0f, 0.25f,  0.35f,  0.25f,
 #define SLIME_BODY 0x6fc46fu
 #define SLIME_CORE 0x3f9f3fu
 #define SLIME_EYES 0x1a2a1au
+/* Natural fleeces (MOB_FLEECE_* order) and the skin a sheared sheep shows. */
+static const uint32_t SHEEP_FLEECES[MOB_FLEECE_COUNT] = {
+    0xdcdcd2u, 0xa8a8a0u, 0x5e5e5au, 0x2e2c2au, 0x6b4a32u, 0xe8a8bcu};
+#define SHEEP_SKIN 0xcdb59cu
+/* Hit flash: the era's red wash over the whole body. */
+#define HURT_TINT 0xff3030u
 
 typedef struct {
     float minx, miny, minz, maxx, maxy, maxz;
@@ -98,6 +104,37 @@ typedef struct {
     float ang;        /* X rotation about the pivot, radians */
     uint32_t color;
 } Part;
+
+/* Head rig per kind: which built parts are the head and where the neck
+   pivots, in mob-local blocks. count 0 = no head pose (spider, ghast,
+   slimes keep their whole body rigid). */
+typedef struct {
+    uint8_t first, count;
+    float px, py, pz;
+} HeadRig;
+static const HeadRig HEAD_RIGS[MOB_KIND_COUNT] = {
+    [MOB_KIND_PIG] = {1, 6, 0.0f, 0.50f, 0.22f},
+    [MOB_KIND_SHEEP] = {1, 4, 0.0f, 0.80f, 0.30f},
+    [MOB_KIND_ZOMBIE] = {5, 3, 0.0f, 1.45f, 0.0f},
+    [MOB_KIND_CREEPER] = {5, 2, 0.0f, 1.15f, 0.0f},
+    [MOB_KIND_SKELETON] = {5, 3, 0.0f, 1.45f, 0.0f},
+    [MOB_KIND_COW] = {1, 6, 0.0f, 0.80f, 0.30f},
+    [MOB_KIND_CHICKEN] = {1, 3, 0.0f, 0.42f, 0.10f},
+    [MOB_KIND_ZOMBIE_PIGMAN] = {5, 4, 0.0f, 1.45f, 0.0f},
+};
+
+/* Steps per block travelled (8 phases = one stride): short legs patter,
+   long ones stride. */
+static float gait_for(uint8_t kind) {
+    switch (kind) {
+    case MOB_KIND_CHICKEN: return 14.0f;
+    case MOB_KIND_SPIDER: return 9.0f;
+    case MOB_KIND_PIG:
+    case MOB_KIND_SHEEP:
+    case MOB_KIND_COW: return 7.0f;
+    default: return 5.5f;
+    }
+}
 
 typedef struct {
     float wx, wy, wz;
@@ -194,17 +231,20 @@ static int build_pig(Part *parts, float swing) {
     return n;
 }
 
-static int build_sheep(Part *parts, float swing) {
+static int build_sheep(Part *parts, float swing, uint32_t wool, int sheared) {
     int n = 0;
+    /* A sheared sheep is a thinner pink-beige body with a bare head. */
+    const float trim = sheared ? 0.07f : 0.0f;
     parts[n++] =
-        (Part){-0.32f, 0.35f, -0.35f, 0.32f, 0.95f, 0.30f, 0, 0, 0, 0,
-               SHEEP_WOOL};
+        (Part){-0.32f + trim, 0.35f + trim * 0.5f, -0.35f + trim,
+               0.32f - trim, 0.95f - trim, 0.30f - trim, 0, 0, 0, 0,
+               sheared ? SHEEP_SKIN : wool};
     parts[n++] =
         (Part){-0.14f, 0.80f, 0.30f, 0.14f, 1.10f, 0.44f, 0, 0, 0, 0,
                SHEEP_FACE};
     parts[n++] =
-        (Part){-0.20f, 1.05f, 0.24f, 0.20f, 1.22f, 0.44f, 0, 0, 0, 0,
-               SHEEP_WOOL};
+        (Part){-0.20f, 1.05f, 0.24f, 0.20f, 1.22f - trim, 0.44f, 0, 0, 0, 0,
+               sheared ? SHEEP_FACE : wool};
     parts[n++] =
         (Part){-0.11f, 0.92f, 0.44f, -0.03f, 1.00f, 0.50f, 0, 0, 0, 0,
                SHEEP_EYES};
@@ -540,12 +580,12 @@ static uint32_t mob_tile_for(uint32_t color) {
 static const uint8_t *mob_tone_tile(uint32_t seed) {
     /* Single-threaded renderer: one tiny cache, no locks. Deep-suite
        parallelism is process-level, so no sharing. */
-    static uint32_t cache_seed[24];
-    static uint8_t cache_tone[24][64];
+    static uint32_t cache_seed[48];
+    static uint8_t cache_tone[48][64];
     static int cache_n = 0;
     for (int i = 0; i < cache_n; ++i)
         if (cache_seed[i] == seed) return cache_tone[i];
-    if (cache_n >= 24) return NULL;
+    if (cache_n >= 48) return NULL;
     const int slot = cache_n++;
     cache_seed[slot] = seed;
     for (int ty = 0; ty < 8; ++ty) {
@@ -694,15 +734,22 @@ void mob_model_draw(uint32_t *target, int w, int h, const MobCam *cam,
                         mob->ai_state == MOB_AI_CHASE ||
                         mob->ai_state == MOB_AI_FLEE;
     const int attacking = mob->ai_state == MOB_AI_ATTACK;
-    const int hurt = mob->ai_state == MOB_AI_HURT;
-    const float swing =
-        walking ? MOB_SWING[((int)(mob->state_timer * 6.0f)) & 7] : 0.0f;
+    const int hurt = mob->ai_state == MOB_AI_HURT || mob->hurt_timer > 0.0f;
+    /* Legs step with the distance actually covered (anim_time), so a slow
+       cow ambles and a panicking chicken patters; a body placed by hand
+       with no travel yet falls back to its state clock. */
+    const int phase =
+        mob->anim_time > 0.0f
+            ? (int)(mob->anim_time * gait_for(mob->kind))
+            : (int)(mob->state_timer * 6.0f);
+    const float swing = walking ? MOB_SWING[phase & 7] : 0.0f;
     Part parts[MOB_MODEL_MAX_PARTS];
     int part_count = 0;
     if (mob->kind == MOB_KIND_PIG)
         part_count = build_pig(parts, swing);
     else if (mob->kind == MOB_KIND_SHEEP)
-        part_count = build_sheep(parts, swing);
+        part_count = build_sheep(parts, swing,
+                                 SHEEP_FLEECES[mob_fleece(mob)], mob->sheared);
     else if (mob->kind == MOB_KIND_ZOMBIE)
         part_count = build_zombie(parts, swing, attacking);
     else if (mob->kind == MOB_KIND_CREEPER)
@@ -725,8 +772,37 @@ void mob_model_draw(uint32_t *target, int w, int h, const MobCam *cam,
         part_count = build_slime(parts, swing, 0.6f);
     else
         return;
-    const float cos_y = cosf(mob->yaw);
-    const float sin_y = sinf(mob->yaw);
+    /* Head pose: mark the rig's parts; the transform below turns them. */
+    const HeadRig *rig =
+        mob->kind < MOB_KIND_COUNT ? &HEAD_RIGS[mob->kind] : NULL;
+    const float head_yaw = mob->head_yaw;
+    const float head_pitch = mob->head_pitch;
+    const int head_posed =
+        rig && rig->count > 0 && (head_yaw != 0.0f || head_pitch != 0.0f);
+    /* Which built parts ride the head pose (look and graze). */
+    uint8_t is_head[MOB_MODEL_MAX_PARTS];
+    memset(is_head, 0, sizeof(is_head));
+    if (head_posed)
+        for (int i = rig->first; i < rig->first + rig->count && i < part_count;
+             ++i)
+            is_head[i] = 1;
+    const float hcp = cosf(head_pitch), hsp = sinf(head_pitch);
+    const float hcy = cosf(head_yaw), hsy = sinf(head_yaw);
+    /* A chicken in the air beats its wings (parts 4 and 5). */
+    if (mob->kind == MOB_KIND_CHICKEN && !mob->on_ground && part_count > 5) {
+        const float beat =
+            (((int)(mob->state_timer * 16.0f)) & 1) ? 0.06f : -0.04f;
+        for (int i = 4; i <= 5; ++i) {
+            parts[i].miny += beat;
+            parts[i].maxy += beat;
+        }
+    }
+    /* Individual hide tint, +-8 %: no two cows quite alike. */
+    const float tint = 0.92f + (float)((mob->variant >> 3) & 7u) * 0.023f;
+    /* The body faces its heading plus the turn it is still working off. */
+    const float body_yaw = mob->yaw + mob->turn_offset;
+    const float cos_y = cosf(body_yaw);
+    const float sin_y = sinf(body_yaw);
     Face faces[MOB_MAX_FACES];
     int face_count = 0;
     unsigned long long t1 = 0;
@@ -746,6 +822,18 @@ void mob_model_draw(uint32_t *target, int w, int h, const MobCam *cam,
             float x = lx[(i >> 2) & 1];
             float y = ly[(i >> 1) & 1];
             float z = lz[i & 1];
+            const float ux = x, uy = y, uz = z;
+            if (is_head[p]) {
+                /* Nod about the neck (positive = muzzle down), then turn. */
+                const float dy = y - rig->py;
+                const float dz = z - rig->pz;
+                y = rig->py + dy * hcp - dz * hsp;
+                z = rig->pz + dy * hsp + dz * hcp;
+                const float dx = x - rig->px;
+                const float dz2 = z - rig->pz;
+                x = rig->px + dx * hcy + dz2 * hsy;
+                z = rig->pz - dx * hsy + dz2 * hcy;
+            }
             if (pt->ang != 0.0f) {
                 const float dy = y - pt->py;
                 const float dz = z - pt->pz;
@@ -764,9 +852,11 @@ void mob_model_draw(uint32_t *target, int w, int h, const MobCam *cam,
             v[i].wx = wx;
             v[i].wy = wy;
             v[i].wz = wz;
-            v[i].lx = x;
-            v[i].ly = y;
-            v[i].lz = z;
+            /* UVs come from the untransformed corner, so the hide stays
+               glued to the box through swings and head turns. */
+            v[i].lx = ux;
+            v[i].ly = uy;
+            v[i].lz = uz;
             v[i].cx = ox * cam->rt_x + oz * cam->rt_z;
             v[i].cy = ox * cam->up_x + oy * cam->up_y + oz * cam->up_z;
             v[i].cz = ox * cam->fw_x + oy * cam->fw_y + oz * cam->fw_z;
@@ -774,6 +864,16 @@ void mob_model_draw(uint32_t *target, int w, int h, const MobCam *cam,
         for (int f = 0; f < 6 && face_count < MOB_MAX_FACES; ++f) {
             /* Normal: part-space axis -> swing -> yaw, in both spaces. */
             float nx = FACE_N[f][0], ny = FACE_N[f][1], nz = FACE_N[f][2];
+            const float ax_nx = nx, ax_ny = ny;
+            if (is_head[p]) {
+                const float y1 = ny * hcp - nz * hsp;
+                const float z1 = ny * hsp + nz * hcp;
+                ny = y1;
+                const float x2 = nx * hcy + z1 * hsy;
+                const float z2 = -nx * hsy + z1 * hcy;
+                nx = x2;
+                nz = z2;
+            }
             if (pt->ang != 0.0f) {
                 const float y2 = ny * ca - nz * sa;
                 const float z2 = ny * sa + nz * ca;
@@ -813,7 +913,7 @@ void mob_model_draw(uint32_t *target, int w, int h, const MobCam *cam,
                components normalized by the part's own extent, so the hide
                sticks to the box under any yaw or swing. */
             {
-                const int ax = nx != 0.0f ? 0 : (ny != 0.0f ? 1 : 2);
+                const int ax = ax_nx != 0.0f ? 0 : (ax_ny != 0.0f ? 1 : 2);
                 for (int k = 0; k < 4; ++k) {
                     const Vert *vv = &v[FACE_IDX[f][k]];
                     float cu, du, cv, dv, c0, c1;
@@ -844,7 +944,15 @@ void mob_model_draw(uint32_t *target, int w, int h, const MobCam *cam,
                 }
             }
             if (hurt) {
-                dst->color = 0xffffffu;
+                /* Red wash over the lit face, flat for the flash. */
+                const uint32_t lit = shade_rgb(pt->color, 0.9f);
+                const unsigned r = (((lit >> 16) & 255u) * 45u +
+                                    ((HURT_TINT >> 16) & 255u) * 55u) / 100u;
+                const unsigned g = (((lit >> 8) & 255u) * 45u +
+                                    ((HURT_TINT >> 8) & 255u) * 55u) / 100u;
+                const unsigned b = ((lit & 255u) * 45u +
+                                    (HURT_TINT & 255u) * 55u) / 100u;
+                dst->color = (r << 16) | (g << 8) | b;
                 dst->tex = 0;
                 dst->shade = 1.0f;
             } else {
@@ -864,8 +972,9 @@ void mob_model_draw(uint32_t *target, int w, int h, const MobCam *cam,
                         wnz * (cam_z - pwz) * il2;
                     shade = facing > 0.0f ? SHADE_FRONT : SHADE_SIDE;
                 }
-                dst->shade = shade;
                 dst->tex = mob_tile_for(pt->color);
+                if (dst->tex) shade *= tint;   /* details stay true */
+                dst->shade = shade;
                 dst->color = shade_rgb(pt->color, shade);
             }
             ++face_count;

@@ -304,6 +304,7 @@ int main(void) {
         make_mob(&pool.mobs[0], MOB_KIND_ZOMBIE, 8.0f, 1.0f, 0.0f, 20.0f);
         const MobObserver clear = {clear_los, NULL, NULL, NULL,
                                    NULL, NULL, NULL, NULL,
+                                   NULL, NULL, NULL, NULL,
                                    NULL, NULL, NULL, NULL};
         (void)mobs_update(&pool, 0.05f, 0.0f, 1.0f, 0.0f, 1, &flat_terrain,
                           &clear);
@@ -320,6 +321,7 @@ int main(void) {
         make_mob(&pool.mobs[0], MOB_KIND_ZOMBIE, 2.5f, 1.0f, 0.5f, 20.0f);
         pool.mobs[0].attack_cooldown = 0.0f;
         const MobObserver blind = {wall_los, NULL, NULL, NULL,
+                                   NULL, NULL, NULL, NULL,
                                    NULL, NULL, NULL, NULL,
                                    NULL, NULL, NULL, NULL};
         for (int step = 0; step < 20 * 20; ++step) {
@@ -362,6 +364,7 @@ int main(void) {
         memset(&drop_cap, 0, sizeof(drop_cap));
         const MobObserver loot = {NULL, NULL, capture_drop, NULL,
                                   NULL, NULL, NULL, NULL,
+                                   NULL, NULL, NULL, NULL,
                                    NULL, NULL, NULL, NULL};
         CHECK(mobs_player_attack(&pool, 0.0f, 1.0f, 0.0f, 0.0f, 3.5f, 10,
                                  &loot) == 10);
@@ -388,6 +391,7 @@ int main(void) {
         memset(&drop_cap, 0, sizeof(drop_cap));
         const MobObserver loot = {NULL, NULL, capture_drop, NULL,
                                   NULL, NULL, NULL, NULL,
+                                   NULL, NULL, NULL, NULL,
                                    NULL, NULL, NULL, NULL};
         CHECK(mobs_damage_at(&pool, 3.0f, 1.0f, 0.0f, 1.0f, 100, &loot) ==
               100);
@@ -442,6 +446,7 @@ int main(void) {
         memset(&drop_cap, 0, sizeof(drop_cap));
         const MobObserver loot = {NULL, NULL, capture_drop, NULL,
                                   NULL, NULL, NULL, NULL,
+                                   NULL, NULL, NULL, NULL,
                                    NULL, NULL, NULL, NULL};
         /* Face the pig: player at origin looking +x/+z. */
         CHECK(mobs_player_attack(&pool, 0.0f, 1.0f, 0.0f, 0.7853982f, 8.0f,
@@ -544,6 +549,7 @@ int main(void) {
         memset(&shot_cap, 0, sizeof(shot_cap));
         const MobObserver watch = {clear_los, NULL, NULL, NULL, capture_shot,
                                    NULL, NULL, NULL,
+                                   NULL, NULL, NULL, NULL,
                                    NULL, NULL, NULL, NULL};
         int damage = 0;
         for (int step = 0; step < 20; ++step) {
@@ -578,6 +584,7 @@ int main(void) {
         memset(&drop_cap, 0, sizeof(drop_cap));
         const MobObserver blast = {clear_los, NULL, capture_drop, NULL,
                                    NULL, NULL, capture_boom, NULL,
+                                   NULL, NULL, NULL, NULL,
                                    NULL, NULL, NULL, NULL};
         const int damage =
             mobs_update(&pool, 0.05f, 0.0f, 1.0f, 0.0f, 1,
@@ -607,7 +614,8 @@ int main(void) {
         memset(&fuse_cap, 0, sizeof(fuse_cap));
         const MobObserver watch = {clear_los, NULL, NULL, NULL,
                                    NULL, NULL, NULL, NULL,
-                                   NULL, NULL, capture_fuse, NULL};
+                                   NULL, NULL, capture_fuse, NULL,
+                                   NULL, NULL, NULL, NULL};
         for (int step = 0; step < 10; ++step) {
             (void)mobs_update(&pool, 0.05f, 0.0f, 1.0f, 0.0f, 1,
                               &flat_terrain, &watch);
@@ -627,7 +635,8 @@ int main(void) {
         make_mob(&pool.mobs[1], MOB_KIND_CREEPER, 1.5f, 1.0f, 0.5f, 20.0f);
         const MobObserver silent = {clear_los, NULL, NULL, NULL,
                                     NULL, NULL, NULL, NULL,
-                                    NULL, NULL, NULL, NULL};
+                                    NULL, NULL, NULL, NULL,
+                                   NULL, NULL, NULL, NULL};
         for (int step = 0; step < 10; ++step) {
             (void)mobs_update(&pool, 0.05f, 0.0f, 1.0f, 0.0f, 1,
                               &flat_terrain, &silent);
@@ -645,6 +654,7 @@ int main(void) {
         mobs_init(&pool, 31u);
         make_mob(&pool.mobs[0], MOB_KIND_SPIDER, 4.0f, 1.0f, 0.5f, 16.0f);
         const MobObserver clear = {clear_los, NULL, NULL, NULL,
+                                   NULL, NULL, NULL, NULL,
                                    NULL, NULL, NULL, NULL,
                                    NULL, NULL, NULL, NULL};
         /* Phase 1: pressed against the wall, it goes up rather than giving up. */
@@ -734,6 +744,7 @@ int main(void) {
         drop_cap.called = 0;
         const MobObserver dropper = {clear_los, NULL, capture_drop, NULL,
                                      NULL, NULL, NULL, NULL,
+                                   NULL, NULL, NULL, NULL,
                                    NULL, NULL, NULL, NULL};
         for (int step = 0; step < 20 * 10; ++step) {
             (void)mobs_update(&pool, 0.05f, 0.0f, 1.0f, 0.0f, 0,
@@ -880,6 +891,7 @@ int main(void) {
         make_mob(&pool.mobs[0], MOB_KIND_ZOMBIE, 4.0f, 1.0f, 0.5f, 20.0f);
         const MobObserver pocket_obs = {pocket_los, NULL, NULL, NULL,
                                         NULL, NULL, NULL, NULL,
+                                   NULL, NULL, NULL, NULL,
                                    NULL, NULL, NULL, NULL};
         /* Acquire first with a clear line (player at the mouth), then move
            the player behind the back wall: the chase goes blind with a
@@ -962,7 +974,8 @@ int main(void) {
         pool.mobs[0].on_ground = 0;
         const MobObserver watch = {clear_los, NULL, NULL, NULL,
                                    NULL, NULL, NULL, NULL,
-                                   capture_fireball, NULL, NULL, NULL};
+                                   capture_fireball, NULL, NULL, NULL,
+                                   NULL, NULL, NULL, NULL};
         memset(&fire_cap, 0, sizeof(fire_cap));
         for (int step = 0; step < 20 * 10; ++step) {
             (void)mobs_update(&pool, 0.05f, 8.0f, 20.0f, 0.0f, 1,

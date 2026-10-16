@@ -57,6 +57,20 @@
 #define MOB_SPAWN_PACK_MAX 4
 /* Same grace as the player's own falls (FALL_DAMAGE_THRESHOLD, game.h). */
 #define MOB_FALL_DAMAGE_THRESHOLD 3.0f
+/* Chicken glide speed (blocks/s) and the slime hop. */
+#define MOB_CHICKEN_GLIDE 2.5f
+#define MOB_SLIME_HOP_SMALL 5.5f
+#define MOB_SLIME_HOP_BIG 6.5f
+#define MOB_SLIME_CHASE_SPEED 2.6f
+/* Hit feedback and the herd alarm. */
+#define MOB_HURT_FLASH 0.4f
+#define MOB_HERD_ALARM_RANGE 8.0f
+#define MOB_HERD_ALARM_TIME 2.5f
+/* Head look range and limits (radians). */
+#define MOB_LOOK_RANGE 6.0f
+#define MOB_HEAD_YAW_LIMIT 1.1f
+#define MOB_GRAZE_PITCH 0.85f
+#define MOB_VOICE_RANGE 24.0f
 /* Spiders are neutral in daylight (skylight at or above this at their head)
    and only hunt the dark or a grudge. */
 #define MOB_SPIDER_CALM_SKY 12
@@ -137,6 +151,104 @@ static uint32_t mob_rng_next(MobPool *pool) {
 
 static float mob_rng_unit(MobPool *pool) {
     return (float)(mob_rng_next(pool) >> 8) * (1.0f / 16777216.0f);
+}
+
+/* --- Temperament per kind ------------------------------------------------- */
+
+/* What used to be one shared set of numbers for every body: the pace of a
+   wander, how often a walk ends in a pause, how fast the body turns, how
+   often it calls out, and whether it grazes or follows the player with its
+   eyes. Chase speeds stay the era constants above. */
+typedef struct {
+    float walk;        /* wander pace, blocks/s */
+    float run;         /* panic pace (passives), blocks/s */
+    float wander_min;  /* one walk leg, seconds */
+    float wander_max;
+    float idle_odds;   /* chance a finished leg becomes a pause */
+    float turn_rate;   /* rad/s the drawn body catches its heading */
+    float call_min;    /* idle call spacing, seconds; 0 = silent kind */
+    float call_max;
+    uint8_t grazes;    /* lowers its head to the grass while idle */
+    uint8_t looks;     /* turns its head toward a nearby player */
+} MobTraits;
+
+static const MobTraits MOB_TRAITS[MOB_KIND_COUNT] = {
+    [MOB_KIND_PIG] = {1.0f, 2.4f, 2.0f, 6.0f, 0.55f, 7.0f, 8.0f, 20.0f, 1, 1},
+    [MOB_KIND_SHEEP] = {0.9f, 2.3f, 2.0f, 5.0f, 0.60f, 6.0f, 10.0f, 24.0f, 1, 1},
+    [MOB_KIND_ZOMBIE] = {0.8f, 2.5f, 3.0f, 7.0f, 0.40f, 5.0f, 6.0f, 16.0f, 0, 1},
+    /* Creepers are silent until the fuse: that is the whole point of them. */
+    [MOB_KIND_CREEPER] = {0.9f, 2.5f, 2.0f, 5.0f, 0.50f, 5.0f, 0.0f, 0.0f, 0, 1},
+    [MOB_KIND_SKELETON] = {1.0f, 2.5f, 2.0f, 6.0f, 0.45f, 7.0f, 8.0f, 18.0f, 0, 1},
+    [MOB_KIND_COW] = {0.8f, 2.2f, 3.0f, 7.0f, 0.65f, 5.0f, 10.0f, 26.0f, 1, 1},
+    /* Chickens are twitchy: short legs, quick turns, frequent clucks. */
+    [MOB_KIND_CHICKEN] = {1.1f, 2.6f, 1.0f, 3.0f, 0.45f, 10.0f, 5.0f, 14.0f, 0, 1},
+    [MOB_KIND_SPIDER] = {1.3f, 2.5f, 2.0f, 5.0f, 0.40f, 9.0f, 7.0f, 16.0f, 0, 0},
+    [MOB_KIND_GHAST] = {1.0f, 2.5f, 3.0f, 8.0f, 0.30f, 3.0f, 6.0f, 14.0f, 0, 0},
+    [MOB_KIND_ZOMBIE_PIGMAN] = {1.0f, 2.5f, 2.0f, 6.0f, 0.50f, 6.0f, 8.0f, 20.0f, 0, 1},
+    /* Slimes speak by landing (the squish), never by calling. */
+    [MOB_KIND_SLIME_SMALL] = {1.6f, 2.5f, 1.0f, 3.0f, 0.40f, 8.0f, 0.0f, 0.0f, 0, 0},
+    [MOB_KIND_SLIME_BIG] = {1.6f, 2.5f, 1.0f, 3.0f, 0.40f, 8.0f, 0.0f, 0.0f, 0, 0},
+};
+
+static const MobTraits *mob_traits(uint8_t kind) {
+    static const MobTraits fallback = {MOB_PASSIVE_SPEED, MOB_FLEE_SPEED,
+                                       MOB_WANDER_MIN,    MOB_WANDER_MAX,
+                                       0.5f,              6.0f,
+                                       0.0f,              0.0f,
+                                       0,                 0};
+    if (kind == MOB_KIND_NONE || kind >= MOB_KIND_COUNT) return &fallback;
+    return &MOB_TRAITS[kind];
+}
+
+static int mob_is_slime(uint8_t kind) {
+    return kind == MOB_KIND_SLIME_SMALL || kind == MOB_KIND_SLIME_BIG;
+}
+
+static int mob_is_animal(uint8_t kind) {
+    return kind == MOB_KIND_PIG || kind == MOB_KIND_SHEEP ||
+           kind == MOB_KIND_COW || kind == MOB_KIND_CHICKEN;
+}
+
+static float mob_wrap_angle(float a) {
+    while (a > MOB_PI) a -= 2.0f * MOB_PI;
+    while (a < -MOB_PI) a += 2.0f * MOB_PI;
+    return a;
+}
+
+static float mob_approach(float value, float target, float step) {
+    if (value < target) return value + step > target ? target : value + step;
+    return value - step < target ? target : value - step;
+}
+
+/* Per-individual hash from the spawn spot: deterministic, no RNG state. */
+static uint32_t mob_spot_hash(float x, float y, float z, uint8_t kind) {
+    uint32_t h = (uint32_t)(int32_t)floorf(x * 4.0f) * 73856093u ^
+                 (uint32_t)(int32_t)floorf(y * 4.0f) * 19349663u ^
+                 (uint32_t)(int32_t)floorf(z * 4.0f) * 83492791u ^
+                 (uint32_t)kind * 2654435761u;
+    h ^= h >> 15;
+    h *= 0x2c1b3c6du;
+    h ^= h >> 12;
+    return h;
+}
+
+int mob_fleece(const Mob *mob) {
+    if (!mob || mob->kind != MOB_KIND_SHEEP) return MOB_FLEECE_WHITE;
+    /* Era odds out of 1000: white 818, the three greys/black 50 each,
+       brown 30, pink 2. */
+    const unsigned roll = ((unsigned)mob->variant * 1000u) / 256u;
+    if (roll < 818u) return MOB_FLEECE_WHITE;
+    if (roll < 868u) return MOB_FLEECE_LIGHT_GRAY;
+    if (roll < 918u) return MOB_FLEECE_GRAY;
+    if (roll < 968u) return MOB_FLEECE_BLACK;
+    if (roll < 998u) return MOB_FLEECE_BROWN;
+    return MOB_FLEECE_PINK;
+}
+
+static void mob_voice(const MobObserver *obs, const Mob *mob, uint8_t event) {
+    if (obs && obs->voice)
+        obs->voice(obs->voice_ctx, mob->kind, event, mob->x,
+                   mob->y + mob->height * 0.5f, mob->z);
 }
 
 /* --- Terrain queries ------------------------------------------------------ */
@@ -301,6 +413,11 @@ void mob_setup(Mob *mob, uint8_t kind, float x, float y, float z) {
         mob->alive = 0;
         return;
     }
+    const uint32_t spot = mob_spot_hash(x, y, z, kind);
+    mob->variant = (uint8_t)(spot & 0xffu);
+    /* The first call comes a few seconds in, staggered per body so a herd
+       never speaks in unison. */
+    mob->voice_timer = 3.0f + (float)((spot >> 8) % 90u) * 0.1f;
     /* A placed body is settled by the next gravity step; a partial surface
        under it is honoured there (the exact box test), not here. */
 }
@@ -774,6 +891,12 @@ static void mob_apply_gravity(Mob *mob, float dt, const MobTerrain *terrain) {
     }
     mob->vy -= MOB_GRAVITY * dt;
     if (mob->vy < -MOB_FALL_SPEED) mob->vy = -MOB_FALL_SPEED;
+    /* A chicken flutters down instead of dropping: its fall is capped to a
+       glide and never banks fall damage. */
+    if (mob->kind == MOB_KIND_CHICKEN && mob->vy < -MOB_CHICKEN_GLIDE) {
+        mob->vy = -MOB_CHICKEN_GLIDE;
+        mob->fall_peak = 0.0f;
+    }
     const float hw = mob->width * 0.5f;
     if (!mob->on_ground && mob->y > mob->fall_peak) mob->fall_peak = mob->y;
     if (mob->vy <= 0.0f) {
@@ -834,10 +957,106 @@ static int mob_acquire(const Mob *mob, float px, float pz,
     return pdx * pdx + pdz * pdz <= MOB_CHASE_RANGE * MOB_CHASE_RANGE;
 }
 
+/* A pause may become grazing: pigs, cows and sheep drop their heads to the
+   grass for a couple of seconds. */
+static void mob_maybe_graze(MobPool *pool, Mob *mob) {
+    if (!mob_traits(mob->kind)->grazes) return;
+    if (mob_rng_unit(pool) >= 0.4f) return;
+    mob->graze_timer = 1.6f + mob_rng_unit(pool) * 1.4f;
+    if (mob->state_timer < mob->graze_timer) mob->state_timer = mob->graze_timer;
+}
+
+static int mob_update_core(MobPool *pool, Mob *mob, float dt, float px,
+                           float py, float pz, int is_night,
+                           const MobTerrain *terrain,
+                           const MobObserver *obs);
+
+/* The behaviour step, wrapped by the presentation pass: everything a body
+   does that the simulation never reads back — walk cycle, body turn lag,
+   head look and graze, the hit flash, idle calls, a sheep regrowing wool.
+   Runs after the core step whatever it returned (the core has early exits
+   for attacks and despawns). */
 static int mob_update_one(MobPool *pool, Mob *mob, float dt, float px,
                           float py, float pz, int is_night,
                           const MobTerrain *terrain,
                           const MobObserver *obs) {
+    const float x0 = mob->x, z0 = mob->z;
+    const int was_airborne = !mob->on_ground;
+    const int damage =
+        mob_update_core(pool, mob, dt, px, py, pz, is_night, terrain, obs);
+    if (!mob->alive) return damage;
+    const MobTraits *traits = mob_traits(mob->kind);
+
+    /* Legs step with distance covered, not with a clock. */
+    const float mx = mob->x - x0, mz = mob->z - z0;
+    mob->anim_time += sqrtf(mx * mx + mz * mz);
+    if (mob->anim_time > 1000.0f) mob->anim_time -= 1000.0f;
+
+    /* Body turn lag: a heading change becomes an offset the body works
+       off at the kind's rate. */
+    const float turned = mob_wrap_angle(mob->yaw - mob->last_yaw);
+    mob->last_yaw = mob->yaw;
+    mob->turn_offset = mob_wrap_angle(mob->turn_offset - turned);
+    mob->turn_offset =
+        mob_approach(mob->turn_offset, 0.0f, traits->turn_rate * dt);
+
+    if (mob->hurt_timer > 0.0f) mob->hurt_timer -= dt;
+
+    /* Grazing holds only through a calm pause; a sheared sheep that
+       finishes one on grass regrows its fleece. */
+    if (mob->graze_timer > 0.0f) {
+        if (mob->ai_state != MOB_AI_IDLE) {
+            mob->graze_timer = 0.0f;
+        } else {
+            mob->graze_timer -= dt;
+            if (mob->graze_timer <= 0.0f && mob->kind == MOB_KIND_SHEEP &&
+                mob->sheared && obs && obs->graze &&
+                obs->graze(obs->graze_ctx, (int)floorf(mob->x),
+                           (int)floorf(mob->y - 0.5f), (int)floorf(mob->z)))
+                mob->sheared = 0;
+        }
+    }
+
+    /* Head: down while grazing, toward a nearby player while calm. */
+    const float pdx = px - mob->x, pdz = pz - mob->z;
+    const float player_h2 = pdx * pdx + pdz * pdz;
+    float want_yaw = 0.0f;
+    if (traits->looks && mob->graze_timer <= 0.0f &&
+        (mob->ai_state == MOB_AI_IDLE || mob->ai_state == MOB_AI_WANDER) &&
+        player_h2 < MOB_LOOK_RANGE * MOB_LOOK_RANGE) {
+        want_yaw = mob_wrap_angle(atan2f(pdx, pdz) -
+                                  (mob->yaw + mob->turn_offset));
+        if (want_yaw > MOB_HEAD_YAW_LIMIT) want_yaw = MOB_HEAD_YAW_LIMIT;
+        if (want_yaw < -MOB_HEAD_YAW_LIMIT) want_yaw = -MOB_HEAD_YAW_LIMIT;
+    }
+    mob->head_yaw = mob_approach(mob->head_yaw, want_yaw, 5.0f * dt);
+    mob->head_pitch = mob_approach(
+        mob->head_pitch, mob->graze_timer > 0.0f ? MOB_GRAZE_PITCH : 0.0f,
+        3.0f * dt);
+
+    /* Voices: idle calls on the kind's own rhythm, heard only near the
+       player; a slime speaks by landing. */
+    if (mob_is_slime(mob->kind)) {
+        if (was_airborne && mob->on_ground &&
+            player_h2 < MOB_VOICE_RANGE * MOB_VOICE_RANGE)
+            mob_voice(obs, mob, MOB_VOICE_IDLE);
+    } else if (traits->call_max > 0.0f) {
+        mob->voice_timer -= dt;
+        if (mob->voice_timer <= 0.0f) {
+            if (player_h2 < MOB_VOICE_RANGE * MOB_VOICE_RANGE)
+                mob_voice(obs, mob, MOB_VOICE_IDLE);
+            mob->voice_timer =
+                traits->call_min +
+                mob_rng_unit(pool) * (traits->call_max - traits->call_min);
+        }
+    }
+    return damage;
+}
+
+static int mob_update_core(MobPool *pool, Mob *mob, float dt, float px,
+                           float py, float pz, int is_night,
+                           const MobTerrain *terrain,
+                           const MobObserver *obs) {
     if (mob->attack_cooldown > 0.0f) mob->attack_cooldown -= dt;
     if (mob->jump_cooldown > 0.0f) mob->jump_cooldown -= dt;
     if (mob->state_timer > 0.0f) mob->state_timer -= dt;
@@ -872,8 +1091,15 @@ static int mob_update_one(MobPool *pool, Mob *mob, float dt, float px,
                 mob->state_timer = MOB_WANDER_MIN;
                 break;
             }
-            /* Flee away from player: heading opposite to player */
-            mob->yaw = atan2f(-pdx, -pdz);
+            /* Panic: away from the player, but in zigzags. A fixed heading
+               straight away read as a sled on rails; a frightened animal
+               re-picks a ragged line every half second or so. */
+            mob->turn_timer -= dt;
+            if (mob->turn_timer <= 0.0f) {
+                mob->yaw = atan2f(-pdx, -pdz) +
+                           (mob_rng_unit(pool) - 0.5f) * 2.4f;
+                mob->turn_timer = 0.45f + mob_rng_unit(pool) * 0.6f;
+            }
             break;
         case MOB_AI_ATTACK:
             if (mob->kind == MOB_KIND_CREEPER) {
@@ -1012,15 +1238,18 @@ static int mob_update_one(MobPool *pool, Mob *mob, float dt, float px,
                 mob->yaw = atan2f(pdx, pdz);
                 break;
             }
-            if (mob->state_timer <= 0.0f) {
-                if (mob_rng_unit(pool) < 0.5f) {
+            if (mob->state_timer <= 0.0f && mob->graze_timer <= 0.0f) {
+                const MobTraits *traits = mob_traits(mob->kind);
+                if (mob_rng_unit(pool) < traits->idle_odds) {
                     mob->state_timer = MOB_WANDER_MIN;
+                    mob_maybe_graze(pool, mob);
                 } else {
                     mob->ai_state = MOB_AI_WANDER;
                     mob->yaw = mob_rng_unit(pool) * (2.0f * MOB_PI);
                     mob->state_timer =
-                        MOB_WANDER_MIN +
-                        mob_rng_unit(pool) * (MOB_WANDER_MAX - MOB_WANDER_MIN);
+                        traits->wander_min +
+                        mob_rng_unit(pool) *
+                            (traits->wander_max - traits->wander_min);
                 }
             }
             break;
@@ -1034,15 +1263,19 @@ static int mob_update_one(MobPool *pool, Mob *mob, float dt, float px,
                 break;
             }
             if (mob->state_timer <= 0.0f) {
-                /* Pause between walks: alternate idle and wander headings. */
-                if (mob_rng_unit(pool) < 0.5f) {
+                /* Pause between walks, at the kind's own rhythm: cows linger,
+                   chickens dart. A pause may be spent grazing. */
+                const MobTraits *traits = mob_traits(mob->kind);
+                if (mob_rng_unit(pool) < traits->idle_odds) {
                     mob->ai_state = MOB_AI_IDLE;
                     mob->state_timer = MOB_WANDER_MIN;
+                    mob_maybe_graze(pool, mob);
                 } else {
                     mob->yaw = mob_rng_unit(pool) * (2.0f * MOB_PI);
                     mob->state_timer =
-                        MOB_WANDER_MIN +
-                        mob_rng_unit(pool) * (MOB_WANDER_MAX - MOB_WANDER_MIN);
+                        traits->wander_min +
+                        mob_rng_unit(pool) *
+                            (traits->wander_max - traits->wander_min);
                 }
             }
             break;
@@ -1061,13 +1294,15 @@ static int mob_update_one(MobPool *pool, Mob *mob, float dt, float px,
                             mob->ai_state == MOB_AI_ATTACK;
     if (mob->ai_state == MOB_AI_WANDER || mob->ai_state == MOB_AI_CHASE ||
         mob->ai_state == MOB_AI_FLEE || lit_creeper) {
-        float speed = MOB_PASSIVE_SPEED;
+        const MobTraits *traits = mob_traits(mob->kind);
+        float speed = traits->walk;
         if (lit_creeper) {
             speed = MOB_CREEPER_LIT_SPEED;
             mob->yaw = atan2f(pdx, pdz);
         } else if (mob->ai_state == MOB_AI_FLEE) {
-            speed = MOB_FLEE_SPEED;
+            speed = traits->run;
         } else if (mob->ai_state == MOB_AI_CHASE) {
+            speed = MOB_PASSIVE_SPEED;
             if (mob->kind == MOB_KIND_ZOMBIE)
                 speed = MOB_ZOMBIE_SPEED;
             else if (mob->kind == MOB_KIND_SKELETON)
@@ -1080,6 +1315,8 @@ static int mob_update_one(MobPool *pool, Mob *mob, float dt, float px,
                 speed = MOB_GHAST_SPEED;
             else if (mob->kind == MOB_KIND_ZOMBIE_PIGMAN)
                 speed = MOB_PIGMAN_SPEED;
+            else if (mob_is_slime(mob->kind))
+                speed = MOB_SLIME_CHASE_SPEED;
         }
         if (mob->kind == MOB_KIND_GHAST) {
             /* Flight: hover toward two blocks above the prey, back off
@@ -1108,7 +1345,25 @@ static int mob_update_one(MobPool *pool, Mob *mob, float dt, float px,
                 }
             }
         }
-        if (!mob_move_with_detour(mob, terrain, speed, dt)) {
+        /* Slimes hop: they travel only in the air, gathering on the ground
+           between jumps (quicker jumps on a chase). */
+        int travels = 1;
+        if (mob_is_slime(mob->kind)) {
+            if (mob->on_ground) {
+                travels = 0;
+                if (mob->jump_cooldown <= 0.0f) {
+                    mob->vy = mob->kind == MOB_KIND_SLIME_BIG
+                                  ? MOB_SLIME_HOP_BIG
+                                  : MOB_SLIME_HOP_SMALL;
+                    mob->on_ground = 0;
+                    mob->jump_cooldown =
+                        mob->ai_state == MOB_AI_CHASE
+                            ? 0.5f + mob_rng_unit(pool) * 0.4f
+                            : 1.2f + mob_rng_unit(pool) * 1.5f;
+                }
+            }
+        }
+        if (travels && !mob_move_with_detour(mob, terrain, speed, dt)) {
             /* Both the heading and every detour probe were blocked: pick a
                new heading next step. A body that only slid was not blocked
                and keeps its heading. */
@@ -1291,10 +1546,18 @@ static void mob_apply_hit(MobPool *pool, Mob *mob, int damage,
                 made++;
             }
         }
+        {
+            /* The death cry belongs to the dead kind, at the body. */
+            Mob dead = *mob;
+            dead.kind = dead_kind;
+            mob_voice(obs, &dead, MOB_VOICE_DEATH);
+        }
         if (obs && obs->drop)
             obs->drop(obs->drop_ctx, dead_kind, mob->x, mob->y + 0.5f, mob->z);
         return;
     }
+    mob->hurt_timer = MOB_HURT_FLASH;
+    mob_voice(obs, mob, MOB_VOICE_HURT);
     /* A struck spider holds a grudge like a pigman: calm by day no longer. */
     if (mob->kind == MOB_KIND_SPIDER) {
         mob->angry = 1;
@@ -1303,6 +1566,25 @@ static void mob_apply_hit(MobPool *pool, Mob *mob, int damage,
     if (!mob_is_hostile(mob->kind)) {
         mob->ai_state = MOB_AI_FLEE;
         mob->state_timer = MOB_FLEE_TIME;
+        mob->turn_timer = 0.0f;
+        mob->graze_timer = 0.0f;
+        /* Herd alarm: the struck animal's kin nearby bolt with it, briefly. */
+        if (pool && mob_is_animal(mob->kind)) {
+            for (int i = 0; i < MOB_LIMIT; ++i) {
+                Mob *kin = &pool->mobs[i];
+                if (kin == mob || !kin->alive || kin->kind != mob->kind ||
+                    kin->ai_state == MOB_AI_FLEE)
+                    continue;
+                const float kx = kin->x - mob->x, kz = kin->z - mob->z;
+                if (kx * kx + kz * kz >
+                    MOB_HERD_ALARM_RANGE * MOB_HERD_ALARM_RANGE)
+                    continue;
+                kin->ai_state = MOB_AI_FLEE;
+                kin->state_timer = MOB_HERD_ALARM_TIME;
+                kin->turn_timer = 0.0f;
+                kin->graze_timer = 0.0f;
+            }
+        }
     } else {
         mob->ai_state = MOB_AI_HURT;
         mob->state_timer = MOB_HURT_TIME;

@@ -122,7 +122,57 @@ typedef struct {
     /* Fuse-blind clock: a lit creeper that cannot see its target defuses
        after half a second blind. Session state. */
     float fuse_blind;
+    /* --- Personality and presentation. Session state like the rest of the
+       pool (never serialized); mob_setup zeroes them, so a harness that
+       builds a body by hand renders and behaves exactly as before. ---- */
+    /* Body turn lag: the rendered body faces yaw + turn_offset, and the
+       offset eases to zero at the kind's turn rate, so a new heading reads
+       as a turn instead of a snap. last_yaw detects the logic's changes. */
+    float turn_offset;
+    float last_yaw;
+    /* Head pose relative to the body: yaw looks at a nearby player, pitch
+       lowers the head to graze. Radians. */
+    float head_yaw;
+    float head_pitch;
+    /* Red flash after any landed hit, passive or hostile. Seconds. */
+    float hurt_timer;
+    /* Grazing (pig, cow, sheep): stands with the head down while > 0. */
+    float graze_timer;
+    /* Seconds until the next idle call (oink, moo, groan...). */
+    float voice_timer;
+    /* Walk-cycle clock in blocks travelled: legs step with ground speed. */
+    float anim_time;
+    /* Panic re-heading clock: a frightened animal zigzags. */
+    float turn_timer;
+    /* Per-individual look, fixed at setup: sheep fleece colour, hide tint. */
+    uint8_t variant;
+    /* Sheep: wool cut by shears; grazing a grass block regrows it. */
+    uint8_t sheared;
 } Mob;
+
+/* Natural fleece colours, picked per sheep from its variant with the era's
+   odds (white dominant, greys and black uncommon, brown rare, pink very
+   rare). Visual only: the block catalog has one (white) wool, so every
+   fleece drops that. */
+enum {
+    MOB_FLEECE_WHITE = 0,
+    MOB_FLEECE_LIGHT_GRAY,
+    MOB_FLEECE_GRAY,
+    MOB_FLEECE_BLACK,
+    MOB_FLEECE_BROWN,
+    MOB_FLEECE_PINK,
+    MOB_FLEECE_COUNT
+};
+int mob_fleece(const Mob *mob);
+
+/* Voice events, announced through the observer so the game can play the
+   kind's own call positionally (mobs.c stays free of the sound table). */
+enum {
+    MOB_VOICE_IDLE = 0,
+    MOB_VOICE_HURT,
+    MOB_VOICE_DEATH,
+    MOB_VOICE_COUNT
+};
 
 /* Spawning is its own object, updated separately from the pool: the pool
    simulates bodies, the spawner decides when one appears. */
@@ -210,6 +260,14 @@ typedef void (*MobFireballFn)(void *ctx, float x, float y, float z, float tx,
    before the blast. A NULL callback keeps the mob tests silent. Appended
    last for the same initializer safety. */
 typedef void (*MobFuseFn)(void *ctx, float x, float y, float z);
+/* A mob speaking: an idle call, a hurt cry or a death. NULL keeps the module
+   tests silent. */
+typedef void (*MobVoiceFn)(void *ctx, uint8_t mob_kind, uint8_t event,
+                           float x, float y, float z);
+/* A sheared sheep finished grazing at the cell under its feet: return 1 when
+   that cell was grass and has been eaten (the game turns it to dirt), which
+   regrows the wool. NULL means no sheep ever regrows. */
+typedef int (*MobGrazeFn)(void *ctx, int x, int y, int z);
 
 typedef struct {
     MobLosFn los;
@@ -232,6 +290,11 @@ typedef struct {
        fireball for the same initializer safety. */
     MobFuseFn fuse;
     void *fuse_ctx;
+    /* Voices and grazing, appended last for the same initializer safety. */
+    MobVoiceFn voice;
+    void *voice_ctx;
+    MobGrazeFn graze;
+    void *graze_ctx;
 } MobObserver;
 
 void mobs_init(MobPool *pool, uint32_t seed);

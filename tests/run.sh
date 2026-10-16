@@ -239,7 +239,7 @@ zig cc -target x86_64-linux-gnu -O2 -Wall -Wextra \
 # world_sim.c is NOT linked here: it calls back into game.c, so these three
 # stay with the modules they actually exercise (the game-linked suites cover
 # world_sim through the full source set below).
-for name in test_mobs test_farming; do
+for name in test_mobs test_mob_life test_farming; do
   zig cc -target x86_64-linux-gnu -O2 -Wall -Wextra \
     -I"$root/src/game" -I"$root/src/platform/rg_nano" \
     "$root/tests/$name.c" "$root/src/game/mobs.c" "$root/src/game/farming.c" \

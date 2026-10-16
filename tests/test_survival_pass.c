@@ -566,8 +566,8 @@ static int test_cow_milk(Game *game) {
     press(game, INPUT_PLACE);
     CHECK(game->status_message == STATUS_NOTHING_TO_BUILD_ON);
 
-    /* A swing at the cow connects: the hit sings (melee range, full voice)
-       and the animal bolts. */
+    /* A swing at the cow connects: the cow cries in its own voice (melee
+       range, full volume) and the animal bolts. */
     mobs_init(&game->mobs, 0);
     mob_setup(&game->mobs.mobs[0], MOB_KIND_COW, (float)cx + 0.5f,
               (float)arena_feet, (float)cz + 0.5f);
@@ -576,8 +576,71 @@ static int test_cow_milk(Game *game) {
     game_set_audio(hear_sound);
     hear_reset();
     press(game, INPUT_BREAK);
-    CHECK((heard_mask & (1u << (unsigned)MINENANO_SOUND_MOB_HURT)) != 0);
+    CHECK((heard_mask & (1u << (unsigned)MINENANO_SOUND_COW)) != 0);
     game_set_audio(NULL);
+    return 0;
+}
+
+/* --- 7b. Shears take a sheep's fleece; grazing grass grows it back --- */
+static int count_wool_drops(const Game *game) {
+    int n = 0;
+    for (int i = 0; i < ITEM_ENTITY_LIMIT; ++i)
+        if (game->items[i].alive && game->items[i].kind == RECIPE_BLOCK &&
+            game->items[i].id == BLOCK_WOOL)
+            n += game->items[i].count;
+    return n;
+}
+
+static int test_shear_sheep(Game *game) {
+    memset(game->slots, 0, sizeof(game->slots));
+    memset(game->items, 0, sizeof(game->items));
+    game->item_count = 0;
+    game->slots[0].kind = RECIPE_TOOL;
+    game->slots[0].id = TOOL_OUTPUT(TOOL_SHEARS, TIER_SHEARS);
+    game->slots[0].count = 1;
+    game->slots[0].durability = 200;
+    CHECK(game_hotbar_bind(game, 0, 0) == 1);
+    game_sync_hand(game);
+    CHECK(game->tool_kind == TOOL_SHEARS);
+
+    const int cx = arena_px + 2, cz = arena_pz + 2;
+    (void)game_set_block(game, cx + 1, arena_feet, cz, BLOCK_STONE);
+    mobs_init(&game->mobs, 0);
+    Mob *sheep = &game->mobs.mobs[0];
+    mob_setup(sheep, MOB_KIND_SHEEP, (float)cx + 0.5f, (float)arena_feet,
+              (float)cz + 0.5f);
+    sheep->ai_state = MOB_AI_IDLE;
+    sheep->state_timer = 30.0f;
+    face_block(game, cx, arena_feet, cz);
+    advance(game, 0.3f);
+    press(game, INPUT_PLACE);
+    CHECK(game->status_message == STATUS_SHEARED);
+    CHECK(sheep->alive && sheep->sheared == 1);
+    CHECK(game->slots[0].durability == 199);
+    const int wool = count_wool_drops(game);
+    CHECK(wool >= 1 && wool <= 3);
+
+    /* A bare sheep gives nothing more. */
+    advance(game, 0.5f);
+    sheep->ai_state = MOB_AI_IDLE;
+    sheep->state_timer = 30.0f;
+    face_block(game, cx, arena_feet, cz);
+    advance(game, 0.3f);
+    press(game, INPUT_PLACE);
+    CHECK(game->status_message == STATUS_ALREADY_SHEARED);
+    CHECK(count_wool_drops(game) == wool);
+
+    /* Grazing a grass block regrows the fleece and leaves dirt behind. */
+    (void)game_set_block(game, minenano_floorf(sheep->x), arena_feet - 1,
+                         minenano_floorf(sheep->z), BLOCK_GRASS);
+    sheep->ai_state = MOB_AI_IDLE;
+    sheep->state_timer = 30.0f;
+    sheep->graze_timer = 0.1f;
+    advance(game, 0.5f);
+    CHECK(sheep->sheared == 0);
+    CHECK(game_block(game, minenano_floorf(sheep->x), arena_feet - 1,
+                     minenano_floorf(sheep->z)) == BLOCK_DIRT);
+    mobs_init(&game->mobs, 0);
     return 0;
 }
 
@@ -1360,6 +1423,8 @@ int main(void) {
     if (test_bow(&game)) return 1;
     build_arena(&game);
     if (test_cow_milk(&game)) return 1;
+    build_arena(&game);
+    if (test_shear_sheep(&game)) return 1;
     build_arena(&game);
     if (test_egg(&game)) return 1;
     build_arena(&game);

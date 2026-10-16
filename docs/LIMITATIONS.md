@@ -184,8 +184,16 @@
   lay and can be made to throw an egg, spiders climb and leap, skeletons shoot
   arrows from the same fixed arrow pool the player's bow uses, and a creeper
    that closes to 3 blocks lights a 1.5 s fuse, follows while lit and defuses
-   past 7 blocks or half a second blind. A hurt animal flees
-   (`MOB_AI_FLEE`) rather than standing in its hurt state. A struck survivor
+   past 7 blocks or half a second blind. A hurt animal panics
+   (`MOB_AI_FLEE`) in zigzags rather than standing in its hurt state, and
+   its kin within 8 blocks bolt with it. Each kind has its own temperament
+   (walk pace, pause rhythm, turn speed), calm bodies turn their heads to a
+   player within 6 blocks, pigs/cows/sheep graze, chickens glide down
+   unhurt, slimes travel only by hopping, and every body flashes red when
+   hit. Sheep carry a natural fleece (white, greys, black, brown, rarely
+   pink — visual only: the item pool has one wool) and shears take 1-3
+   wool; a sheared sheep regrows by grazing a grass block into dirt. No
+   breeding, no taming and no baby animals. A struck survivor
    staggers 0.45 blocks along the blow and hops when grounded; the dead do
    not move, so loot lands on the body. Contact damage follows the era table
    (zombie 3, spider 2, pigman 6, big slime 3) and is
@@ -201,7 +209,9 @@
    Audio is
    **off by default**: the driver is a best-effort mono 8-bit 16 kHz path on
    `/dev/dsp` behind a SOUND toggle (settings v6), playing deterministic
-   harmonic-plus-noise voices baked at open (20 events), and a silent
+   harmonic-plus-noise voices baked at open (30 events, ten of them mob
+   voices: oink, moo, baa, cluck, groan, rattle, chitter, wail, grunt,
+   squish), and a silent
    driver was
    chosen over the always-on square-wave beeper, which is not the target sound
    either. Events (break, place, step, hurt, craft, pickup) are centralised and
@@ -214,8 +224,10 @@
    the panel's own hint line, because before that it expired under a panel that
    covered the only place it could appear. Holding mine on hardness also ticks
    the material's dig voice every fourth flake; water crossings splash once per
-   edge; rain patters, thunder rumbles and nearby mobs idly call, all on
-   existing attenuated voices.
+   edge; rain patters and thunder rumbles on attenuated voices, and each
+   mob calls in its own voice on its kind's rhythm (creepers stay silent),
+   cries in it when hurt or killed (with a grey puff) — heard only within
+   24 blocks.
 * **Health is drawn; food heals instead of filling a bar.** The strip above
   the hotbar carries ten hearts (`draw_heart`/`draw_health`) reflecting
   `game->health`, with half hearts for odd values. A submerged head adds ten

@@ -106,7 +106,8 @@ static double mob_sim_ms(int count, int iterations, int walled, int with_los) {
     fill_pool(&pool, count);
     const MobObserver observer = {sampling_los, NULL, NULL, NULL,
                                  NULL, NULL, NULL, NULL,
-                                 NULL, NULL, NULL, NULL};
+                                 NULL, NULL, NULL, NULL,
+                                   NULL, NULL, NULL, NULL};
     const MobSolidFn solid = walled ? wall_solid : flat_solid;
     /* mobs_update takes the terrain bundle, not a bare solid callback. */
     const MobTerrain terrain = {solid, NULL, NULL, NULL,

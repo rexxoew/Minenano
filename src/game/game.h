@@ -896,6 +896,9 @@ enum {
     STATUS_BARTERED,
     /* A flint spark landed on a TNT block; the fuse is running. */
     STATUS_TNT_LIT,
+    /* Shears cut a sheep's fleece; a bare sheep has nothing to give. */
+    STATUS_SHEARED,
+    STATUS_ALREADY_SHEARED,
     /* SELECT WORLD: a slot was erased, or the erase left files behind. */
     STATUS_WORLD_DELETED,
     STATUS_DELETE_FAILED,
@@ -1679,6 +1682,19 @@ enum {
     MINENANO_SOUND_SPLASH,
     MINENANO_SOUND_PORTAL,
     MINENANO_SOUND_FUSE,
+    /* Mob voices: every kind its own call, used for its idle calls, its
+       hurt cry and its death (game_mob_voice maps them). Appended last,
+       same rule. */
+    MINENANO_SOUND_PIG,
+    MINENANO_SOUND_COW,
+    MINENANO_SOUND_SHEEP,
+    MINENANO_SOUND_CHICKEN,
+    MINENANO_SOUND_ZOMBIE,
+    MINENANO_SOUND_SKELETON,
+    MINENANO_SOUND_SPIDER,
+    MINENANO_SOUND_GHAST,
+    MINENANO_SOUND_PIGMAN,
+    MINENANO_SOUND_SLIME,
     MINENANO_SOUND_COUNT
 };
 void game_set_audio(void (*cb)(int));

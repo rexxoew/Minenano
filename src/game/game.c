@@ -1110,7 +1110,8 @@ static const char *const status_texts[] = {
     "BUCKET FILLED", "BUCKET POURED", "ARROW FIRED", "NO ARROWS",
     "CANNOT THROW", "DRANK",
     "ARMOR EQUIPPED", "NOT ARMOR", "ARMOR BROKE", "CHEST FULL", "SWITCHED",
-    "FIRE LIT", "PORTAL LIT", "BARTERED", "TNT LIT",
+    "FIRE LIT", "PORTAL LIT", "BARTERED", "TNT LIT", "SHEARED",
+    "ALREADY SHEARED",
     "WORLD DELETED", "DELETE FAILED", "OLD WORLD IN SLOT"
 };
 _Static_assert(sizeof(status_texts) / sizeof(status_texts[0]) == STATUS_COUNT,
@@ -1144,6 +1145,7 @@ int game_status_is_bad(uint8_t message) {
         case STATUS_ARMOR_BROKE:
         case STATUS_CHEST_FULL:
         case STATUS_DELETE_FAILED:
+        case STATUS_ALREADY_SHEARED:
             return 1;
         default:
             return 0;
@@ -2460,6 +2462,88 @@ static void tnt_tick(Game *game, float dt) {
     }
 }
 
+/* The kind's own voice, or 0 for the silent ones (creepers speak only with
+   the fuse). */
+static int mob_voice_sound(uint8_t kind) {
+    switch (kind) {
+    case MOB_KIND_PIG: return MINENANO_SOUND_PIG;
+    case MOB_KIND_COW: return MINENANO_SOUND_COW;
+    case MOB_KIND_SHEEP: return MINENANO_SOUND_SHEEP;
+    case MOB_KIND_CHICKEN: return MINENANO_SOUND_CHICKEN;
+    case MOB_KIND_ZOMBIE: return MINENANO_SOUND_ZOMBIE;
+    case MOB_KIND_SKELETON: return MINENANO_SOUND_SKELETON;
+    case MOB_KIND_SPIDER: return MINENANO_SOUND_SPIDER;
+    case MOB_KIND_GHAST: return MINENANO_SOUND_GHAST;
+    case MOB_KIND_ZOMBIE_PIGMAN: return MINENANO_SOUND_PIGMAN;
+    case MOB_KIND_SLIME_SMALL:
+    case MOB_KIND_SLIME_BIG: return MINENANO_SOUND_SLIME;
+    default: return -1;
+    }
+}
+
+static uint32_t particle_spawn_salt(const Game *game, int x, int y, int z,
+                                    int slot);
+
+/* Death puff: a few grey wisps where the body stood, the era's poof. */
+static void emit_death_puff(Game *game, float x, float y, float z) {
+    for (int i = 0; i < 6; ++i) {
+        int slot = -1;
+        float oldest = -1.0f;
+        for (int p = 0; p < BREAK_PARTICLE_LIMIT; ++p) {
+            if (!game->break_particles[p].alive) {
+                slot = p;
+                break;
+            }
+            if (oldest < 0.0f || game->break_particles[p].age > oldest) {
+                oldest = game->break_particles[p].age;
+                slot = p;
+            }
+        }
+        if (slot < 0) return;
+        BreakParticle *particle = &game->break_particles[slot];
+        const uint32_t salt = particle_spawn_salt(game, (int)x, (int)y, (int)z,
+                                                  slot + 131 + i * 17);
+        memset(particle, 0, sizeof(*particle));
+        const float angle = (float)i * 1.0471976f + (float)(salt & 7u) * 0.1f;
+        particle->x = x + sinf(angle) * 0.25f;
+        particle->y = y + (float)((salt >> 3) & 7u) * 0.08f;
+        particle->z = z + cosf(angle) * 0.25f;
+        particle->vx = sinf(angle) * 0.9f;
+        particle->vy = 0.5f + (float)((salt >> 6) & 3u) * 0.2f;
+        particle->vz = cosf(angle) * 0.9f;
+        particle->lifetime = 0.7f + (float)((salt >> 9) & 3u) * 0.1f;
+        particle->smoke = 1;
+        particle->alive = 1;
+    }
+}
+
+/* A mob speaking: idle calls and hurt cries use the kind's voice; the
+   voiceless (creepers) fall back to the plain struck-mob thud when hurt.
+   Deaths add the puff. All positional, so a far cow is a far moo. */
+static void game_mob_voice(void *ctx, uint8_t mob_kind, uint8_t event,
+                           float x, float y, float z) {
+    Game *game = (Game *)ctx;
+    if (!game) return;
+    int sound = mob_voice_sound(mob_kind);
+    if (sound < 0) {
+        if (event == MOB_VOICE_IDLE) return;
+        sound = MINENANO_SOUND_MOB_HURT;
+    }
+    game_audio_at(game, sound, x, y, z);
+    if (event == MOB_VOICE_DEATH) emit_death_puff(game, x, y - 0.2f, z);
+}
+
+/* A sheared sheep finishing its graze eats the grass under it (the cell
+   becomes dirt) and regrows its fleece. */
+static int game_mob_graze(void *ctx, int x, int y, int z) {
+    Game *game = (Game *)ctx;
+    if (!game || game_block(game, x, y, z) != BLOCK_GRASS) return 0;
+    if (game_set_block(game, x, y, z, BLOCK_DIRT) != WORLD_ACCESS_OK) return 0;
+    game->changed_blocks++;
+    game_mark_persistent_change(game);
+    return 1;
+}
+
 static MobObserver game_mob_observer(Game *game) {
     MobObserver obs;
     obs.los = game_mob_los;
@@ -2474,6 +2558,10 @@ static MobObserver game_mob_observer(Game *game) {
     obs.fireball_ctx = game;
     obs.fuse = game_mob_fuse;
     obs.fuse_ctx = game;
+    obs.voice = game_mob_voice;
+    obs.voice_ctx = game;
+    obs.graze = game_mob_graze;
+    obs.graze_ctx = game;
     return obs;
 }
 /* Night follows the renderer's sun exactly: sky.c builds the sun direction
@@ -7511,9 +7599,11 @@ static void game_update_ambience(Game *game, float dt) {
         game->ambient_rain_timer = 0.9f;
         game->ambient_thunder_timer = 13.0f;
     }
-    game->ambient_mob_timer -= dt;
-    if (game->ambient_mob_timer > 0.0f) return;
+    /* Mob calls are each body's own now (idle voices through the mob
+       observer), so the old "nearest body growls every 7 s" stand-in is
+       retired; the timer field stays for layout stability. */
     game->ambient_mob_timer = 7.0f;
+    return;
     /* The nearest body within earshot idly calls: a quiet hurt voice reads
        as a growl/oink at this size, and silence past 12 blocks keeps the
        night from narrating itself. */
@@ -7953,6 +8043,49 @@ static int cow_in_reach(const Game *game) {
         const float len = sqrtf(d2);
         if (len < 1.0e-4f) return 1;
         if ((dx * fx + dy * fy + dz * fz) / len < 0.6f) continue;
+        return 1;
+    }
+    return 0;
+}
+
+/* Shears on a sheep in the crosshair: one to three wool at the sheep, the
+   fleece gone until it grazes grass again, one point of shear wear. Same
+   forward-cone pick as the cow's bucket. Returns 1 when a sheep was in
+   reach (sheared now or already bare). */
+static int shear_sheep(Game *game) {
+    if (game->tool_kind != TOOL_SHEARS) return 0;
+    const float fx = sinf(game->yaw) * cosf(game->pitch);
+    const float fy = sinf(game->pitch);
+    const float fz = cosf(game->yaw) * cosf(game->pitch);
+    for (int i = 0; i < MOB_LIMIT; ++i) {
+        Mob *mob = &game->mobs.mobs[i];
+        if (!mob->alive || mob->kind != MOB_KIND_SHEEP) continue;
+        const float dx = mob->x - game->x;
+        const float dy = (mob->y + mob->height * 0.5f) - game->y;
+        const float dz = mob->z - game->z;
+        const float d2 = dx * dx + dy * dy + dz * dz;
+        if (d2 > REACH * REACH) continue;
+        const float len = sqrtf(d2);
+        if (len >= 1.0e-4f && (dx * fx + dy * fy + dz * fz) / len < 0.6f)
+            continue;
+        if (mob->sheared) {
+            game_notify(game, STATUS_ALREADY_SHEARED);
+            return 1;
+        }
+        mob->sheared = 1;
+        const uint32_t roll =
+            block_drop_roll(game, (int)mob->x, (int)mob->y, (int)mob->z);
+        game_spawn_item(game, RECIPE_BLOCK, BLOCK_WOOL,
+                        (uint8_t)(1u + (roll >> 8) % 3u), mob->x,
+                        mob->y + mob->height, mob->z);
+        /* The era's little hop as the fleece comes off. */
+        if (mob->on_ground) {
+            mob->vy = 3.0f;
+            mob->on_ground = 0;
+        }
+        game_audio_at(game, MINENANO_SOUND_SHEEP, mob->x, mob->y, mob->z);
+        wear_tool(game);
+        game_notify(game, STATUS_SHEARED);
         return 1;
     }
     return 0;
@@ -8818,7 +8951,7 @@ static void arrows_update(Game *game, float dt) {
                 a->projectile != PROJECTILE_SNOWBALL &&
                 a->projectile != PROJECTILE_FIREBALL &&
                 mobs_damage_at(&game->mobs, nx, ny, nz, 0.35f, 4, &obs) > 0) {
-                game_audio_at(game, MINENANO_SOUND_MOB_HURT, nx, ny, nz);
+                /* The struck body cries through its own voice (observer). */
                 hit = 3;
                 break;
             }
@@ -8922,7 +9055,7 @@ static void game_update_actions(Game *game, uint32_t held, uint32_t pressed,
         const MobObserver attack_obs = game_mob_observer(game);
         if (mobs_player_attack(&game->mobs, game->x, game->y - 1.0f, game->z,
                                game->yaw, 4.0f, damage, &attack_obs) > 0) {
-            game_audio(MINENANO_SOUND_MOB_HURT);
+            /* The cry comes from the struck body's own voice. */
             wear_tool(game);
         }
         /* A swing that found no mob still meets a ghast's burst: melee
@@ -9020,6 +9153,9 @@ static void game_update_actions(Game *game, uint32_t held, uint32_t pressed,
             game->place_cooldown = PLACE_REPEAT;
         } else if ((pressed & INPUT_PLACE) &&
                    dye_wool_target(game, game_held_material(game))) {
+            game->held_swing = 1.0f;
+            game->place_cooldown = PLACE_REPEAT;
+        } else if ((pressed & INPUT_PLACE) && shear_sheep(game)) {
             game->held_swing = 1.0f;
             game->place_cooldown = PLACE_REPEAT;
         } else {

@@ -150,7 +150,8 @@ static int clear_los(void *ctx, float x0, float y0, float z0, float x1,
 
 static const MobObserver clear_observer = {clear_los, NULL, NULL, NULL,
                                           NULL, NULL, NULL, NULL,
-                                          NULL, NULL, NULL, NULL};
+                                          NULL, NULL, NULL, NULL,
+                                   NULL, NULL, NULL, NULL};
 
 /* The spawner is parked for every case: this file measures the bodies it
    places, and an extra arrival mid-assertion would be noise, not coverage. */

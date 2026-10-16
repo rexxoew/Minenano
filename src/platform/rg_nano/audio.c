@@ -29,10 +29,21 @@
 #define SPLASH_SAMPLES (MINENANO_AUDIO_RATE / 4)
 #define PORTAL_SAMPLES (MINENANO_AUDIO_RATE * 45 / 100)
 #define FUSE_SAMPLES (MINENANO_AUDIO_RATE / 2)
+/* Mob voices. The longest (moo, groan, wail) set the scratch size. */
+#define PIG_SAMPLES (MINENANO_AUDIO_RATE * 24 / 100)
+#define COW_SAMPLES (MINENANO_AUDIO_RATE * 60 / 100)
+#define SHEEP_SAMPLES (MINENANO_AUDIO_RATE * 45 / 100)
+#define CHICKEN_SAMPLES (MINENANO_AUDIO_RATE * 20 / 100)
+#define ZOMBIE_SAMPLES (MINENANO_AUDIO_RATE * 60 / 100)
+#define SKELETON_SAMPLES (MINENANO_AUDIO_RATE * 22 / 100)
+#define SPIDER_SAMPLES (MINENANO_AUDIO_RATE * 28 / 100)
+#define GHAST_SAMPLES (MINENANO_AUDIO_RATE * 60 / 100)
+#define PIGMAN_SAMPLES (MINENANO_AUDIO_RATE * 30 / 100)
+#define SLIME_SAMPLES (MINENANO_AUDIO_RATE * 12 / 100)
 
 /* The distance-scaled write stages through a stack temp; it must fit the
    longest baked buffer. The static asserts below pin that. */
-#define AUDIO_VOICE_SCRATCH FUSE_SAMPLES
+#define AUDIO_VOICE_SCRATCH COW_SAMPLES
 _Static_assert(BREAK_SAMPLES <= AUDIO_VOICE_SCRATCH, "scratch fits break");
 _Static_assert(PLACE_SAMPLES <= AUDIO_VOICE_SCRATCH, "scratch fits place");
 _Static_assert(STEP_SAMPLES <= AUDIO_VOICE_SCRATCH, "scratch fits step");
@@ -45,6 +56,9 @@ _Static_assert(MOB_HURT_SAMPLES <= AUDIO_VOICE_SCRATCH, "scratch fits hurt");
 _Static_assert(SPLASH_SAMPLES <= AUDIO_VOICE_SCRATCH, "scratch fits splash");
 _Static_assert(PORTAL_SAMPLES <= AUDIO_VOICE_SCRATCH, "scratch fits portal");
 _Static_assert(FUSE_SAMPLES <= AUDIO_VOICE_SCRATCH, "scratch fits fuse");
+_Static_assert(ZOMBIE_SAMPLES <= AUDIO_VOICE_SCRATCH, "scratch fits groan");
+_Static_assert(GHAST_SAMPLES <= AUDIO_VOICE_SCRATCH, "scratch fits wail");
+_Static_assert(SHEEP_SAMPLES <= AUDIO_VOICE_SCRATCH, "scratch fits bleat");
 
 static unsigned char s_break[BREAK_SAMPLES];
 static unsigned char s_place[PLACE_SAMPLES];
@@ -70,13 +84,26 @@ static unsigned char s_step_grass[STEP_SAMPLES];
 static unsigned char s_splash[SPLASH_SAMPLES];
 static unsigned char s_portal[PORTAL_SAMPLES];
 static unsigned char s_fuse[FUSE_SAMPLES];
+/* Mob voices: every kind its own call. */
+static unsigned char s_pig[PIG_SAMPLES];
+static unsigned char s_cow[COW_SAMPLES];
+static unsigned char s_sheep[SHEEP_SAMPLES];
+static unsigned char s_chicken[CHICKEN_SAMPLES];
+static unsigned char s_zombie[ZOMBIE_SAMPLES];
+static unsigned char s_skeleton[SKELETON_SAMPLES];
+static unsigned char s_spider[SPIDER_SAMPLES];
+static unsigned char s_ghast[GHAST_SAMPLES];
+static unsigned char s_pigman[PIGMAN_SAMPLES];
+static unsigned char s_slime[SLIME_SAMPLES];
 
 static unsigned char *const s_buffers[MINENANO_SOUND_COUNT] = {
     s_break, s_place, s_step, s_hurt, s_craft, s_pickup,
     s_break_stone, s_break_wood, s_break_sand, s_break_grass,
     s_step_stone, s_step_wood, s_step_sand, s_step_grass,
     s_explode, s_shoot, s_mob_hurt,
-    s_splash, s_portal, s_fuse
+    s_splash, s_portal, s_fuse,
+    s_pig, s_cow, s_sheep, s_chicken, s_zombie, s_skeleton, s_spider,
+    s_ghast, s_pigman, s_slime
 };
 
 static const int s_lengths[MINENANO_SOUND_COUNT] = {
@@ -85,7 +112,10 @@ static const int s_lengths[MINENANO_SOUND_COUNT] = {
     BREAK_SAMPLES, BREAK_SAMPLES, BREAK_SAMPLES, BREAK_SAMPLES,
     STEP_SAMPLES, STEP_SAMPLES, STEP_SAMPLES, STEP_SAMPLES,
     EXPLODE_SAMPLES, SHOOT_SAMPLES, MOB_HURT_SAMPLES,
-    SPLASH_SAMPLES, PORTAL_SAMPLES, FUSE_SAMPLES
+    SPLASH_SAMPLES, PORTAL_SAMPLES, FUSE_SAMPLES,
+    PIG_SAMPLES, COW_SAMPLES, SHEEP_SAMPLES, CHICKEN_SAMPLES, ZOMBIE_SAMPLES,
+    SKELETON_SAMPLES, SPIDER_SAMPLES, GHAST_SAMPLES, PIGMAN_SAMPLES,
+    SLIME_SAMPLES
 };
 
 /* Shared envelope: exponential-style decay (decay_percent of the peak gone
@@ -178,6 +208,64 @@ static void audio_add_noise(unsigned char *samples, int count, int amplitude,
     }
 }
 
+/* An animal call: a harmonic voice with vibrato (vib_hz, vib_percent of the
+   pitch), a pitch glide, and `syllables` gated bursts (1 = one continuous
+   call; 2-3 = an oink's grunts, a cluck's pecks). Each syllable gets its own
+   attack and release so the gaps are clean silence, never clicks. */
+static void audio_fill_call(unsigned char *samples, int count, unsigned hz,
+                            int amplitude, int bright, int glide_percent,
+                            int decay_percent, float vib_hz, int vib_percent,
+                            int syllables) {
+    const float rate = (float)MINENANO_AUDIO_RATE;
+    const float bright01 = (float)bright / 100.0f;
+    const float glide = (float)glide_percent / 100.0f;
+    const float norm = 1.0f + 0.53f * bright01;
+    const float base = (float)hz / rate;
+    const float depth = (float)vib_percent / 100.0f;
+    if (syllables < 1) syllables = 1;
+    const int span = count / syllables;
+    float phase = 0.0f;
+    for (int i = 0; i < count; ++i) {
+        const float frac = count > 1 ? (float)i / (float)(count - 1) : 0.0f;
+        const float vib =
+            1.0f + depth * sinf(6.2831853f * vib_hz * (float)i / rate);
+        phase += base * (1.0f + (glide - 1.0f) * frac) * vib;
+        const float p1 = phase * 6.2831853f;
+        float v = sinf(p1) + bright01 * (0.35f * sinf(2.0f * p1 + 0.7f) +
+                                         0.18f * sinf(3.0f * p1 + 1.3f));
+        v /= norm;
+        /* Syllable gate: 70 % voiced, 30 % gap, per syllable. */
+        float gate = 1.0f;
+        if (syllables > 1) {
+            const int local = i % span;
+            const int voiced = span * 7 / 10;
+            gate = local < voiced ? audio_envelope(local, voiced, 30, 0) : 0.0f;
+        }
+        samples[i] = audio_quantize((float)amplitude * gate *
+                                    audio_envelope(i, count, decay_percent, 0) *
+                                    v);
+    }
+}
+
+/* A rattle or chitter: noise chopped into `bursts` clicks. */
+static void audio_fill_rattle(unsigned char *samples, int count, int amplitude,
+                              float smooth, int bursts) {
+    uint32_t rng = 0x5EEDu + (uint32_t)bursts;
+    float lp = 0.0f;
+    const int span = count / (bursts > 0 ? bursts : 1);
+    for (int i = 0; i < count; ++i) {
+        rng = rng * 1664525u + 1013904223u;
+        const float white = (float)(rng >> 9) / 8388607.0f - 0.5f;
+        lp += (white - lp) * smooth;
+        const int local = i % span;
+        const int voiced = span / 2;
+        const float gate =
+            local < voiced ? audio_envelope(local, voiced, 70, 0) : 0.0f;
+        samples[i] = audio_quantize((float)amplitude * 2.0f * lp * gate *
+                                    audio_envelope(i, count, 20, 0));
+    }
+}
+
 static int s_filled = 0;
 static void audio_fill_all(void) {
     if (s_filled) return;
@@ -211,6 +299,27 @@ static void audio_fill_all(void) {
     audio_fill_noise(s_splash, SPLASH_SAMPLES, 50, 0.30f, 85, 0);
     audio_fill_voice(s_portal, PORTAL_SAMPLES, 180u, 44, 70, 400, 35);
     audio_fill_noise(s_fuse, FUSE_SAMPLES, 44, 0.65f, 0, 1);
+    /* Mob voices, original syntheses in the era's spirit (no samples):
+       oink = two nasal grunts falling; moo = a long low call that sags;
+       baa = a bleat, fast vibrato; cluck = three short high pecks; groan
+       = a slow low moan with a rough edge; rattle = dry bone clicks;
+       spider = a hissing chitter; ghast = a high falling wail; pigman = a
+       short rough grunt; slime = a low wet squish. */
+    audio_fill_call(s_pig, PIG_SAMPLES, 290u, 46, 75, 82, 20, 0.0f, 0, 2);
+    audio_fill_call(s_cow, COW_SAMPLES, 150u, 50, 60, 82, 45, 4.5f, 3, 1);
+    audio_fill_call(s_sheep, SHEEP_SAMPLES, 420u, 42, 55, 92, 40, 11.0f, 7, 1);
+    audio_fill_call(s_chicken, CHICKEN_SAMPLES, 1050u, 36, 40, 75, 20, 0.0f,
+                    0, 3);
+    audio_fill_call(s_zombie, ZOMBIE_SAMPLES, 95u, 48, 85, 80, 35, 3.0f, 8, 1);
+    audio_add_noise(s_zombie, ZOMBIE_SAMPLES, 10, 0.08f, 40);
+    audio_fill_rattle(s_skeleton, SKELETON_SAMPLES, 46, 0.70f, 5);
+    audio_fill_rattle(s_spider, SPIDER_SAMPLES, 34, 0.45f, 7);
+    audio_fill_call(s_ghast, GHAST_SAMPLES, 720u, 38, 30, 55, 50, 6.0f, 4, 1);
+    audio_fill_call(s_pigman, PIGMAN_SAMPLES, 170u, 48, 80, 72, 40, 0.0f, 0,
+                    1);
+    audio_add_noise(s_pigman, PIGMAN_SAMPLES, 12, 0.10f, 60);
+    audio_fill_call(s_slime, SLIME_SAMPLES, 85u, 46, 20, 150, 70, 0.0f, 0, 1);
+    audio_add_noise(s_slime, SLIME_SAMPLES, 16, 0.12f, 80);
 }
 
 #endif /* defined(__linux__) || defined(MINENANO_TESTING) */
