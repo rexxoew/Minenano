@@ -1,5 +1,15 @@
 # Changelog
 
+## Masmorras, mecânicas da era e OPK final do dia (2026-10-16)
+
+Mescladas as sessões paralelas: **masmorras** com spawner, mobs e baú de loot
+(gerador v11, `docs/DUNGEONS.md`) e **mecânicas** mais próximas do Beta
+(pistão em cadeia, fogo, cama obstruída, esmagamento; o baú de 27 slots ficou
+de fora com o motivo em `docs/MECHANICS_PASS.md`). `dist/minenano.opk` foi
+reconstruído com tudo; mundos v10 salvos são recusados. Fast e deep passam na
+árvore mesclada (76 execuções, 224 s no deep). O aparelho RG Nano segue NOT
+VERIFIED.
+
 ## Masmorras com spawner, mobs e baú de loot (2026-10-16)
 
 Masmorras da era no subsolo: sala de pedregulho (5x5 a 7x7 por dentro, com
