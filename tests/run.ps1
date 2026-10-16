@@ -479,6 +479,10 @@ Add-Test 'test_worldgen' -Tier deep
 # Generator memos (height, biome, feature cell, tree list): memo ON must be
 # byte-identical to memo OFF for sections, LOD1 cells and oracle cells.
 Add-Test 'test_worldgen_memo'
+# Generator v10 rules measured against Beta 1.7.3: ore ranges and counts,
+# bedrock floor, cave lava, rare surface lava, trees per biome, desert and
+# cold ground.
+Add-Test 'test_worldgen_beta'
 Add-Test 'test_lod'
 # Chunk slicing equivalence: 4/8/16 slices byte-identical to one slice.
 Add-Test 'slice_equiv' -Arguments @((Join-Path $testDir 'slice_equiv.csv'))

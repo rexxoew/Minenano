@@ -794,20 +794,31 @@ uint32_t worldgen_leaf_tint(uint8_t biome) {
 /* Terrain cell                                                              */
 /* ------------------------------------------------------------------------- */
 
-/* Approximate classic ore veins with deterministic 3x2x3 patches; thresholds
-   fall with depth like the classic progression. */
+/* Classic ore veins as deterministic 3x2x3 patches, each thinned to about
+   half its cells by a per-cell hash so a vein reads as a blob (~9 blocks)
+   rather than a box. v10 matches Beta 1.7.3's populate pass by height range
+   and by the measured mean count per 16x16 chunk column (tests/
+   terrain_census.c; Beta references in docs/PERF_WORLDGEN_PASS.md):
+   coal any depth ~140, iron y<=63 ~77, gold y<=31 ~8, redstone y<=15 ~25,
+   diamond y<=15 ~3, lapis y<=30 ~3.4. v9 capped iron at y 32 and drew a
+   tenth of Beta's iron, a fifth of its redstone and a third of its
+   diamonds. The scarce ores are tested first, so a patch two rolls claim
+   keeps the scarce one; coal moved into the same vein scheme (v9 scattered
+   it as single cells). */
 static uint8_t ore_at(int x, int y, int z, uint32_t salt) {
     const int gx = x / 3, gy = y / 2, gz = z / 3;
-    if (y <= 12 && hash3(gx, gy, gz, salt ^ 0x31u) % 1700u == 0u)
+    if (hash3(x, y, z, salt ^ 0x0e1au) & 1u) return BLOCK_AIR;
+    if (y <= 15 && hash3(gx, gy, gz, salt ^ 0x31u) % 430u == 0u)
         return BLOCK_DIAMOND_ORE;
-    if (y <= 16 && hash3(gx, gy, gz, salt ^ 0x53u) % 720u == 0u)
-        return BLOCK_REDSTONE_ORE;
-    if (y <= 28 && hash3(gx, gy, gz, salt ^ 0x79u) % 1900u == 0u)
+    if (y <= 30 && hash3(gx, gy, gz, salt ^ 0x79u) % 870u == 0u)
         return BLOCK_LAPIS_ORE;
-    if (y <= 24 && hash3(gx, gy, gz, salt ^ 0x97u) % 1500u == 0u)
+    if (y <= 31 && hash3(gx, gy, gz, salt ^ 0x97u) % 375u == 0u)
         return BLOCK_GOLD_ORE;
-    if (y <= 32 && hash3(gx, gy, gz, salt ^ 0xb5u) % 1200u == 0u)
+    if (y <= 15 && hash3(gx, gy, gz, salt ^ 0x53u) % 54u == 0u)
+        return BLOCK_REDSTONE_ORE;
+    if (y <= 63 && hash3(gx, gy, gz, salt ^ 0xb5u) % 81u == 0u)
         return BLOCK_IRON_ORE;
+    if (hash3(gx, gy, gz, salt) % 52u == 0u) return BLOCK_COAL_ORE;
     return BLOCK_AIR;
 }
 
@@ -967,11 +978,10 @@ static void terrain_cell(int gx, int gy, int gz, int height, uint8_t biome,
                            noise3((float)gx * 0.16f, (float)gy * 0.24f,
                                   (float)gz * 0.16f, cave_salt + 1u) * 0.32f;
         if (cave > 0.63f) {
-            *out = BLOCK_AIR;
-            return;
-        }
-        if ((hash3(gx, gy, gz, ore_salt) % 512u) < 3u) {
-            *out = BLOCK_COAL_ORE;
+            /* v10: Beta's carver floods every cave cell at y <= 10 with
+               lava, the era's deep-cave lava lakes and the reason diamond
+               runs sit at y 11-12. */
+            *out = gy <= 10 ? BLOCK_STATIONARY_LAVA : BLOCK_AIR;
             return;
         }
         WG_BEGIN(WG_ORE);
@@ -1046,7 +1056,20 @@ static int lake_for_chunk(uint32_t seed, uint32_t version, int cx, int cz,
     const int ground = worldgen_surface_height(seed, version, ox, oz);
     if (ground < 0) return 0;
     if (!lava && ground <= WORLD_SEA_LEVEL + 1) return 0;  /* water on land */
-    const int cy = ground - 2 - (int)((h >> 20) % 3u);
+    int cy = ground - 2 - (int)((h >> 20) % 3u);
+    if (lava) {
+        /* v10: Beta keeps lava lakes underground - its depth roll lands
+           under the terrain almost always and a lake above sea level is
+           allowed one time in ten - so a lava pool on open grass is a rare
+           find, not one chunk in eight. The other nine sink into a buried
+           pocket (lava floor, air above) that caves and mines run into. */
+        const uint32_t d = hash3(cx, 1, cz, seed ^ 0x1a4e5u);
+        if (d % 10u != 0u) {
+            const int deepest = ground - 10 < 60 ? ground - 10 : 60;
+            if (deepest < 8) return 0;
+            cy = 8 + (int)((d >> 8) % (uint32_t)(deepest - 7));
+        }
+    }
     if (cy < 6) return 0;
     out->ox = ox;
     out->oz = oz;
@@ -1555,21 +1578,24 @@ static int trees_for_chunk_compute(uint32_t seed, uint32_t version, int cx,
         const uint8_t biome = worldgen_biome_at(seed, version, gx, gz);
         unsigned presence = 0;
         switch (biome) {
-        /* v5 Beta 1.7.3 tuning: forests read as forest (oak + birch mix),
-           taiga as unbroken spruce, plains as open meadow with a lone oak
-           here and there, tundra as white expanse with an occasional pine
-           for scale. Desert/beach/ocean stay bare. */
-        case BIOME_FOREST: presence = 88; break;
+        /* v10, Beta 1.7.3's per-chunk tree count: forest, rainforest
+           (jungle here) and taiga get base + 5 (5-8 trees, capped by the
+           four candidates a chunk has), seasonal forest base + 2; plains,
+           desert and tundra subtract 20, so they hold no tree at all; every
+           other biome (savanna, shrubland, swamp) only keeps the one-in-ten
+           bonus tree. v9's lone plains oaks, tundra pines and the denser
+           savanna/swamp/shrubland stands were not the era's. Presence only
+           rolls against the frozen layout hash, so every tree that stays
+           keeps its exact position. */
+        case BIOME_FOREST: presence = 96; break;
         case BIOME_SEASONAL: presence = 72; break;
-        case BIOME_TAIGA:  presence = 78; break;
-        case BIOME_SHRUBLAND: presence = s_idx == 0 ? 20 : 6; break;
-        case BIOME_JUNGLE: presence = 70; break;
-        case BIOME_SWAMP:  presence = 35; break;
-        case BIOME_SAVANNA: presence = s_idx == 0 ? 32 : 12; break;
-        case BIOME_PLAINS: presence = s_idx == 0 ? 10 : 0; break;
-        case BIOME_TUNDRA: presence = s_idx == 0 ? 3 : 0; break;
+        case BIOME_TAIGA:  presence = 92; break;
+        case BIOME_JUNGLE: presence = 94; break;
+        case BIOME_SHRUBLAND:
+        case BIOME_SWAMP:
+        case BIOME_SAVANNA: presence = s_idx == 0 ? 10 : 0; break;
         case BIOME_MOUNTAINS: presence = s_idx == 0 ? 20 : 0; break;
-        default: presence = 0; break;
+        default: presence = 0; break;   /* plains, tundra, desert, coast */
         }
         if ((h % 100u) >= presence) continue;
         const int ground = worldgen_surface_height(seed, version, gx, gz);
@@ -1582,35 +1608,30 @@ static int trees_for_chunk_compute(uint32_t seed, uint32_t version, int cx,
 
         const uint32_t s = hash4(cx * 4 + s_idx, 7, cz * 4 + s_idx, WORLDGEN_LAYOUT_VERSION, seed ^ 0x2c9277b5u);
         const unsigned pick = s % 100u;
+        /* v10 species, Beta 1.7.3's getRandomWorldGenForTrees: the forest
+           is one birch in five and a third of the rest big oaks; the
+           rainforest a third big oaks; the taiga all spruce; every other
+           biome the default oak with one big oak in ten. The tall TREE_JUNGLE
+           crown stands in for the big oak (same oak wood and leaves). The
+           era had no acacia and no bush trees: v9's savanna umbrellas and
+           shrub/swamp/forest bushes are gone. */
         uint8_t kind;
         switch (biome) {
         case BIOME_FOREST:
-            kind = pick < 60 ? TREE_OAK : (pick < 90 ? TREE_BIRCH : TREE_BUSH);
-            break;
-        case BIOME_SEASONAL:
-            kind = pick < 55 ? TREE_OAK : (pick < 90 ? TREE_BIRCH : TREE_BUSH);
-            break;
-        case BIOME_SHRUBLAND:
-            kind = pick < 70 ? TREE_BUSH : TREE_OAK;
+            kind = pick < 20 ? TREE_BIRCH : (pick < 47 ? TREE_JUNGLE : TREE_OAK);
             break;
         case BIOME_TAIGA:
         case BIOME_TUNDRA:
             kind = TREE_SPRUCE; /* Authentic 100% spruce in cold biomes */
             break;
         case BIOME_JUNGLE:
-            kind = pick < 62 ? TREE_JUNGLE : (pick < 88 ? TREE_OAK : TREE_BUSH);
-            break;
-        case BIOME_SWAMP:
-            kind = pick < 65 ? TREE_BUSH : TREE_OAK;
-            break;
-        case BIOME_SAVANNA:
-            kind = pick < 72 ? TREE_ACACIA : TREE_BUSH;
+            kind = pick < 33 ? TREE_JUNGLE : TREE_OAK;
             break;
         case BIOME_MOUNTAINS:
             kind = pick < 80 ? TREE_SPRUCE : TREE_OAK;
             break;
         default:
-            kind = pick < 76 ? TREE_OAK : TREE_BIRCH;
+            kind = pick < 10 ? TREE_JUNGLE : TREE_OAK;
             break;
         }
 
@@ -1717,10 +1738,10 @@ static int plant_weights(uint8_t biome, unsigned *grass, unsigned *dandelion,
         *dead = 0; return 1;
     case BIOME_SAVANNA:
         *grass = 95; *dandelion = 4; *rose = 2; *brown = 0; *red = 0;
-        *dead = 10; return 1;
+        *dead = 0; return 1;
     case BIOME_SWAMP:
         *grass = 70; *dandelion = 4; *rose = 2; *brown = 16; *red = 10;
-        *dead = 6; return 1;
+        *dead = 0; return 1;
     case BIOME_TAIGA:
         *grass = 45; *dandelion = 2; *rose = 1; *brown = 4; *red = 2;
         *dead = 0; return 1;
@@ -1732,7 +1753,7 @@ static int plant_weights(uint8_t biome, unsigned *grass, unsigned *dandelion,
         *dead = 0; return 0;   /* wind-swept ice, nothing grows */
     case BIOME_SHRUBLAND:
         *grass = 65; *dandelion = 4; *rose = 3; *brown = 2; *red = 1;
-        *dead = 20; return 1;
+        *dead = 0; return 1;
     case BIOME_SEASONAL:
         *grass = 85; *dandelion = 10; *rose = 8; *brown = 4; *red = 2;
         *dead = 0; return 1;
@@ -1778,7 +1799,9 @@ static int plant_for_column(uint32_t seed, uint32_t version, int gx, int gz,
             out->count = (uint8_t)(1u + (h >> 12) % 3u);
             return 1;
         }
-        if (roll < 86u) {
+        /* v10: Beta seeds two dead bushes per desert chunk and none in
+           any other biome; v9 drew ~16 per chunk here (60 in 1000). */
+        if (roll < 36u) {
             out->block = BLOCK_DEAD_BUSH;
             out->count = 1;
             return 1;
