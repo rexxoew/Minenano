@@ -1150,7 +1150,8 @@ static const char *const status_texts[] = {
     "ARMOR EQUIPPED", "NOT ARMOR", "ARMOR BROKE", "CHEST FULL", "SWITCHED",
     "FIRE LIT", "PORTAL LIT", "BARTERED", "TNT LIT", "SHEARED",
     "ALREADY SHEARED",
-    "WORLD DELETED", "DELETE FAILED", "OLD WORLD IN SLOT"
+    "WORLD DELETED", "DELETE FAILED", "OLD WORLD IN SLOT",
+    "MONSTERS NEARBY"
 };
 _Static_assert(sizeof(status_texts) / sizeof(status_texts[0]) == STATUS_COUNT,
                "status_texts must name every STATUS_* in declaration order");
@@ -1178,6 +1179,7 @@ int game_status_is_bad(uint8_t message) {
         case STATUS_NO_BLOCK_IN_HAND:
         case STATUS_TOOL_BROKE:
         case STATUS_NOT_NIGHT:
+        case STATUS_MONSTERS_NEARBY:
         case STATUS_NO_ARROWS:
         case STATUS_NOT_ARMOR:
         case STATUS_ARMOR_BROKE:
@@ -9763,14 +9765,19 @@ static void farm_tick(Game *game) {
 /* Using a bed: the spawn point moves there and, at night, the player sleeps
    through to sunrise and wakes a little healed. During the day the bed still
    sets the spawn, which is the only answer a press deserves on a 240x240
-   panel. One function so the day and night branches cannot disagree about the
-   spawn coordinates. */
+   panel. As in the era, a hostile within 8 blocks (5 up or down) refuses the
+   sleep: skipping the night must not be an escape from a zombie at the door.
+   One function so every branch agrees about the spawn coordinates. */
 static void use_bed(Game *game, int x, int y, int z) {
     game->bed_x = (int16_t)x;
     game->bed_y = (int16_t)y;
     game->bed_z = (int16_t)z;
     game->has_bed_spawn = 1;
-    if (game_is_night(game)) {
+    if (game_is_night(game) &&
+        mobs_hostile_near(&game->mobs, game->x, game->y - 1.0f, game->z,
+                          BED_MONSTER_RADIUS, BED_MONSTER_HEIGHT)) {
+        game_notify(game, STATUS_MONSTERS_NEARBY);
+    } else if (game_is_night(game)) {
         game->day_phase = 0.25f;   /* sunrise */
         if (game->health + BED_SLEEP_HEAL > MAX_PLAYER_HEALTH)
             game->health = MAX_PLAYER_HEALTH;

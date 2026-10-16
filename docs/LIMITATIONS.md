@@ -154,7 +154,8 @@
   world or dropping as an item); there is no crush damage, and no
   gravity for any other block. Flint and steel (flint + iron) lights
   fires, portals and TNT. A bed sleeps instantly through to dawn and
-  anchors the respawn; there is no sleep animation, no "bed is
+  anchors the respawn, but refuses the sleep with a hostile within 8
+  blocks ("MONSTERS NEARBY"); there is no sleep animation, no "bed is
   obstructed" rule. Monster spawn reads the candidate's own light in a
   24–128 ring with packs of four (caves breed hostiles at noon,
   lamplight shelters at midnight); spiders are neutral by day and never

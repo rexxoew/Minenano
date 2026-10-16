@@ -242,10 +242,37 @@ static int test_bed(Game *game) {
        cycle): "still noon" means it did not jump to sunrise. */
     CHECK(game->day_phase > 0.49f && game->day_phase < 0.51f);
 
-    game->day_phase = 0.0f;   /* midnight: sleep through to sunrise */
+    /* Midnight with a zombie 4 blocks away: the era refuses the sleep
+       ("you may not rest now"), the clock does not jump and nothing heals.
+       The spawn still sits on the bed. A pigman at the same distance is
+       neutral and does not count. */
+    game->day_phase = 0.0f;
+    mobs_init(&game->mobs, 0);
+    mob_setup(&game->mobs.mobs[0], MOB_KIND_ZOMBIE, game->x + 4.0f,
+              (float)arena_feet, game->z);
+    game->mobs.mobs[0].alive = 1;
+    game->health = 10;
+    press(game, INPUT_CRAFT);
+    CHECK(game->status_message == STATUS_MONSTERS_NEARBY);
+    CHECK(game->day_phase < 0.05f || game->day_phase > 0.95f);
+    CHECK(game->health == 10);
+    CHECK(game->has_bed_spawn == 1 && game->bed_x == x && game->bed_z == z);
+    CHECK(strcmp(game_status_text(STATUS_MONSTERS_NEARBY), "MONSTERS NEARBY") == 0);
+    /* Beyond 8 blocks the zombie no longer bars the bed. */
+    CHECK(!mobs_hostile_near(&game->mobs, game->x + 12.5f, (float)arena_feet,
+                             game->z, BED_MONSTER_RADIUS, BED_MONSTER_HEIGHT));
+    mob_setup(&game->mobs.mobs[0], MOB_KIND_ZOMBIE_PIGMAN, game->x + 4.0f,
+              (float)arena_feet, game->z);
+    game->mobs.mobs[0].alive = 1;
+    CHECK(!mobs_hostile_near(&game->mobs, game->x, (float)arena_feet, game->z,
+                             BED_MONSTER_RADIUS, BED_MONSTER_HEIGHT));
+
+    game->day_phase = 0.0f;   /* midnight, room clear: sleep to sunrise */
+    mobs_init(&game->mobs, 0);
     advance(game, 0.5f);
     game->day_phase = 0.0f;
     game->health = 10;
+    mobs_init(&game->mobs, 0);   /* nothing the night spawned stays near */
     press(game, INPUT_CRAFT);
     CHECK(game->status_message == STATUS_SLEEPING);
     CHECK(game->day_phase > 0.24f && game->day_phase < 0.26f);

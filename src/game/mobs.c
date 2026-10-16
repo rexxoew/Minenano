@@ -1759,6 +1759,19 @@ int mobs_player_attack(MobPool *pool, float px, float py, float pz, float yaw,
     return damage;
 }
 
+int mobs_hostile_near(const MobPool *pool, float x, float y, float z,
+                      float horizontal, float vertical) {
+    if (!pool) return 0;
+    for (int i = 0; i < MOB_LIMIT; ++i) {
+        const Mob *m = &pool->mobs[i];
+        if (!m->alive || !mob_is_hostile(m->kind)) continue;
+        if (fabsf(m->x - x) <= horizontal && fabsf(m->z - z) <= horizontal &&
+            fabsf(m->y - y) <= vertical)
+            return 1;
+    }
+    return 0;
+}
+
 int mobs_count(const MobPool *pool) {
     if (!pool) return 0;
     int count = 0;

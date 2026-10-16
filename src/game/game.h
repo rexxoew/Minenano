@@ -62,6 +62,9 @@
 
 /* Bed sleeping heals a little on waking, as the era did. */
 #define BED_SLEEP_HEAL 4
+/* The era's sleep refusal box around the player: 8 blocks out, 5 up/down. */
+#define BED_MONSTER_RADIUS 8.0f
+#define BED_MONSTER_HEIGHT 5.0f
 /* Seconds a storm lightning strike lights the frame (Game.lightning_flash). */
 #define LIGHTNING_FLASH_SECONDS 0.3f
 /* Milk is a drink: Beta's only use for it was cake, which this game does not
@@ -921,6 +924,9 @@ enum {
     STATUS_DELETE_FAILED,
     /* Boot moved a single pre-slot world into its own slot. */
     STATUS_WORLD_MOVED,
+    /* Bed at night with a hostile within 8 blocks: the era's "you may not
+       rest now" refusal. The spawn still moves; only the sleep is denied. */
+    STATUS_MONSTERS_NEARBY,
     STATUS_COUNT
 };
 

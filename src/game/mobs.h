@@ -344,6 +344,12 @@ int mobs_nudge_at(MobPool *pool, float x, float y, float z, float radius,
                   float push);
 
 int mobs_count(const MobPool *pool);
+/* 1 when a live hostile body stands within `horizontal` blocks (x/z box) and
+   `vertical` blocks (feet height) of the point. The bed's refusal reads this:
+   the era will not let a player sleep with a monster that close. Neutral
+   kinds (the pigman) never count. */
+int mobs_hostile_near(const MobPool *pool, float x, float y, float z,
+                      float horizontal, float vertical);
 const Mob *mobs_at(const MobPool *pool, int index); /* NULL if invalid/dead */
 
 #endif

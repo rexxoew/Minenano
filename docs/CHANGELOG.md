@@ -1,5 +1,24 @@
 # Changelog
 
+## Suíte de testes paralela + cama recusa com monstros perto (2026-10-16)
+
+**Testes:** `tests/run.ps1` deixou de compilar e rodar o tier rápido um teste
+por vez. Todo teste é declarado antes (`Add-Test`), e a suíte roda em fases:
+objetos compartilhados em paralelo, arquivos `.a`, binários de teste em
+paralelo (pulando os que já estão em dia) e execuções em paralelo — cada uma
+na própria pasta `build/tests/par/<nome>` com um `MINENANO_SAVE_DIR` vazio
+e próprio. A ordem segue as durações da execução anterior
+(`build/tests/timings.json`, o mais longo primeiro), e os dois testes com
+porteira de relógio (`mob3d_bench`, `test_calib`) rodam sozinhos no fim.
+Medido neste host (12 núcleos): **fast 355 s → 60 s** (quente; ~93 s com
+rebuild completo) e **deep ~580 s → 233–293 s**, com as mesmas checagens.
+`-Jobs N` limita a concorrência.
+
+**Cama:** como no Beta 1.7.3, dormir à noite é recusado com um hostil a até
+8 blocos (5 acima/abaixo) — toast `MONSTERS NEARBY`; o spawn ainda vai para a
+cama, só a noite não pula. Pigman (neutro) não conta. Novo
+`mobs_hostile_near` em `mobs.c`; caso em `test_survival_pass`.
+
 ## Mobs vivos — temperamento, vozes, ovelhas tosquiáveis (2026-10-15)
 
 Os mobs deixaram de ser um corpo genérico por espécie. **Comportamento:** cada
