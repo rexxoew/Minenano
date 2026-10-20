@@ -122,6 +122,19 @@ zig cc -target x86_64-linux-gnu -O2 -Wall -Wextra   -I"$root/src/game"   "$root/
 rm -rf "$root/build/tests/feel-save"
 mkdir -p "$root/build/tests/feel-save"
 HOME="$root/build/tests" MINENANO_SAVE_DIR="$root/build/tests/feel-save" "$root/build/tests/test_feel_pass"
+# Opening pose (F-11): beside a tree on grass, with the sand fallback intact
+# and a census over generated seed starts. MINENANO_TESTING exposes the
+# shipping pick (game_test_pick_spawn).
+zig cc -target x86_64-linux-gnu -O2 -Wall -Wextra -DMINENANO_TESTING   -I"$root/src/game"   "$root/tests/test_spawn_bias.c" "$root/src/game/mobs.c"   "$root/src/game/farming.c" "$root/src/game/world_sim.c" "$root/src/game/shapes.c"   "$root/src/game/game.c" "$root/src/game/save.c"   "$root/src/game/world.c" "$root/src/game/region_store.c"   "$root/src/game/worldgen.c" "$root/src/game/lod.c"   "$root/src/game/lod2.c" -lm   -o "$root/build/tests/test_spawn_bias"
+rm -rf "$root/build/tests/spawn-save"
+mkdir -p "$root/build/tests/spawn-save"
+HOME="$root/build/tests" MINENANO_SAVE_DIR="$root/build/tests/spawn-save" "$root/build/tests/test_spawn_bias"
+# Beta 1.7.3 compliance ledger (F-14): value rows locked against the study
+# plus two measured era rows (food never drains, zombie drops feathers).
+zig cc -target x86_64-linux-gnu -O2 -Wall -Wextra   -I"$root/src/game"   "$root/tests/test_beta_compliance.c" "$root/src/game/mobs.c"   "$root/src/game/farming.c" "$root/src/game/world_sim.c" "$root/src/game/shapes.c"   "$root/src/game/game.c" "$root/src/game/save.c"   "$root/src/game/world.c" "$root/src/game/region_store.c"   "$root/src/game/worldgen.c" "$root/src/game/lod.c"   "$root/src/game/lod2.c" -lm   -o "$root/build/tests/test_beta_compliance"
+rm -rf "$root/build/tests/beta-compliance-save"
+mkdir -p "$root/build/tests/beta-compliance-save"
+HOME="$root/build/tests" MINENANO_SAVE_DIR="$root/build/tests/beta-compliance-save" "$root/build/tests/test_beta_compliance"
 # Plant growth: saplings, cane, cactus and bonemeal.
 zig cc -target x86_64-linux-gnu -O2 -Wall -Wextra   -I"$root/src/game"   "$root/tests/test_plant_growth.c" "$root/src/game/mobs.c"   "$root/src/game/farming.c" "$root/src/game/world_sim.c" "$root/src/game/shapes.c"   "$root/src/game/game.c" "$root/src/game/save.c"   "$root/src/game/world.c" "$root/src/game/region_store.c"   "$root/src/game/worldgen.c" "$root/src/game/lod.c"   "$root/src/game/lod2.c" -lm   -o "$root/build/tests/test_plant_growth"
 rm -rf "$root/build/tests/plant-save"

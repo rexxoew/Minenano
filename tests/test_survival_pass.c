@@ -66,13 +66,19 @@ static void build_arena(Game *game) {
     arena_px = minenano_floorf(game->x);
     arena_pz = minenano_floorf(game->z);
     arena_feet = minenano_floorf(game->y - PLAYER_EYE_HEIGHT);
-    for (int dx = -4; dx <= 4; ++dx) {
-        for (int dz = -4; dz <= 4; ++dz) {
+    /* Six, not four: a world now opens beside a tree (the spawn bias), so the
+       pocket has to clear the trunk and canopy it can land next to — the leaf
+       decay case below reads "is any log within reach" and a leftover trunk
+       from the opening scene would answer it. */
+    for (int dx = -6; dx <= 6; ++dx) {
+        for (int dz = -6; dz <= 6; ++dz) {
             (void)game_set_block(game, arena_px + dx, arena_feet - 1,
                                  arena_pz + dz, BLOCK_STONE);
             (void)game_set_meta(game, arena_px + dx, arena_feet - 1,
                                 arena_pz + dz, 0);
-            for (int dy = 0; dy <= 4; ++dy) {
+            /* Eight up, not four: leaf decay looks a few cells around, so a
+               canopy left overhead would answer its neighbour test. */
+            for (int dy = 0; dy <= 8; ++dy) {
                 (void)game_set_block(game, arena_px + dx, arena_feet + dy,
                                      arena_pz + dz, BLOCK_AIR);
                 (void)game_set_meta(game, arena_px + dx, arena_feet + dy,

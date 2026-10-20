@@ -931,8 +931,19 @@ enum {
     STATUS_MONSTERS_NEARBY,
     /* Bed at night with a solid block in the two cells above it. */
     STATUS_BED_OBSTRUCTED,
+    /* First-60s tutorial hints (Frente 1). They ride the ordinary toast bar,
+       so the HUD gains no new element and no new position. */
+    STATUS_HINT_MINE,
+    STATUS_HINT_PLACE,
+    STATUS_HINT_CRAFT,
+    STATUS_HINT_JUMP,
     STATUS_COUNT
 };
+
+/* First-60s hint order. Each is skipped once its verb has been performed
+   (Game.hint_bits), which is what makes the tour contextual rather than a
+   fixed script. */
+enum { HINT_MINE = 0, HINT_PLACE, HINT_CRAFT, HINT_JUMP, HINT_COUNT };
 
 typedef struct {
     uint8_t invert_pitch;
@@ -1113,6 +1124,19 @@ typedef struct Game {
     /* Footstep edge detector: which half of the bob cycle the last footstep
        sound used. Transient, never serialized. */
     uint8_t step_pip;
+    /* Knockback from the last mob hit (blocks/second), applied by the
+       movement step and decayed there. Source-less damage (fall, lava,
+       drowning, the player's own TNT) never sets it. Transient. */
+    float knockback_x;
+    float knockback_z;
+    /* First-60s hint tour: session clock, delay to the next hint, which hint
+       is due, and a bit per verb already performed (1u << HINT_*). A loaded
+       world starts with hint_index = HINT_COUNT, which disables the tour;
+       only a fresh world arms it. Transient, never serialized. */
+    float hints_elapsed;
+    float hint_timer;
+    uint8_t hint_index;
+    uint8_t hint_bits;
     /* Look acceleration (transient): how long each camera axis has been held
        in one direction, signed by that direction. A tap turns slowly for
        aiming at a block; a held button ramps up to a fast turn, the closest
@@ -1708,11 +1732,19 @@ int game_spawn_item(Game *game, uint8_t kind, uint8_t id, uint8_t count,
    tools must not come back repaired). */
 int game_spawn_item_worn(Game *game, uint8_t kind, uint8_t id, uint8_t count,
                          float x, float y, float z, uint16_t durability);
-void game_damage(Game *game, int amount);
+/* Returns 1 when the hit killed and respawned the body (the mob path uses it
+   to skip knockback); every other caller may ignore the value. */
+int game_damage(Game *game, int amount);
 /* Damage from a hostile mob or its projectile: scaled by the difficulty
    (none on PEACEFUL) before game_damage. Environmental damage (falls, lava,
    drowning, the player's own TNT) is never scaled, as in the era. */
 void game_damage_from_mob(Game *game, int amount);
+/* Same scaling, plus the era's knockback away from the source (sx, sz): the
+   body is pushed about half a block and hops once while grounded. Used by the
+   mob contact/blast path and by projectiles, which know where the hit came
+   from; the source-less call above stays knockback-free so environmental
+   tests and legacy harnesses keep their exact pose. */
+void game_damage_from_mob_at(Game *game, int amount, float sx, float sz);
 /* Applies the difficulty to the running game (mob pool gating). */
 void game_apply_difficulty(Game *game);
 /* Gameplay sound vocabulary, owned here so the game layer, the platform
@@ -1765,6 +1797,15 @@ enum {
     MINENANO_SOUND_GHAST,
     MINENANO_SOUND_PIGMAN,
     MINENANO_SOUND_SLIME,
+    /* Frente 1: the verbs the generic PLACE voice could not name. A bite, a
+       gulp, a chest lid and a door all used to be the placement tone, so the
+       player heard "something happened" instead of what happened. Appended
+       last, so every earlier id keeps its number for saved settings and
+       tests. */
+    MINENANO_SOUND_EAT,
+    MINENANO_SOUND_DRINK,
+    MINENANO_SOUND_CHEST,
+    MINENANO_SOUND_DOOR,
     MINENANO_SOUND_COUNT
 };
 void game_set_audio(void (*cb)(int));
@@ -1779,6 +1820,12 @@ void game_play_sound_at(Game *game, int sound, float x, float y, float z);
 /* Scripted wall-clock for the streaming budget: the test hands in a reader
    (NULL restores the real clock). Shipping builds never see this symbol. */
 void game_set_stream_clock(uint64_t (*fn)(void));
+/* Run the opening-pose selection against the resident world and report the
+   cell it picks, without moving the player: the spawn-bias census builds
+   arenas and asks the same function the new world asks. Shipping builds never
+   see this symbol. */
+void game_test_pick_spawn(const Game *game, float *out_x, float *out_z,
+                          int *out_feet_y);
 #endif
 
 /* Validates the full player body against the world and relocates an embedded

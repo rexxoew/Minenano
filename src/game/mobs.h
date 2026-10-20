@@ -388,6 +388,13 @@ int mobs_count(const MobPool *pool);
    kinds (the pigman) never count. */
 int mobs_hostile_near(const MobPool *pool, float x, float y, float z,
                       float horizontal, float vertical);
+/* Nearest live hostile body within `radius` (x/z) of the point. Writes its
+   feet position and returns 1, or returns 0. The mob-damage path uses it as
+   the knockback source: the hit arrives as a total from mobs_update, and the
+   nearest hostile is the body that delivered it. Neutral kinds (the pigman)
+   never count. */
+int mobs_nearest_hostile(const MobPool *pool, float x, float z, float radius,
+                         float *out_x, float *out_z);
 const Mob *mobs_at(const MobPool *pool, int index); /* NULL if invalid/dead */
 
 #endif

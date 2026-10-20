@@ -1850,6 +1850,26 @@ int mobs_player_attack(MobPool *pool, float px, float py, float pz, float yaw,
     return damage;
 }
 
+int mobs_nearest_hostile(const MobPool *pool, float x, float z, float radius,
+                         float *out_x, float *out_z) {
+    if (!pool || !(radius > 0.0f)) return 0;
+    float best = radius * radius;
+    const Mob *best_mob = NULL;
+    for (int i = 0; i < MOB_LIMIT; ++i) {
+        const Mob *m = &pool->mobs[i];
+        if (!m->alive || !mob_is_hostile(m->kind)) continue;
+        const float dx = m->x - x, dz = m->z - z;
+        const float d2 = dx * dx + dz * dz;
+        if (d2 > best) continue;
+        best = d2;
+        best_mob = m;
+    }
+    if (!best_mob) return 0;
+    if (out_x) *out_x = best_mob->x;
+    if (out_z) *out_z = best_mob->z;
+    return 1;
+}
+
 int mobs_hostile_near(const MobPool *pool, float x, float y, float z,
                       float horizontal, float vertical) {
     if (!pool) return 0;

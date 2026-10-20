@@ -14,12 +14,16 @@
 int main(void) {
     /* The vocabulary is pinned: breakout, place, step, hurt, craft, pickup
        (6) + 4 break + 4 step material variants (8) + explode, shoot,
-       mob-hurt (3) + splash, portal, fuse (3) + ten mob voices = 30. A new
-       event without a buffer is a crash, so the count failing here means
-       the tables above drifted. */
-    CHECK(MINENANO_SOUND_COUNT == 30);
+       mob-hurt (3) + splash, portal, fuse (3) + ten mob voices (10) +
+       eat, drink, chest, door (4) = 34. A new event without a buffer is a
+       crash, so the count failing here means the tables above drifted. */
+    CHECK(MINENANO_SOUND_COUNT == 34);
     CHECK(MINENANO_SOUND_PIG == 20);
     CHECK(MINENANO_SOUND_SLIME == 29);
+    CHECK(MINENANO_SOUND_EAT == 30);
+    CHECK(MINENANO_SOUND_DRINK == 31);
+    CHECK(MINENANO_SOUND_CHEST == 32);
+    CHECK(MINENANO_SOUND_DOOR == 33);
     CHECK(MINENANO_SOUND_SPLASH == 17);
     CHECK(MINENANO_SOUND_PORTAL == 18);
     CHECK(MINENANO_SOUND_FUSE == 19);
@@ -51,6 +55,10 @@ int main(void) {
     CHECK(minenano_audio_test_len(MINENANO_SOUND_GHAST) == rate * 60 / 100);
     CHECK(minenano_audio_test_len(MINENANO_SOUND_PIGMAN) == rate * 30 / 100);
     CHECK(minenano_audio_test_len(MINENANO_SOUND_SLIME) == rate * 12 / 100);
+    CHECK(minenano_audio_test_len(MINENANO_SOUND_EAT) == rate * 22 / 100);
+    CHECK(minenano_audio_test_len(MINENANO_SOUND_DRINK) == rate * 30 / 100);
+    CHECK(minenano_audio_test_len(MINENANO_SOUND_CHEST) == rate * 26 / 100);
+    CHECK(minenano_audio_test_len(MINENANO_SOUND_DOOR) == rate * 34 / 100);
     CHECK(minenano_audio_test_len(-1) == -1);
     CHECK(minenano_audio_test_len(MINENANO_SOUND_COUNT) == -1);
     CHECK(minenano_audio_test_data(-1) == 0);

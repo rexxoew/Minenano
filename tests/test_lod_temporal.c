@@ -120,6 +120,14 @@ int main(int argc, char **argv) {
        the terrain below for a vantage point. */
     for (int i = 0; i < 400000; ++i)
         if (game_load_progress(&game) == WORLD_STEP_READY) break;
+    /* A world opens beside a tree, not at the map centre, so the spawn window
+       does not necessarily cover the scan box below. Request the window this
+       test works in (chunk centre 26, the same one parts 1 and 2 use) and let
+       it fill before reading terrain — an unloaded column reads as bedrock at
+       the world ceiling and would fake a highest point. */
+    world_request_window(game.world, 26, 26);
+    for (int i = 0; i < 400000; ++i)
+        if (world_stream_step(game.world) == WORLD_STEP_READY) break;
 
     /* Vantage pose, found from real terrain (same idea as render_preview's
        "worldgen" scene): stand on the highest column of the box and look at

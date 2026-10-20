@@ -442,6 +442,12 @@ Add-Test 'test_survival_pass'
 Add-Test 'test_mechanics_pass'
 # Feel pass: Beta-paced jump and fall, look acceleration, difficulties, flight.
 Add-Test 'test_feel_pass'
+# Opening pose: beside a tree on grass, with the sand fallback intact and a
+# census over generated seed starts. Its pick hook lives behind MINENANO_TESTING.
+Add-Test 'test_spawn_bias' -Testing -Link 'minenano_testing'
+# Beta 1.7.3 compliance ledger (F-14): value rows locked against the study
+# plus two measured era rows (food never drains, zombie drops feathers).
+Add-Test 'test_beta_compliance'
 # Plant growth: saplings, cane, cactus, bonemeal.
 Add-Test 'test_plant_growth'
 # Thunderstorms: strikes, lightning fire by difficulty, the sky flash.

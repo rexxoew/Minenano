@@ -584,6 +584,19 @@ _Static_assert(MINENANO_CRAFT_RECIPES[CRAFT_RECIPE_IRON_BOOTS].output_id ==
 #define DAY_CYCLE_SECONDS 1200.0f
 #define AUTOSAVE_SECONDS 90.0f
 #define STATUS_SECONDS 2.0f
+/* First-60s hint tour. Four hints, the first at 3 s and then one per 15 s
+   (5 s on screen plus a 10 s gap): 3/18/33/48 s. Each rides the ordinary
+   toast bar and is skipped once its verb has been performed, so the tour has
+   finished (or run out) long before the first night. */
+#define HINT_WINDOW_SECONDS 60.0f
+#define HINT_FIRST_DELAY 3.0f
+#define HINT_GAP_SECONDS 10.0f
+#define HINT_SHOW_SECONDS 5.0f
+/* Spawn bias (F-11): a new world opens beside a tree on grass. The walk is
+   bounded to this many rings: a forest is worth a few seconds of search, not
+   a sweep of the whole map. Inside the bound the order is tree, then grass,
+   then the era's original grass-or-sand answer. */
+#define SPAWN_SCAN_RINGS 32
 /* Holding an instant-break button repeats roughly five times a second; solid
    blocks instead accumulate game_mining_progress against their hardness. */
 #define BREAK_REPEAT 0.18f
@@ -1151,7 +1164,10 @@ static const char *const status_texts[] = {
     "FIRE LIT", "PORTAL LIT", "BARTERED", "TNT LIT", "SHEARED",
     "ALREADY SHEARED",
     "WORLD DELETED", "DELETE FAILED", "OLD WORLD IN SLOT",
-    "MONSTERS NEARBY", "BED OBSTRUCTED"
+    "MONSTERS NEARBY", "BED OBSTRUCTED",
+    /* Frente 1 hints: the toast bar is the whole UI surface they get — no new
+       panel, no new position, no layout change while the device gate is open. */
+    "HOLD R: MINE", "TAP L: PLACE", "SELECT: CRAFT", "L+A: JUMP"
 };
 _Static_assert(sizeof(status_texts) / sizeof(status_texts[0]) == STATUS_COUNT,
                "status_texts must name every STATUS_* in declaration order");
@@ -1983,21 +1999,58 @@ static void item_entities_update(Game *game, float dt) {
 /* Health, food and respawn                                                  */
 /* ------------------------------------------------------------------------- */
 
-void game_damage_from_mob(Game *game, int amount) {
-    if (!game || amount <= 0) return;
+/* Knockback feel: about half a block of travel (v^2/k style, v=5.4 and a
+   drag of 11) plus a small hop when grounded. Beta 1.7.3 pushes the body on
+   every mob hit; without it a fight reads as a health bar dropping in place. */
+#define PLAYER_KNOCKBACK_SPEED 5.4f
+#define PLAYER_KNOCKBACK_DRAG 11.0f
+#define PLAYER_KNOCKBACK_HOP 3.2f
+
+/* Difficulty scaling shared by both damage entry points. 0 = no damage
+   (PEACEFUL, or a non-positive amount). */
+static int damage_after_difficulty(const Game *game, int amount) {
+    if (!game || amount <= 0) return 0;
     switch (game->settings.difficulty) {
         case DIFFICULTY_PEACEFUL:
-            return;
+            return 0;
         case DIFFICULTY_EASY:
-            amount = amount / 3 + 1;
-            break;
+            return amount / 3 + 1;
         case DIFFICULTY_HARD:
-            amount = amount * 3 / 2;
-            break;
+            return amount * 3 / 2;
         default:
-            break;
+            return amount;
     }
-    game_damage(game, amount);
+}
+
+void game_damage_from_mob(Game *game, int amount) {
+    const int scaled = damage_after_difficulty(game, amount);
+    if (scaled > 0) (void)game_damage(game, scaled);
+}
+
+void game_damage_from_mob_at(Game *game, int amount, float sx, float sz) {
+    if (!game) return;
+    const int scaled = damage_after_difficulty(game, amount);
+    if (scaled <= 0) return;
+    /* A lethal hit respawns the body at the world spawn/bed, so there is no
+       knockback to apply (the teleport owns the pose). */
+    if (game_damage(game, scaled)) return;
+    if (game->game_mode == GAME_MODE_CREATIVE) return;
+    float dx = game->x - sx, dz = game->z - sz;
+    float d = sqrtf(dx * dx + dz * dz);
+    if (d < 0.0001f) {
+        /* A hit from inside the body still has a direction: backwards along
+           the look line, which is where the blow came from. */
+        dx = -sinf(game->yaw);
+        dz = -cosf(game->yaw);
+        d = 1.0f;
+    }
+    game->knockback_x = dx / d * PLAYER_KNOCKBACK_SPEED;
+    game->knockback_z = dz / d * PLAYER_KNOCKBACK_SPEED;
+    if (game->grounded && !game->in_water) {
+        game->vertical_velocity = PLAYER_KNOCKBACK_HOP;
+        game->grounded = 0;
+        game->fall_start_y = 0.0f;
+    }
 }
 
 void game_apply_difficulty(Game *game) {
@@ -2008,11 +2061,14 @@ void game_apply_difficulty(Game *game) {
         game->settings.difficulty == DIFFICULTY_PEACEFUL ? 1 : 0;
 }
 
-void game_damage(Game *game, int amount) {
-    if (amount <= 0 || game->health == 0) return;
+/* Returns 1 when the hit killed and respawned the body. Callers that only
+   care about the health change ignore the value; the mob path uses it to
+   skip knockback on a respawn. */
+int game_damage(Game *game, int amount) {
+    if (amount <= 0 || game->health == 0) return 0;
     /* Creative players take no damage: falls, drowning and respawn are all
        routed through here. */
-    if (game->game_mode == GAME_MODE_CREATIVE) return;
+    if (game->game_mode == GAME_MODE_CREATIVE) return 0;
     /* Worn armor absorbs a fraction of the hit: the era scaled defense points
        into a percentage of the incoming damage, and every hit kept at least
        one point, so even a full diamond set never makes damage free. */
@@ -2072,6 +2128,10 @@ void game_damage(Game *game, int amount) {
         game->grounded = 1;
         game->vertical_velocity = 0.0f;
         game->fall_start_y = 0.0f;
+        /* A respawn owns the pose: a push still in flight from the fatal blow
+           must not drag the fresh body away from the bed. */
+        game->knockback_x = 0.0f;
+        game->knockback_z = 0.0f;
         /* Death unseats the rider: the hull stays where it was, the body
            wakes on foot. */
         game->riding = 0;
@@ -2096,7 +2156,9 @@ void game_damage(Game *game, int amount) {
         /* A death toast must describe a death: "NEW WORLD" here read as if the
            world had just been created. */
         game_notify(game, STATUS_RESPAWNED);
+        return 1;
     }
+    return 0;
 }
 
 /* Best-effort sound effects: main.c hands the game the platform beeper at
@@ -3171,7 +3233,16 @@ static void game_update_mobs(Game *game, float dt) {
                                  game->dimension == -1 ? 1
                                                        : game_is_night(game),
                                  &terrain, &obs);
-    if (hurt > 0) game_damage_from_mob(game, hurt);
+    if (hurt > 0) {
+        /* The hit's source is the nearest hostile body: contact, creeper
+           blast and every other mob blow arrive through this return, so the
+           knockback direction is the attacker's side of the player. */
+        float sx = game->x, sz = game->z;
+        if (mobs_nearest_hostile(&game->mobs, game->x, game->z, 8.0f, &sx, &sz))
+            game_damage_from_mob_at(game, hurt, sx, sz);
+        else
+            game_damage_from_mob(game, hurt);
+    }
     game_update_dungeon_spawners(game, dt, &terrain);
     /* The flock's second product: laid into the world as an ordinary drop, on
        its own slow clock so a pen does not fill up in a minute. */
@@ -3586,8 +3657,16 @@ static void game_step_lod(Game *game) {
     }
     /* LOD2 streams on LOD1's idle time only: the distant fill never costs
        more than the one slice the frame already pays, so the fallback cache
-       cannot regress stationary streaming by construction. */
-    if (game && game->lod2 && !lod_busy) {
+       cannot regress stationary streaming by construction.
+
+       It also waits for the opening pose: a new world's search can move the
+       body a couple of chunks after the load has begun, and LOD2 prunes
+       against the detailed window — filling it around the provisional centre
+       would build a cache the settled pose then disagrees with. LOD1 (the
+       visible horizon) still fills during the loading screen; only the far
+       fallback waits, so nothing the player sees is lost. */
+    if (game && game->lod2 && !lod_busy && !game->needs_spawn_search &&
+        !game->needs_pose_recovery) {
         (void)lod2_stream_step(game->lod2);
     }
 }
@@ -3687,8 +3766,18 @@ void game_perf_sample(Game *game, float dt, int stalled) {
 /* Both deferred pose decisions need resident terrain, and both are made here:
    a fresh world searches for a spawn, a loaded world repairs an embedded or
    unsupported pose. Keeping them in one function is what makes "the window is
-   up, finish the pose" a single rule rather than one per entry point. */
-static void settle_pose_after_window(Game *game) {
+   up, finish the pose" a single rule rather than one per entry point.
+
+   Returns 1 when the settled pose moved the streaming window. That answer is
+   load-bearing for a new world: the spawn search can put the body a couple of
+   chunks from the provisional centre the first window was built around, and
+   declaring the world ready there would let one frame read unloaded cells as
+   bedrock — the pose bug the deferred search exists to prevent. The caller
+   keeps streaming instead. */
+static int settle_pose_after_window(Game *game) {
+    int window_x_before = 0, window_z_before = 0;
+    const int searching_spawn = game->needs_spawn_search;
+    world_window_origin(game->world, &window_x_before, &window_z_before);
     if (game->needs_spawn_search) {
         float spawn_x = 0.0f, spawn_z = 0.0f;
         int spawn_y = WORLD_SEA_LEVEL + 2;
@@ -3699,12 +3788,29 @@ static void settle_pose_after_window(Game *game) {
         game->vertical_velocity = 0.0f;
         game->grounded = 1;
         game->needs_spawn_search = 0;
+        /* The body was just teleported: move the resident window with it now,
+           not on the next frame's prefetch. */
+        world_request_window(game->world, (int)game->x >> 4, (int)game->z >> 4);
         game_recover_player_pose(game);   /* embedded-spawn safety net */
     }
     if (game->needs_pose_recovery) {
         game_recover_player_pose(game);
         game->needs_pose_recovery = 0;
     }
+    int window_x_after = 0, window_z_after = 0;
+    world_window_origin(game->world, &window_x_after, &window_z_after);
+    const int moved = window_x_after != window_x_before ||
+                      window_z_after != window_z_before;
+    /* The distant fallback was requested around the provisional centre, and a
+       spawn search can settle the body a chunk or two away. LOD2 prunes
+       against the detailed window and only re-centres when its request leaves
+       an inner band, so an off-centre cache would settle in place — visually
+       harmless, but it makes the far cache depend on load history. A new
+       window is the honest state: the cache is derived, never saved, and the
+       next request (the frame after this one) rebuilds it around the body. */
+    if (searching_spawn && moved && game->lod2)
+        lod2_set_seed(game->lod2, game->seed);
+    return moved;
 }
 
 static void game_note_stream_outcome(Game *game);
@@ -3745,8 +3851,9 @@ WorldStepResult game_load_progress(Game *game) {
                  stream_clock() - load_start < GAME_LOAD_BUDGET_NS);
         if (result == WORLD_STEP_PENDING) return WORLD_STEP_PENDING;
         if (result == WORLD_STEP_ERROR) return WORLD_STEP_ERROR;
-        if (game->needs_spawn_search || game->needs_pose_recovery)
-            settle_pose_after_window(game);
+        if ((game->needs_spawn_search || game->needs_pose_recovery) &&
+            settle_pose_after_window(game))
+            return WORLD_STEP_PENDING;   /* the pose moved: stream its window */
         game->world_ready = 1;   /* gameplay may resume */
         game->moving = 0;        /* drains never travel: fill from a clean flag */
         game_note_stream_outcome(game);
@@ -3786,7 +3893,7 @@ WorldStepResult game_load_progress(Game *game) {
     if (!game->moving && !game->stream_conserve && !over_budget)
         game_step_lod(game);
     if (game->needs_spawn_search || game->needs_pose_recovery)
-        settle_pose_after_window(game);
+        (void)settle_pose_after_window(game);
     game_note_stream_outcome(game);
     return WORLD_STEP_READY;
 }
@@ -4020,6 +4127,9 @@ void game_recover_player_pose(Game *game) {
     game->mining_progress = 0.0f;
     game->mining_x = game->mining_y = game->mining_z = -1;
     game->mining_block = BLOCK_AIR;
+    /* A recovery is a teleport: the resident window follows the body, or the
+       next frames stand on cells that read as bedrock. */
+    world_request_window(game->world, (int)game->x >> 4, (int)game->z >> 4);
 }
 
 /* ------------------------------------------------------------------------- */
@@ -4029,13 +4139,94 @@ void game_recover_player_pose(Game *game) {
 /* Full-map generation is gone: terrain comes from worldgen.c through the
    streaming queue, one 16^3 section per world_stream_step call. */
 
-/* Walks outwards from the map centre until it finds a dry, open column so the
-   player never spawns inside water, leaves or a tree trunk. */
-/* Walks outwards from the world centre until it finds a dry, open column so
-   the player never spawns inside water, leaves or a tree trunk. Reads via
-   game_block, so unloaded chunks read as bedrock and are skipped. */
+/* The highest solid block of a column, or -1 when the column is open to the
+   sky all the way down (water, air). The 1-block scan is what every spawn
+   decision starts from. */
+static int column_ground(const Game *game, int x, int z) {
+    int ground = WORLD_HEIGHT - 1;
+    while (ground > 0 &&
+           !game_block_is_solid(game_block(game, x, ground, z)))
+        --ground;
+    return game_block_is_solid(game_block(game, x, ground, z)) ? ground : -1;
+}
+
+/* A column the body can stand on: dry, above the waterline, with the two cells
+   of headroom the old spawn check required. */
+static int column_stands(const Game *game, int x, int z, int ground) {
+    if (ground <= WORLD_SEA_LEVEL) return 0;
+    if (ground + 3 >= WORLD_HEIGHT) return 0;
+    if (game_block_is_solid(game_block(game, x, ground + 1, z))) return 0;
+    if (game_block_is_solid(game_block(game, x, ground + 2, z))) return 0;
+    return 1;
+}
+
+/* A trunk in the column's top few cells. Measuring the log, not the canopy,
+   keeps a lone leaf cluster from counting as a tree; six cells is enough for
+   a trunk under its own leaves and cheap enough for the ring walk. */
+static int column_has_trunk(const Game *game, int x, int z, int ground) {
+    for (int d = 0; d < 6 && ground - d >= 0; ++d)
+        if (block_is_wood(game_block(game, x, ground - d, z))) return 1;
+    return 0;
+}
+
+/* The spot beside a trunk: dry, open, 2 to 5 blocks out, never under the
+   canopy (leaves are solid here, so the headroom test covers them). Grass
+   first, because the opening tree->table->pickaxe chain wants a workable
+   surface; a lone tree on a beach is still worth standing beside, so sand is
+   the second pass. */
+static int spawn_beside_tree(const Game *game, int tx, int tz,
+                             float *out_x, float *out_z, int *out_y) {
+    for (int pass = 0; pass < 2; ++pass) {
+        for (int radius = 2; radius <= 5; ++radius) {
+            for (int dz = -radius; dz <= radius; ++dz) {
+                for (int dx = -radius; dx <= radius; ++dx) {
+                    if (dx > -radius && dx < radius && dz > -radius &&
+                        dz < radius)
+                        continue;
+                    const int x = tx + dx, z = tz + dz;
+                    if (x < 3 || x >= WORLD_WIDTH - 3 || z < 3 ||
+                        z >= WORLD_DEPTH - 3)
+                        continue;
+                    const int ground = column_ground(game, x, z);
+                    if (ground < 0) continue;
+                    const uint8_t top = game_block(game, x, ground, z);
+                    if (pass == 0 && top != BLOCK_GRASS) continue;
+                    if (pass == 1 && top != BLOCK_GRASS && top != BLOCK_SAND)
+                        continue;
+                    if (!column_stands(game, x, z, ground)) continue;
+                    *out_x = (float)x + 0.5f;
+                    *out_z = (float)z + 0.5f;
+                    *out_y = ground + 1;
+                    return 1;
+                }
+            }
+        }
+    }
+    return 0;
+}
+
+/* Walks outwards from the world centre until it finds the opening pose. The
+   search splits into three answers, in order of preference:
+
+   1. beside a trunk, so the first frame has a tree in view and the opening
+      craft chain starts within walking distance (F-11);
+   2. the closest standable **grass** column, so a beach or a desert does not
+      become the tutorial;
+   3. the closest standable grass **or sand** column — the old behavior, kept
+      as the fallback for a world whose coast is all the generator offers.
+
+   Trunk hunting is bounded (SPAWN_SCAN_RINGS): past that the walk settles for
+   the grass fallback instead of searching the whole map for a forest. Reads
+   go through game_block, so unloaded chunks read as bedrock and are skipped;
+   the whole decision is one-time, at world creation.
+
+   Returns the picked cell so the pose code (and the host census) can share
+   one rule. */
 static void find_spawn(const Game *game, float *out_x, float *out_z, int *out_y) {
     const int cx = WORLD_WIDTH / 2, cz = WORLD_DEPTH / 2;
+    /* First grass and first grass-or-sand, kept until the tree hunt ends. */
+    int grass_x = -1, grass_z = -1, grass_y = -1;
+    int any_x = -1, any_z = -1, any_y = -1;
     for (int radius = 0; radius < WORLD_WIDTH / 2; ++radius) {
         for (int dz = -radius; dz <= radius; ++dz) {
             for (int dx = -radius; dx <= radius; ++dx) {
@@ -4045,28 +4236,60 @@ static void find_spawn(const Game *game, float *out_x, float *out_z, int *out_y)
                 if (x < 3 || x >= WORLD_WIDTH - 3 || z < 3 ||
                     z >= WORLD_DEPTH - 3)
                     continue;
-                int ground = WORLD_HEIGHT - 1;
-                while (ground > 0 &&
-                       !game_block_is_solid(game_block(game, x, ground, z)))
-                    --ground;
+                const int ground = column_ground(game, x, z);
+                if (ground < 0) continue;
+                if (radius <= SPAWN_SCAN_RINGS &&
+                    column_has_trunk(game, x, z, ground) &&
+                    spawn_beside_tree(game, x, z, out_x, out_z, out_y))
+                    return;
                 const uint8_t top = game_block(game, x, ground, z);
                 if (top != BLOCK_GRASS && top != BLOCK_SAND) continue;
-                if (ground <= WORLD_SEA_LEVEL) continue;
-                if (ground + 3 >= WORLD_HEIGHT) continue;
-                if (game_block_is_solid(game_block(game, x, ground + 1, z)) ||
-                    game_block_is_solid(game_block(game, x, ground + 2, z)))
-                    continue;
-                *out_x = (float)x + 0.5f;
-                *out_z = (float)z + 0.5f;
-                *out_y = ground + 1;
-                return;
+                if (!column_stands(game, x, z, ground)) continue;
+                if (top == BLOCK_GRASS) {
+                    if (grass_x < 0) {
+                        grass_x = x;
+                        grass_z = z;
+                        grass_y = ground + 1;
+                    }
+                } else if (any_x < 0) {
+                    any_x = x;
+                    any_z = z;
+                    any_y = ground + 1;
+                }
             }
         }
+        /* Past the scan bound: grass beats sand, and the first one found is the
+           closest to the centre, so the walk can stop. A world with no grass
+           inside the bound keeps the era's answer (the closest sand). */
+        if (radius >= SPAWN_SCAN_RINGS) {
+            if (grass_x >= 0) break;
+            if (any_x >= 0) break;
+        }
+    }
+    if (grass_x >= 0) {
+        *out_x = (float)grass_x + 0.5f;
+        *out_z = (float)grass_z + 0.5f;
+        *out_y = grass_y;
+        return;
+    }
+    if (any_x >= 0) {
+        *out_x = (float)any_x + 0.5f;
+        *out_z = (float)any_z + 0.5f;
+        *out_y = any_y;
+        return;
     }
     *out_x = (float)cx + 0.5f;
     *out_z = (float)cz + 0.5f;
     *out_y = WORLD_SEA_LEVEL + 2;
 }
+
+#ifdef MINENANO_TESTING
+void game_test_pick_spawn(const Game *game, float *out_x, float *out_z,
+                          int *out_feet_y) {
+    if (!game || !out_x || !out_z || !out_feet_y) return;
+    find_spawn(game, out_x, out_z, out_feet_y);
+}
+#endif
 
 /* Light properties of the block registry, handed to the world layer so it
    never has to know a block id. Attenuation is how much light one block eats
@@ -4442,7 +4665,10 @@ int game_new_world(Game *game, uint32_t seed) {
     game->crafting_open = 0;
     craft_browser_reset(game);
     (void)game_inv_add(game, RECIPE_BLOCK, BLOCK_DIRT, 20);
-    (void)game_inv_add(game, RECIPE_BLOCK, BLOCK_PLANKS, 8);
+    /* Nine, not eight: a crafting table (4) + sticks (2) + wooden pickaxe (3)
+       is exactly nine planks, so the first tree is a choice about where to
+       build instead of a forced tutorial step. */
+    (void)game_inv_add(game, RECIPE_BLOCK, BLOCK_PLANKS, 9);
     game_hotbar_reset_default(game);
     game->selected_block = BLOCK_DIRT;
     /* Provisional pose: physics does not run until the window is resident and
@@ -4512,6 +4738,14 @@ int game_new_world(Game *game, uint32_t seed) {
        replays the same encounters. */
     mobs_init(&game->mobs, seed);
     game->step_pip = 0;
+    /* A fresh world arms the first-60s hint tour and clears any stale push;
+       a loaded world disables the tour at the end of game_load. */
+    game->hints_elapsed = 0.0f;
+    game->hint_timer = HINT_FIRST_DELAY;
+    game->hint_index = 0;
+    game->hint_bits = 0;
+    game->knockback_x = 0.0f;
+    game->knockback_z = 0.0f;
     return 1;
 }
 
@@ -5529,6 +5763,7 @@ static void break_target(Game *game) {
             harvested == BLOCK_PISTON_HEAD || harvested == BLOCK_MOVING_BLOCK ||
             harvested == BLOCK_LOCKED_CHEST) return;
         if (game_block_hardness(harvested) < 0.0f) return;
+        game->hint_bits |= (uint8_t)(1u << HINT_MINE);
         const FurnaceEntity *furnace =
             (harvested == BLOCK_FURNACE || harvested == BLOCK_LIT_FURNACE)
                 ? game_furnace_at(game, hx, hy, hz) : NULL;
@@ -6971,6 +7206,9 @@ int game_inv_use(Game *game, int slot) {
     /* Consumed from this slot only: eating the apple you are pointing at must
        not quietly take one from a stack across the panel. */
     const int ate_stew = (s->id == ITEM_STEW);
+    /* Read the id before the stack empties: an emptied slot can be cleared,
+       and the voice is chosen from what was swallowed, not what is left. */
+    const int drank = (s->id == ITEM_MILK_BUCKET);
     s->count = (uint8_t)(s->count - 1);
     if (s->count == 0) inventory_sync_mark(game);
     {
@@ -6986,6 +7224,10 @@ int game_inv_use(Game *game, int slot) {
     }
     game_mark_persistent_change(game);
     game_sync_hand(game);
+    /* A bite is its own voice: eating used to be silent while every other
+       verb clicked. Milk goes down the drink path even when the panel, not
+       the hand, is where it was swallowed. */
+    game_audio(drank ? MINENANO_SOUND_DRINK : MINENANO_SOUND_EAT);
     game_notify(game, STATUS_ATE);
     return 1;
 }
@@ -7275,6 +7517,8 @@ static void chest_open_target(Game *game) {
     game_inv_cursor_default(game);
     game->inv_source = INV_SOURCE_NONE;
     game->nav_repeat_timer = -1.0f;
+    game_audio_at(game, MINENANO_SOUND_CHEST, (float)hx + 0.5f,
+                  (float)hy + 0.5f, (float)hz + 0.5f);
     game_mark_persistent_change(game);
 }
 
@@ -7296,6 +7540,7 @@ static int game_update_chest_input(Game *game, uint32_t held,
         pressed | navigation_repeat(game, held, pressed, dt);
     if (nav_pressed & (INPUT_INVENTORY | INPUT_MENU_CANCEL)) {
         chest_close(game);
+        game_audio(MINENANO_SOUND_CHEST);
         game->inv_source = INV_SOURCE_NONE;
         game->nav_repeat_timer = -1.0f;
         return 1;
@@ -7782,6 +8027,7 @@ int game_catalog_index_of_block(uint8_t block) {
    pane is the caller's choice — INVENTORY from the inventory key, CRAFT from
    the recipe key — but the state around it is not. */
 static void inventory_open_at(Game *game, uint8_t tab) {
+    game->hint_bits |= (uint8_t)(1u << HINT_CRAFT);
     /* Re-derive the hand from the focused shortcut: pool edits since the
        screen last closed (crafting, furnace, drops) may have emptied it. */
     game_sync_hand(game);
@@ -8055,6 +8301,23 @@ static void game_update_movement(Game *game, uint32_t held, float dt) {
         vehicle_ride_step(game, held, dt);
         return;
     }
+    /* Knockback from the last mob hit rides ahead of walking input: the push
+       is the same physics as a step, tested axis by axis, so it can never
+       tunnel through a wall. Exponential decay, about half a block total. */
+    if (game->knockback_x != 0.0f || game->knockback_z != 0.0f) {
+        const float kb_feet = game->y - PLAYER_EYE_HEIGHT;
+        const float kdx = game->knockback_x * dt;
+        const float kdz = game->knockback_z * dt;
+        if (clear_player_at(game, game->x + kdx, game->z, kb_feet))
+            game->x += kdx;
+        if (clear_player_at(game, game->x, game->z + kdz, kb_feet))
+            game->z += kdz;
+        const float decay = expf(-PLAYER_KNOCKBACK_DRAG * dt);
+        game->knockback_x *= decay;
+        game->knockback_z *= decay;
+        if (fabsf(game->knockback_x) < 0.05f) game->knockback_x = 0.0f;
+        if (fabsf(game->knockback_z) < 0.05f) game->knockback_z = 0.0f;
+    }
     float forward = 0.0f, side = 0.0f;
     if (held & INPUT_FORWARD) forward += 1.0f;
     if (held & INPUT_BACK) forward -= 1.0f;
@@ -8313,6 +8576,7 @@ static void game_update_jump_gravity(Game *game, uint32_t held,
         game->grounded = 0;
         game->fall_start_y = 0.0f;
     } else if ((pressed & INPUT_JUMP) && (game->grounded || game->in_water)) {
+        game->hint_bits |= (uint8_t)(1u << HINT_JUMP);
         game->vertical_velocity =
             game->in_water ? 3.0f : PLAYER_JUMP_VELOCITY;
         game->grounded = 0;
@@ -8427,6 +8691,7 @@ static int game_drink(Game *game, uint8_t item_id, uint8_t heal) {
     }
     game_mark_persistent_change(game);
     game_sync_hand(game);
+    game_audio(MINENANO_SOUND_DRINK);
     game_notify(game, STATUS_DRANK);
     return 1;
 }
@@ -9454,8 +9719,9 @@ static void arrows_update(Game *game, float dt) {
                     const float pd = sqrtf(pdx * pdx + pdy * pdy + pdz * pdz);
                     const float blast = MOB_GHAST_BLAST_RADIUS + 1.5f;
                     if (pd < blast)
-                        game_damage_from_mob(
-                            game, (int)(6.0f * (1.0f - pd / blast)) + 1);
+                        game_damage_from_mob_at(
+                            game, (int)(6.0f * (1.0f - pd / blast)) + 1, px,
+                            pz);
                 }
                 game_audio_at(game, MINENANO_SOUND_EXPLODE, px, py, pz);
             } else if (a->projectile == PROJECTILE_EGG) {
@@ -9467,7 +9733,7 @@ static void arrows_update(Game *game, float dt) {
                    Never drops back, like the egg. */
                 (void)mobs_nudge_at(&game->mobs, px, py, pz, 0.6f, 0.45f);
             } else if (hit == 4) {
-                game_damage_from_mob(game, 3);
+                game_damage_from_mob_at(game, 3, px, pz);
             } else if (!a->hostile && hit != 2 && hit != 5) {
                 /* A skeleton's spent shaft stays on the ground where it fell:
                    a mob's ammunition is not the player's quiver top-up. */
@@ -9646,8 +9912,7 @@ static void game_update_actions(Game *game, uint32_t held, uint32_t pressed,
             game->place_cooldown = PLACE_REPEAT * 3.0f;
         } else if (hand_item == ITEM_MILK_BUCKET) {
             if (game_drink(game, ITEM_MILK_BUCKET, MILK_HEAL)) {
-                game->held_swing = 1.0f;
-                game_audio(MINENANO_SOUND_PLACE);
+                game->held_swing = 1.0f;   /* game_drink plays DRINK */
             }
             game->place_cooldown = PLACE_REPEAT;
         } else if (hand_item == ITEM_BUCKET ||
@@ -9677,7 +9942,10 @@ static void game_update_actions(Game *game, uint32_t held, uint32_t pressed,
                 const InteractResult placed = place_target(game);
                 if (placed != INTERACT_OK && (pressed & INPUT_PLACE))
                     game_notify(game, placement_status(placed));
-                if (placed == INTERACT_OK) game_audio(MINENANO_SOUND_PLACE);
+                if (placed == INTERACT_OK) {
+                    game->hint_bits |= (uint8_t)(1u << HINT_PLACE);
+                    game_audio(MINENANO_SOUND_PLACE);
+                }
             }
             game->place_cooldown = PLACE_REPEAT;
         } else {
@@ -9686,7 +9954,10 @@ static void game_update_actions(Game *game, uint32_t held, uint32_t pressed,
                0.22 s and must not repeat the same sentence on the panel. */
             if (placed != INTERACT_OK && (pressed & INPUT_PLACE))
                 game_notify(game, placement_status(placed));
-            if (placed == INTERACT_OK) game_audio(MINENANO_SOUND_PLACE);
+            if (placed == INTERACT_OK) {
+                game->hint_bits |= (uint8_t)(1u << HINT_PLACE);
+                game_audio(MINENANO_SOUND_PLACE);
+            }
             game->place_cooldown = PLACE_REPEAT;
         }
         } /* end target-first cake/dye dispatch */
@@ -9978,6 +10249,42 @@ static void use_bed(Game *game, int x, int y, int z) {
     game_mark_persistent_change(game);
 }
 
+/* The first-60s hint tour. It reuses the toast bar the HUD already paints:
+   when that bar is free it raises the next hint whose verb the player has not
+   performed, then waits HINT_GAP_SECONDS. A panel owns the frame and a real
+   toast owns the bar, so a refusal message always wins over a hint. */
+static const uint8_t hint_statuses[HINT_COUNT] = {
+    STATUS_HINT_MINE, STATUS_HINT_PLACE, STATUS_HINT_CRAFT, STATUS_HINT_JUMP
+};
+
+static void game_update_hints(Game *game, float dt) {
+    if (!game || game->hint_index >= HINT_COUNT) return;
+    if (game->hints_elapsed >= HINT_WINDOW_SECONDS) {
+        game->hint_index = HINT_COUNT;
+        return;
+    }
+    game->hints_elapsed += dt;
+    if (game->hints_elapsed >= HINT_WINDOW_SECONDS) {
+        game->hint_index = HINT_COUNT;
+        return;
+    }
+    if (game->inventory_open || game->chest_open || game->crafting_open ||
+        game->furnace_open || game->dispenser_open)
+        return;
+    if (game->status_timer > 0.0f) return;
+    game->hint_timer -= dt;
+    if (game->hint_timer > 0.0f) return;
+    /* Skip every verb already performed: the tour lists what is still
+       unknown, it does not read a fixed script. */
+    while (game->hint_index < HINT_COUNT &&
+           (game->hint_bits & (uint8_t)(1u << game->hint_index)))
+        ++game->hint_index;
+    if (game->hint_index >= HINT_COUNT) return;
+    game_notify_for(game, hint_statuses[game->hint_index], HINT_SHOW_SECONDS);
+    ++game->hint_index;
+    game->hint_timer = HINT_GAP_SECONDS;
+}
+
 void game_update(Game *game, uint32_t held, uint32_t pressed, float dt) {
     if (dt < 0.0f) dt = 0.0f;
     if (dt > 0.1f) dt = 0.1f;
@@ -10072,6 +10379,8 @@ void game_update(Game *game, uint32_t held, uint32_t pressed, float dt) {
     game_update_weather(game, dt);
     /* Background ambience on the same play-frames-only rule. */
     game_update_ambience(game, dt);
+    /* First-60s hints, on the ordinary toast bar (see game_update_hints). */
+    game_update_hints(game, dt);
 
     /* Prefetch the window toward the movement direction before the player
        reaches an unloaded column (see game_update_prefetch_window). */
@@ -10158,6 +10467,9 @@ void game_update(Game *game, uint32_t held, uint32_t pressed, float dt) {
                         WORLD_ACCESS_OK) {
                     door_set_open(game, dlx, dly, dlz,
                                   !(meta & SHAPE_META_DOOR_OPEN));
+                    game_audio_at(game, MINENANO_SOUND_DOOR,
+                                  (float)dlx + 0.5f, (float)dly + 0.5f,
+                                  (float)dlz + 0.5f);
                     game_notify(game, STATUS_SWITCHED);
                 }
             }
@@ -10166,6 +10478,7 @@ void game_update(Game *game, uint32_t held, uint32_t pressed, float dt) {
         if (game_ray_target(game, &hx, &hy, &hz, &lx, &ly, &lz) &&
             game_block(game, hx, hy, hz) == BLOCK_CRAFTING_TABLE) {
             game->crafting_open = 1;
+            game->hint_bits |= (uint8_t)(1u << HINT_CRAFT);
             craft_browser_reset(game);
             game->nav_repeat_timer = -1.0f;
             return;

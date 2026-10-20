@@ -361,6 +361,13 @@ int main(int argc, char **argv) {
         /* HUD with a status toast, to check feedback legibility. */
         game.status_message = STATUS_SAVED;
         game.status_timer = 30.0f;
+    } else if (argc > 6 && strcmp(argv[6], "hint") == 0) {
+        /* The first-60s hint toast, with the LONGEST of the four strings
+           (`SELECT: CRAFT`): if that one fits the 240 px bar with its frame
+           intact, the other three do too. This capture is the image half of
+           the hint checks in tests/test_feel_pass.c. */
+        game.status_message = STATUS_HINT_CRAFT;
+        game.status_timer = 30.0f;
     } else if (argc > 6 && strcmp(argv[6], "health") == 0) {
         /* Health HUD, full. Health ONLY: this game has no hunger bar, so the
            row above the hotbar is hearts and nothing else. The three health

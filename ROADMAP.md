@@ -67,13 +67,20 @@ reference for scope, not evidence that all Beta blocks are implemented. See
 Measured with `tests/playtest_session.c` — real button presses, no function
 calls, captures in `build/tests/playtest/`:
 
-- The starter kit (20 dirt, 8 planks) is **one plank short of a crafting table
-  plus a wooden pickaxe**, so the first task in every new world is felling a
-  tree. Deliberate or not, that is the tutorial the game currently writes; two
-  more planks (or 2 logs) would make the opening craftable.
+- The starter kit is **20 dirt and 9 planks**, which is exactly a crafting
+  table (4) plus sticks (2) plus a wooden pickaxe (3). The first tree is now a
+  choice about where to build instead of a forced tutorial step; before this
+  the kit held 8 and was one plank short of that chain.
 - The crafting table's browser is honest — it lists each ingredient as
-  `have/need` in green/red with `READY` / `NEED ITEMS` — but with the starter
-  kit every one of the 19 recipes reads `NEED ITEMS` until the tree is felled.
+  `have/need` in green/red with `READY` / `NEED ITEMS` — and the opening chain
+  now reaches `READY` without felling anything. Every other recipe still needs
+  the world.
+- The first 60 seconds carry four hints on the ordinary toast bar (`HOLD R:
+  MINE`, `TAP L: PLACE`, `SELECT: CRAFT`, `L+A: JUMP`), each skipped once that
+  verb has been used, and the tour retires for good after the window closes.
+- A mob hit **moves the body**: about half a block away from the attacker plus
+  a small hop, with the same axis-by-axis collision as walking, so no push can
+  tunnel through a wall.
 - Survival has entities now, and they are the 3D kind the earlier text said
   needed a renderer phase: a fixed pool of 24 articulated low-poly mobs across
   eight kinds (`src/renderer/mob_model.c`), plus fixed pools of item drops and
@@ -84,9 +91,10 @@ calls, captures in `build/tests/playtest/`:
   regenerates.
 - A chest is storage (18 slots, cursor over chest + pool, 16 persisted per
   world) and a bed sleeps through to dawn and anchors the respawn. Audio is
-  on by default: an 8-voice mixer over a configured /dev/dsp (20 baked
-  events, noise-led footsteps and digging per material), silent when the
-  device has no DSP.
+  on by default: an 8-voice mixer over a configured /dev/dsp (34 baked
+  events, noise-led footsteps and digging per material, and eating, drinking,
+  a chest lid and a door each with their own voice), silent when the device
+  has no DSP.
 - The world comes up in ~354 streaming units (5.9 s on the host) behind a
   loading screen with real progress. The "94–125 ms edit frame" this line used
   to quote is retired: it came from a pre-A1 measurement with a 15.6 ms

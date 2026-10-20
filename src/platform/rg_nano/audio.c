@@ -40,6 +40,12 @@
 #define GHAST_SAMPLES (MINENANO_AUDIO_RATE * 60 / 100)
 #define PIGMAN_SAMPLES (MINENANO_AUDIO_RATE * 30 / 100)
 #define SLIME_SAMPLES (MINENANO_AUDIO_RATE * 12 / 100)
+/* Frente 1 action voices: a two-bite chew, three low gulps, a chest lid and a
+   door creak. Short enough to sit under the 8-voice mix with ambience. */
+#define EAT_SAMPLES (MINENANO_AUDIO_RATE * 22 / 100)
+#define DRINK_SAMPLES (MINENANO_AUDIO_RATE * 30 / 100)
+#define CHEST_SAMPLES (MINENANO_AUDIO_RATE * 26 / 100)
+#define DOOR_SAMPLES (MINENANO_AUDIO_RATE * 34 / 100)
 
 /* The distance-scaled write stages through a stack temp; it must fit the
    longest baked buffer. The static asserts below pin that. */
@@ -59,6 +65,10 @@ _Static_assert(FUSE_SAMPLES <= AUDIO_VOICE_SCRATCH, "scratch fits fuse");
 _Static_assert(ZOMBIE_SAMPLES <= AUDIO_VOICE_SCRATCH, "scratch fits groan");
 _Static_assert(GHAST_SAMPLES <= AUDIO_VOICE_SCRATCH, "scratch fits wail");
 _Static_assert(SHEEP_SAMPLES <= AUDIO_VOICE_SCRATCH, "scratch fits bleat");
+_Static_assert(EAT_SAMPLES <= AUDIO_VOICE_SCRATCH, "scratch fits eat");
+_Static_assert(DRINK_SAMPLES <= AUDIO_VOICE_SCRATCH, "scratch fits drink");
+_Static_assert(CHEST_SAMPLES <= AUDIO_VOICE_SCRATCH, "scratch fits chest");
+_Static_assert(DOOR_SAMPLES <= AUDIO_VOICE_SCRATCH, "scratch fits door");
 
 static unsigned char s_break[BREAK_SAMPLES];
 static unsigned char s_place[PLACE_SAMPLES];
@@ -95,6 +105,11 @@ static unsigned char s_spider[SPIDER_SAMPLES];
 static unsigned char s_ghast[GHAST_SAMPLES];
 static unsigned char s_pigman[PIGMAN_SAMPLES];
 static unsigned char s_slime[SLIME_SAMPLES];
+/* Frente 1 action voices. */
+static unsigned char s_eat[EAT_SAMPLES];
+static unsigned char s_drink[DRINK_SAMPLES];
+static unsigned char s_chest[CHEST_SAMPLES];
+static unsigned char s_door[DOOR_SAMPLES];
 
 static unsigned char *const s_buffers[MINENANO_SOUND_COUNT] = {
     s_break, s_place, s_step, s_hurt, s_craft, s_pickup,
@@ -103,7 +118,8 @@ static unsigned char *const s_buffers[MINENANO_SOUND_COUNT] = {
     s_explode, s_shoot, s_mob_hurt,
     s_splash, s_portal, s_fuse,
     s_pig, s_cow, s_sheep, s_chicken, s_zombie, s_skeleton, s_spider,
-    s_ghast, s_pigman, s_slime
+    s_ghast, s_pigman, s_slime,
+    s_eat, s_drink, s_chest, s_door
 };
 
 static const int s_lengths[MINENANO_SOUND_COUNT] = {
@@ -115,7 +131,8 @@ static const int s_lengths[MINENANO_SOUND_COUNT] = {
     SPLASH_SAMPLES, PORTAL_SAMPLES, FUSE_SAMPLES,
     PIG_SAMPLES, COW_SAMPLES, SHEEP_SAMPLES, CHICKEN_SAMPLES, ZOMBIE_SAMPLES,
     SKELETON_SAMPLES, SPIDER_SAMPLES, GHAST_SAMPLES, PIGMAN_SAMPLES,
-    SLIME_SAMPLES
+    SLIME_SAMPLES,
+    EAT_SAMPLES, DRINK_SAMPLES, CHEST_SAMPLES, DOOR_SAMPLES
 };
 
 /* Shared envelope: exponential-style decay (decay_percent of the peak gone
@@ -329,6 +346,19 @@ static void audio_fill_all(void) {
     audio_add_noise(s_pigman, PIGMAN_SAMPLES, 12, 0.10f, 60);
     audio_fill_call(s_slime, SLIME_SAMPLES, 85u, 46, 20, 150, 70, 0.0f, 0, 1);
     audio_add_noise(s_slime, SLIME_SAMPLES, 16, 0.12f, 80);
+    /* Frente 1 action voices. Eating is dry chewing (broadband clicks), a
+       drink is three low gulps, and the chest lid / door are short wooden
+       creaks with grit, so the four verbs no longer share PLACE's tone. */
+    audio_fill_rattle(s_eat, EAT_SAMPLES, 48, 0.62f, 4);
+    /* Three gulps: a low, damped thump per swallow. The one-pole smooth is
+       high enough (0.22) that the bursts actually move the level; 0.10 left
+       the voice under the shelf's audibility floor. */
+    audio_fill_rattle(s_drink, DRINK_SAMPLES, 62, 0.22f, 3);
+    audio_add_noise(s_drink, DRINK_SAMPLES, 10, 0.12f, 70);
+    audio_fill_voice(s_chest, CHEST_SAMPLES, 130u, 30, 20, 75, 55);
+    audio_add_noise(s_chest, CHEST_SAMPLES, 14, 0.10f, 80);
+    audio_fill_voice(s_door, DOOR_SAMPLES, 95u, 30, 18, 55, 45);
+    audio_add_noise(s_door, DOOR_SAMPLES, 12, 0.12f, 75);
 }
 
 /* ------------------------------------------------------------------------- */

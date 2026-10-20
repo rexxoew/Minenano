@@ -112,9 +112,10 @@ está sendo auditado na sessão paralela de desempenho e geração.
   "obstruída" (feito).
 * O fogo agora roda por registro de fogos vivos, com taxas de queima por
   material e cadência de ~2 s (feito; custo medido no passe).
-* O kit inicial (20 terra + 8 tábuas) fica uma tábua abaixo de bancada +
-  picareta de madeira. O playtest registra isso como decisão de design, não
-  como defeito.
+* O kit inicial passou a **20 terra + 9 tábuas**: bancada (4) + gravetos (2) +
+  picareta de madeira (3) fecham exatamente a cadeia, então o primeiro
+  minuto é craft, não busca de árvore. `test_feel_pass` e o playtest
+  (`first_run`, `craft`) fixam o número.
 
 ## Verificação
 

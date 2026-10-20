@@ -1,5 +1,80 @@
 # Changelog
 
+## Tabela de conformidade Beta automatizada — F-14 (2026-10-20)
+
+`tests/test_beta_compliance.c` (tier fast, sem hooks) imprime a cada execução o
+ledger de conformidade contra a Beta 1.7.3: 14 linhas que travam **os dois**
+números por linha — a referência Beta do estudo (§6 do `FEEL_OPPORTUNITIES.md`:
+validar contra um cliente 1.7.3 exato, não o wiki moderno) e o valor Minenano
+registrado quando a linha foi escrita. Qualquer deriva falha **nos dois
+sentidos**: uma deviação nova quebra, e uma "correção" silenciosa também — a
+linha precisa ser promovida a OK na tabela, que é a revisão que o ledger
+força. O cluster +1 das cinco durabilidades e o baú 18/27 aparecem como
+`DEVIATION (locked)`; raio do corpo e comida máxima ficam como `TRACK` (sem
+referência Beta no estudo), e as linhas `OK` cobrem tesoura, vida, altura e
+nível dos olhos.
+
+Duas linhas são **medidas** em vez de lidas: `food` sobrevive a 4000 ticks de
+sobrevivência sem drenar (a fome é da Beta 1.8), e seis zumbis mortos pelo
+caminho real de swing (noite para o despawn diurno não reciclar o corpo,
+criativo para um golpe por pressão) deixam penas — e só penas — no caminho de
+loot de despacho (`game_update` → `mobs_player_attack` → `game_mob_drop`),
+com snapshot por id de item antes e depois. A tabela sai com 6 conformes, 6
+desvios aceitos, 2 sem referência e 0 falhas.
+
+Registrado em `tests/run.ps1` e no espelho Linux `tests/run.sh` — que também
+recebeu o `test_spawn_bias` da F-11 que não estava lá. Fast **59/59**, exit 0
+via pipefail (40 s, `build/agent/test-fast-f14.log`).
+
+## Frente 1 do relatório de feel: primeiro minuto, voz das ações e knockback (2026-10-20)
+
+O lote de risco baixo do `docs/FEEL_OPPORTUNITIES.md` entrou inteiro, sem tocar
+layout congelado:
+
+- **Kit inicial 8 → 9 tábuas** (`game_new_world`): bancada (4) + gravetos (2)
+  + picareta de madeira (3) fecham exatamente a cadeia, então a primeira árvore
+  é escolha de onde construir e não passo obrigatório.
+- **Quatro vozes novas** (`MINENANO_SOUND_EAT`, `DRINK`, `CHEST`, `DOOR`,
+  anexadas ao enum, ids anteriores intactos): comer, beber (inclusive leite),
+  abrir/fechar baú e porta deixam de reutilizar `PLACE`; baú e porta são
+  posicionais, com atenuação por distância. Vocabulário: 30 → 34 eventos.
+- **Knockback do jogador** (`game_damage_from_mob_at` + `knockback_x/z`
+  aplicados em `game_update_movement`): ~0,5 bloco na direção oposta à fonte,
+  mais um hop quando no chão, com a mesma colisão por eixo do andar. A fonte é
+  o corpo hostil mais próximo para o caminho de contato e a posição do projétil
+  para flechas e blast de ghast. Dano ambiental continua sem impulso, e o
+  respawn limpa o que estiver em voo.
+- **Dicas dos primeiros 60 s** (`game_update_hints`): quatro verbos na barra de
+  toast existente, o primeiro a 3 s e depois um a cada 15 s (3/18/33/48 s), cada
+  um pulado se o verbo já foi usado, e a turnê se aposenta ao fim da janela.
+  Nenhum elemento novo de HUD; a captura 240×240 da dica mais longa está em
+  `docs/images/feel-front1/hint-toast.png`.
+- **O mundo agora abre ao lado de uma árvore, na grama** (`find_spawn`): a
+  busca em anel passou a ter três respostas, nesta ordem — ao lado de um tronco
+  (2..5 blocos, grama primeiro, areia depois), a grama mais próxima, e o antigo
+  "grama ou areia". O rastreio de tronco para em 32 anéis
+  (`SPAWN_SCAN_RINGS`), então um mundo que só oferece praia mantém a resposta
+  da era em vez de varrer o mapa inteiro. Como a pose pode assentar longe do
+  centro provisório, a janela de streaming passou a seguir a pose assentada
+  antes de a jogabilidade começar (`settle_pose_after_window` devolve
+  "mudou"), e o LOD2 — que nunca é salvo e poda contra a janela detalhada — é
+  reancorado nesse ponto em vez de ficar centrado no palpite inicial.
+
+Testes de host: `test_feel_pass` ganhou blocos de knockback (deslocamento,
+direção, colisão, dano ambiental e respawn) e de dicas (ordem, skip por verbo,
+janela); `test_audio` fixa contagem, ids e durações das quatro vozes;
+`playtest_session` acompanha o kit de 9 tábuas e a cadeia de craft até a
+picareta; `test_spawn_bias` é novo — três cenários construídos (árvore vence
+areia próxima, grama vence areia, areia ainda é o fallback) mais um censo de
+contrato sobre quatro seeds geradas. Três fixtures que assumiam "a pose fica
+no centro do mapa" foram corrigidas para pedir a janela em que trabalham
+(`test_survival_pass` limpa o bolsão em volta da pose, `test_lod_temporal`
+pede o centro 26 antes de ler o terreno e `test_streaming_order` leva o braço
+"radial" ao mesmo destino final dos outros). Fast 58/58 e Deep 77/77, ambos
+exit 0 via pipefail (35 s e 158 s nesta máquina; logs
+`build/agent/test-fast-f1e.log` e `build/agent/test-deep-f1e.log`). O aparelho RG Nano segue NOT VERIFIED — o custo das
+quatro vozes extras no mixer não foi medido em hardware.
+
 ## Masmorras, mecânicas da era e OPK final do dia (2026-10-16)
 
 Mescladas as sessões paralelas: **masmorras** com spawner, mobs e baú de loot

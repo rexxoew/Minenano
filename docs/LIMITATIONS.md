@@ -214,9 +214,11 @@
    **on by default** (settings v7): the driver configures `/dev/dsp` through
    the OSS ioctls (format, channels, rate — any rate the device answers is
    honoured by a 16.16 resampling step), mixes up to 8 voices of
-   deterministic harmonic-plus-noise bakes (30 events; footsteps and digging
-   are noise-led per material, and ten are mob voices: oink, moo, baa, cluck,
-   groan, rattle, chitter, wail, grunt, squish) and keeps ~100 ms queued,
+   deterministic harmonic-plus-noise bakes (34 events; footsteps and digging
+   are noise-led per material, ten are mob voices: oink, moo, baa, cluck,
+   groan, rattle, chitter, wail, grunt, squish; and eating, drinking, a chest
+   lid   and a door have their own voices instead of borrowing `place`; the bakes
+   take about 120 KiB of `.bss`) and keeps ~100 ms queued,
    pumped once per frame. Device playback itself is still NOT VERIFIED on an
    RG Nano. Events (break, place, step, hurt, craft, pickup) are centralised and
    cost ~1 ns while off (docs/SYSTEM_COST_REPORT.md). On a 240x240 screen the

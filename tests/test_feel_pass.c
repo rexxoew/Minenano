@@ -78,10 +78,29 @@ static void build_arena(Game *game) {
 
 static float feet(const Game *game) { return game->y - PLAYER_EYE_HEIGHT; }
 
+/* Records the last voice the game asked the platform to play, so the
+   action-to-voice wiring is checked through the real call sites instead of
+   being assumed from the enum. */
+static int last_sound = -1;
+static void record_sound(int sound) { last_sound = sound; }
+
+/* The first slot that holds `id` as a material, or -1. */
+static int material_slot(Game *game, uint8_t id) {
+    for (int i = 0; i < INV_SLOT_LIMIT; ++i)
+        if (game->slots[i].count > 0 && game->slots[i].kind == RECIPE_MATERIAL &&
+            game->slots[i].id == id)
+            return i;
+    return -1;
+}
+
 int main(void) {
     Game game;
     new_game(&game, TEST_SEED);
     CHECK(game.settings.difficulty == DIFFICULTY_NORMAL);
+    /* Frente 1: the starter kit completes the first craft chain exactly:
+       table (4) + sticks (2) + wooden pickaxe (3) = 9 planks. */
+    CHECK(game_inv_count(&game, RECIPE_BLOCK, BLOCK_DIRT) == 20);
+    CHECK(game_inv_count(&game, RECIPE_BLOCK, BLOCK_PLANKS) == 9);
 
     /* --- Jump: the era's 1.25-block apex and 0.6 s in the air ---------- */
     {
@@ -283,6 +302,114 @@ int main(void) {
         for (int i = 0; i < 120 && !game.grounded; ++i)
             game_update(&game, 0, 0, STEP);
         CHECK(game.grounded);
+    }
+
+    /* --- Frente 1: eating and drinking each ask for their own voice ----- */
+    {
+        build_arena(&game);
+        game_set_audio(record_sound);
+        game.health = MAX_PLAYER_HEALTH - 4;
+        CHECK(game_inv_add(&game, RECIPE_MATERIAL, ITEM_APPLE, 1) == 0);
+        const int apple = material_slot(&game, ITEM_APPLE);
+        CHECK(apple >= 0);
+        last_sound = -1;
+        CHECK(game_inv_use(&game, apple) == 1);
+        CHECK(game.health == MAX_PLAYER_HEALTH);
+        CHECK(last_sound == MINENANO_SOUND_EAT);
+        /* Milk swallowed from the panel is a drink, not a bite — and the id is
+           read before the emptied stack is cleared. */
+        game.health = MAX_PLAYER_HEALTH - 4;
+        CHECK(game_inv_add(&game, RECIPE_MATERIAL, ITEM_MILK_BUCKET, 1) == 0);
+        const int milk = material_slot(&game, ITEM_MILK_BUCKET);
+        CHECK(milk >= 0);
+        last_sound = -1;
+        CHECK(game_inv_use(&game, milk) == 1);
+        CHECK(last_sound == MINENANO_SOUND_DRINK);
+        game_set_audio(NULL);
+    }
+
+    /* --- Frente 1: knockback pushes the body away from the hit ---------- */
+    {
+        build_arena(&game);
+        game.settings.difficulty = DIFFICULTY_NORMAL;
+        game.health = MAX_PLAYER_HEALTH;
+        game.knockback_x = 0.0f;
+        game.knockback_z = 0.0f;
+        const float x0 = game.x, z0 = game.z;
+        /* Source two blocks to +x: the push must go to -x. */
+        game_damage_from_mob_at(&game, 2, game.x + 2.0f, game.z);
+        CHECK(game.health == MAX_PLAYER_HEALTH - 2);
+        CHECK(game.knockback_x < -1.0f);
+        CHECK(fabsf(game.knockback_z) < 0.001f);
+        /* Peaceful keeps mobs from interfering with the displacement. */
+        game.settings.difficulty = DIFFICULTY_PEACEFUL;
+        for (int i = 0; i < 30; ++i) game_update(&game, 0, 0, STEP);
+        CHECK(game.x < x0 - 0.25f);
+        CHECK(fabsf(game.z - z0) < 0.05f);
+        /* The push is spent, not a permanent drift. */
+        CHECK(fabsf(game.knockback_x) < 0.08f);
+        CHECK(fabsf(game.knockback_z) < 0.08f);
+        /* Environmental damage never knocks back. */
+        game.knockback_x = game.knockback_z = 0.0f;
+        game.health = MAX_PLAYER_HEALTH;
+        (void)game_damage(&game, 3);
+        CHECK(game.health == MAX_PLAYER_HEALTH - 3);
+        CHECK(game.knockback_x == 0.0f && game.knockback_z == 0.0f);
+        /* A respawn owns the pose: a push still in flight from the fatal blow
+           must not drag the fresh body off the bed. */
+        game.knockback_x = 3.0f;
+        game.knockback_z = -2.0f;
+        game.health = 1;
+        CHECK(game_damage(&game, 5) == 1);
+        CHECK(game.health == MAX_PLAYER_HEALTH);
+        CHECK(game.knockback_x == 0.0f && game.knockback_z == 0.0f);
+        /* The respawn deliberately leaves the window unready (it streams to
+           the bed or spawn); the rest of the suite drives physics, so restore
+           the arena and its readiness before moving on. */
+        game.world_ready = 1;
+        game.needs_pose_recovery = 0;
+        game.needs_spawn_search = 0;
+        build_arena(&game);
+        game.settings.difficulty = DIFFICULTY_NORMAL;
+    }
+
+    /* --- Frente 1: the 60 s hint tour, contextual and bounded ----------- */
+    {
+        build_arena(&game);
+        game.settings.difficulty = DIFFICULTY_PEACEFUL;   /* no mob noise */
+        game.day_phase = 0.25f;
+        game.hints_elapsed = 0.0f;
+        game.hint_timer = 3.0f;
+        game.hint_index = 0;
+        game.hint_bits = 0;
+        game.status_message = STATUS_NONE;
+        game.status_timer = 0.0f;
+        for (int i = 0; i < 60 * 4; ++i) game_update(&game, 0, 0, STEP);
+        CHECK(game.hint_index == 1);
+        CHECK(game.status_message == STATUS_HINT_MINE);
+        CHECK(game.hints_elapsed >= 3.0f && game.hints_elapsed < 6.0f);
+        /* A verb performed before its hint cancels that hint: mark PLACE as
+           done and the next beat must be CRAFT, not PLACE. */
+        game.status_timer = 0.0f;
+        game.hint_bits |= (uint8_t)(1u << HINT_PLACE);
+        for (int i = 0; i < 60 * 10; ++i) game_update(&game, 0, 0, STEP);
+        CHECK(game.hint_index == 3);
+        CHECK(game.status_message == STATUS_HINT_CRAFT);
+        /* Every verb known: the tour retires instead of nagging. */
+        game.status_timer = 0.0f;
+        game.hint_bits = (uint8_t)((1u << HINT_COUNT) - 1u);
+        game.hint_timer = 0.0f;
+        for (int i = 0; i < 30; ++i) game_update(&game, 0, 0, STEP);
+        CHECK(game.hint_index == HINT_COUNT);
+        /* And it never reopens after the 60 s window. */
+        game.hint_index = 0;
+        game.hint_bits = 0;
+        game.hint_timer = 0.0f;
+        game.hints_elapsed = 60.0f;
+        game.status_timer = 0.0f;
+        for (int i = 0; i < 60; ++i) game_update(&game, 0, 0, STEP);
+        CHECK(game.hint_index == HINT_COUNT);
+        game.settings.difficulty = DIFFICULTY_NORMAL;
     }
 
     game_free(&game);

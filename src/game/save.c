@@ -1060,6 +1060,11 @@ int game_load(Game *game) {
     /* The hand is derived, never stored: rebuild it from the loaded hotbar
        now that the mode (creative keeps virtual selections) is settled. */
     game_sync_hand(game);
+    /* A load is not a first minute: the hint tour is armed only by a new
+       world, and a stale knockback must not outlive the session. */
+    game->hint_index = HINT_COUNT;
+    game->knockback_x = 0.0f;
+    game->knockback_z = 0.0f;
     return 1;
 }
 const char *game_save_dir(void) {

@@ -613,7 +613,7 @@ static void scenario_first_run(Session *s, int *keep_playing) {
          (int)game_inv_count(&s->game, RECIPE_BLOCK, BLOCK_PLANKS),
          (int)game_inv_count(&s->game, RECIPE_MATERIAL, ITEM_STICK),
          (int)game_inv_count(&s->game, RECIPE_BLOCK, BLOCK_CRAFTING_TABLE));
-    expect(s, game_inv_count(&s->game, RECIPE_BLOCK, BLOCK_PLANKS) == 8 &&
+    expect(s, game_inv_count(&s->game, RECIPE_BLOCK, BLOCK_PLANKS) == 9 &&
               game_inv_count(&s->game, RECIPE_MATERIAL, ITEM_STICK) == 0 &&
               game_inv_count(&s->game, RECIPE_BLOCK, BLOCK_CRAFTING_TABLE) == 0,
            "Select crafted without a recipe confirm");
@@ -1355,8 +1355,8 @@ static void scenario_craft(Session *s, int *keep_playing) {
                          (int)game_inv_count(&s->game, RECIPE_BLOCK,
                                              BLOCK_PLANKS));
             }
-            /* Table(4) + sticks(2) + pickaxe(3) = 9 planks; the kit holds 8,
-               so the pickaxe may be unaffordable exactly here. */
+            /* Table(4) + sticks(2) + pickaxe(3) = 9 planks; the kit now
+               holds exactly 9, so the tree-free chain reaches the pickaxe. */
             expect(s, picked ||
                       game_inv_count(&s->game, RECIPE_BLOCK, BLOCK_PLANKS) < 3,
                    "the browser left the pickaxe uncrafted with 3+ planks in "

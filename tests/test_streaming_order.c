@@ -133,7 +133,13 @@ int main(int argc, char **argv) {
         drain(&game);
 
         switch (p) {
-            case 0:   /* radial: the boot path, one request */
+            case 0:
+                /* Radial: the boot path, then the shared final window in one
+                   request. The boot window is the spawn's own (a world opens
+                   beside a tree, not at the map centre), so the shared end
+                   state has to be asked for explicitly like every other path
+                   — otherwise this arm compares a different set of columns. */
+                move_window(&game, 27, 27);
                 break;
             case 1:
                 for (size_t s = 0;
