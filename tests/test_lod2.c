@@ -160,13 +160,12 @@ int main(void) {
                               BLOCK_STONE);
                         stone_hit = 1;
                     }
-                    if (!water_hit && hmax < 60) {
+                    if (!water_hit &&
+                        hmax + LOD2_CELL <= WORLD_SEA_LEVEL) {
                         const int by = hmax + 1;
-                        if (by + LOD2_CELL - 1 <= WORLD_SEA_LEVEL) {
-                            CHECK(lod2_derive_cell(SEED, VERSION, x, by, z) ==
-                                  BLOCK_WATER);
-                            water_hit = 1;
-                        }
+                        CHECK(lod2_derive_cell(SEED, VERSION, x, by, z) ==
+                              BLOCK_WATER);
+                        water_hit = 1;
                     }
                     if (!air_hit && hmax < 100) {
                         CHECK(lod2_derive_cell(SEED, VERSION, x, 120, z) ==
@@ -181,9 +180,11 @@ int main(void) {
 
     /* --- 3. bounds ------------------------------------------------------ */
     {
-        CHECK(lod2_derive_cell(SEED, VERSION, -4, 0, 0) == BLOCK_AIR);
-        CHECK(lod2_derive_cell(SEED, VERSION, 0, 0, -4) == BLOCK_AIR);
-        CHECK(lod2_derive_cell(SEED, VERSION, WORLD_WIDTH - 3, 0, 0) ==
+        CHECK(lod2_derive_cell(SEED, VERSION, WORLD_COORD_MIN - 2, 0, 0) ==
+              BLOCK_AIR);
+        CHECK(lod2_derive_cell(SEED, VERSION, 0, 0, WORLD_COORD_MIN - 2) ==
+              BLOCK_AIR);
+        CHECK(lod2_derive_cell(SEED, VERSION, WORLD_COORD_MAX - 2, 0, 0) ==
               BLOCK_AIR);
         CHECK(lod2_derive_cell(SEED, VERSION, 0, WORLD_HEIGHT - 3, 0) ==
               BLOCK_AIR);
@@ -387,9 +388,9 @@ int main(void) {
         lod2_destroy(lod2);
     }
 
-    /* World boundaries: the 864-block world ends halfway through LOD2 chunk
-       13. The edge window must include it, and cells beyond the finite world
-       inside that final chunk must derive as AIR. */
+    /* Legacy edge: 864 is ordinary terrain now. The edge window still includes
+       chunk 13, and the cells past the old map edge must derive as real
+       terrain, not AIR. */
     {
         Lod2 *lod2 = NULL;
         Lod2Config config;
@@ -420,7 +421,8 @@ int main(void) {
                                         y * LOD2_CELL, z * LOD2_CELL));
                 }
         CHECK(lod2_cell(lod2, WORLD_WIDTH / LOD2_CELL, 0,
-                        WORLD_DEPTH / LOD2_CELL) == BLOCK_AIR);
+                        WORLD_DEPTH / LOD2_CELL) ==
+              lod2_derive_cell(SEED, VERSION, WORLD_WIDTH, 0, WORLD_DEPTH));
         CHECK(lod2_cell(lod2, -1, 0, 0) == LOD2_UNKNOWN);
         lod2_request_window(lod2, 0, 0);
         drain(lod2);

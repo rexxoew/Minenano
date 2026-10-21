@@ -1910,6 +1910,16 @@ static uint32_t tool_glyph_pixel(uint8_t tool_kind, int px, int py) {
             return TOOL_GLYPH_HANDLE;
         return 0;
     }
+    /* The fishing rod: a shaft with the line hanging off its tip. Provisional
+       like the shears and the hoe — the atlas grid is full, so it is a glyph
+       until the coordinated atlas growth. */
+    if (tool_kind == TOOL_ROD) {
+        if (py >= 1 && py <= 7 && (px + py == 7 || px + py == 8))
+            return TOOL_GLYPH_HANDLE;
+        if (px >= 1 && px <= 3 && py == 1 && (px + py) % 2 == 1)
+            return TOOL_GLYPH_LIGHT;
+        return 0;
+    }
     return 0;
 }
 
@@ -2149,6 +2159,7 @@ static const char *tool_short_name(uint8_t kind) {
         case TOOL_SHOVEL: return "SHOV";
         case TOOL_SWORD: return "SWRD";
         case TOOL_SHEARS: return "SHEAR";
+        case TOOL_ROD: return "ROD";
         default: return "TOOL";
     }
 }
@@ -2164,16 +2175,24 @@ static const char *tier_short_name(uint8_t tier) {
     }
 }
 
+/* The two tools that carry no material tier: their name is the whole label,
+   there is no tier word in front of it. */
+static int tool_is_tierless(uint8_t tool) {
+    return tool == TOOL_SHEARS || tool == TOOL_ROD;
+}
+
 /* One label for the equipped slot, whatever it holds. */
 static void tool_label(const Game *game, char *out, size_t out_size) {
     if (game->tool_kind == TOOL_NONE || game->pickaxe_durability == 0) {
         snprintf(out, out_size, "NO TOOL");
         return;
     }
-    if (game->tool_kind == TOOL_SHEARS) {
-        snprintf(out, out_size, "SHEAR %03u/%u",
+    if (tool_is_tierless(game->tool_kind)) {
+        snprintf(out, out_size, "%s %03u/%u",
+                 game->tool_kind == TOOL_ROD ? "ROD" : "SHEAR",
                  (unsigned)game->pickaxe_durability,
-                 (unsigned)SHEARS_DURABILITY);
+                 (unsigned)tool_durability_for(game->tool_kind,
+                                               game->pickaxe_tier));
         return;
     }
     snprintf(out, out_size, "%s %s %u/%u", tier_short_name(game->pickaxe_tier),
@@ -3353,6 +3372,8 @@ static void draw_inventory_pane(Fbdev *fb, const Game *game, int left,
             const uint8_t tier = TOOL_OUTPUT_TIER(cur->id);
             if (tool == TOOL_SHEARS)
                 snprintf(name, sizeof(name), "SHEARS");
+            else if (tool == TOOL_ROD)
+                snprintf(name, sizeof(name), "FISHING ROD");
             else
                 snprintf(name, sizeof(name), "%s %s", game_tier_name(tier),
                          game_tool_noun(tool));
@@ -3981,8 +4002,9 @@ static void draw_chest(Fbdev *fb, const Game *game) {
     const InvSlot *cur = game_chest_view_slot_at(game, cursor);
     if (cur && cur->count > 0) {
         char name[24];
-        if (cur->kind == RECIPE_TOOL && TOOL_OUTPUT_KIND(cur->id) == TOOL_SHEARS)
-            snprintf(name, sizeof(name), "SHEARS");
+        if (cur->kind == RECIPE_TOOL && tool_is_tierless(TOOL_OUTPUT_KIND(cur->id)))
+            snprintf(name, sizeof(name), "%s",
+                     game_tool_noun(TOOL_OUTPUT_KIND(cur->id)));
         else if (cur->kind == RECIPE_TOOL)
             snprintf(name, sizeof(name), "%s %s",
                      game_tier_name(TOOL_OUTPUT_TIER(cur->id)),
@@ -4067,8 +4089,9 @@ static void draw_dispenser(Fbdev *fb, const Game *game) {
     const InvSlot *cur = game_dispenser_view_slot_at(game, cursor);
     if (cur && cur->count > 0) {
         char name[24];
-        if (cur->kind == RECIPE_TOOL && TOOL_OUTPUT_KIND(cur->id) == TOOL_SHEARS)
-            snprintf(name, sizeof(name), "SHEARS");
+        if (cur->kind == RECIPE_TOOL && tool_is_tierless(TOOL_OUTPUT_KIND(cur->id)))
+            snprintf(name, sizeof(name), "%s",
+                     game_tool_noun(TOOL_OUTPUT_KIND(cur->id)));
         else if (cur->kind == RECIPE_TOOL)
             snprintf(name, sizeof(name), "%s %s",
                      game_tier_name(TOOL_OUTPUT_TIER(cur->id)),
@@ -4291,7 +4314,7 @@ static int ao_probe(const Game *game, const WorldColumnView *view,
                     int have_view, int unloaded, int x, int y, int z) {
     LOD_STAT_RAY(sh_probes);
     if (y < 0 || y >= WORLD_HEIGHT) return 0;
-    if (x < 0 || x >= WORLD_WIDTH || z < 0 || z >= WORLD_DEPTH) return 0;
+    if (!world_in_x(x) || !world_in_z(z)) return 0;
     if (unloaded) return 1;   /* UNLOADED counts as solid */
     if (have_view && (x >> 4) == view->chunk_x && (z >> 4) == view->chunk_z) {
         const size_t idx = (size_t)(y & 15) * 256 + (size_t)(z & 15) * 16 +
@@ -4534,9 +4557,9 @@ static int cast_lod1_impl(const Game *game, float rx, float ry, float rz,
        hits on the very first LOD1 cell reports the handoff distance instead
        of zero (which would place the surface behind where LOD0 stopped). */
     float travelled = base_t;
-    const int max_cell_x = WORLD_WIDTH / LOD1_CELL;
+    const int max_cell_x = WORLD_COORD_LIMIT / LOD1_CELL;
     const int max_cell_y = WORLD_HEIGHT / LOD1_CELL;
-    const int max_cell_z = WORLD_DEPTH / LOD1_CELL;
+    const int max_cell_z = WORLD_COORD_LIMIT / LOD1_CELL;
     for (int step = 0; step < LOD1_MAX_STEPS; ++step) {
         /* Post-fog cap (default ON, adopted): stop a level or descending
            ray the moment its distance reaches the fog clamp. Checked before
@@ -4597,8 +4620,8 @@ static int cast_lod1_impl(const Game *game, float rx, float ry, float rz,
         int section_empty = 0;
         LOD_STAT_RAY(lod_lookups);
         uint8_t cell;
-        const int chunk_x = cx / LOD1_CHUNK_CELLS_X;
-        const int chunk_z = cz / LOD1_CHUNK_CELLS_Z;
+        const int chunk_x = world_floor_div(cx, LOD1_CHUNK_CELLS_X);
+        const int chunk_z = world_floor_div(cz, LOD1_CHUNK_CELLS_Z);
 #ifdef MINENANO_TESTING
         debug_lod1_note_chunk(chunk_x, chunk_z);
 #endif
@@ -4606,8 +4629,8 @@ static int cast_lod1_impl(const Game *game, float rx, float ry, float rz,
             chunk_z == view_chunk_z && view_cells != NULL) {
             /* Fast path: same chunk as the last step - index the array
                directly, no call. */
-            const int lx = cx - chunk_x * LOD1_CHUNK_CELLS_X;
-            const int lz = cz - chunk_z * LOD1_CHUNK_CELLS_Z;
+            const int lx = cx & (LOD1_CHUNK_CELLS_X - 1);
+            const int lz = cz & (LOD1_CHUNK_CELLS_Z - 1);
             cell = view_cells[(size_t)cy * (LOD1_CHUNK_CELLS_X *
                                             LOD1_CHUNK_CELLS_Z) +
                               (size_t)lz * LOD1_CHUNK_CELLS_X +
@@ -4624,8 +4647,8 @@ static int cast_lod1_impl(const Game *game, float rx, float ry, float rz,
             if (view_cells == NULL) {
                 cell = LOD1_UNKNOWN;
             } else {
-                const int lx = cx - chunk_x * LOD1_CHUNK_CELLS_X;
-                const int lz = cz - chunk_z * LOD1_CHUNK_CELLS_Z;
+                const int lx = cx & (LOD1_CHUNK_CELLS_X - 1);
+                const int lz = cz & (LOD1_CHUNK_CELLS_Z - 1);
                 cell = view_cells[(size_t)cy * (LOD1_CHUNK_CELLS_X *
                                                 LOD1_CHUNK_CELLS_Z) +
                                   (size_t)lz * LOD1_CHUNK_CELLS_X +
@@ -4782,8 +4805,8 @@ static int cast_lod1_impl(const Game *game, float rx, float ry, float rz,
                 entered_axis = 2; entered_step = sz;
             }
         }
-        if (cx < 0 || cx >= max_cell_x || cy < 0 || cy >= max_cell_y || cz < 0 ||
-            cz >= max_cell_z) {
+        if (cx < -max_cell_x || cx >= max_cell_x || cy < 0 ||
+            cy >= max_cell_y || cz < -max_cell_z || cz >= max_cell_z) {
             /* Left the finite world: no hit, but still report where, so a
                caller can tell "the world ended" from "there was no data". */
             LOD_STAT_RAY(miss_lod1);
@@ -4885,9 +4908,9 @@ static int cast_lod_pure(const Game *game, float rx, float ry, float rz,
             entered_axis == 0 ? tbx : (entered_axis == 1 ? tby : tbz);
         travelled = start_travelled_cells - tback / cell_f;
     }
-    const int max_cell_x = WORLD_WIDTH / cell_size;
+    const int max_cell_x = WORLD_COORD_LIMIT / cell_size;
     const int max_cell_y = WORLD_HEIGHT / cell_size;
-    const int max_cell_z = WORLD_DEPTH / cell_size;
+    const int max_cell_z = WORLD_COORD_LIMIT / cell_size;
     const uint32_t seed = game->seed;
     for (int step = 0; step < max_steps; ++step) {
         if (ry <= 0.0f) {
@@ -4900,8 +4923,8 @@ static int cast_lod_pure(const Game *game, float rx, float ry, float rz,
                                     hit_bz);
             }
         }
-        if (cx < 0 || cx >= max_cell_x || cy < 0 || cy >= max_cell_y ||
-            cz < 0 || cz >= max_cell_z) {
+        if (cx < -max_cell_x || cx >= max_cell_x || cy < 0 ||
+            cy >= max_cell_y || cz < -max_cell_z || cz >= max_cell_z) {
             *face_axis = entered_axis;
             *face_step = entered_step;
             *distance = travelled * cell_f;
@@ -5042,9 +5065,9 @@ static int cast_lod2_impl(const Game *game, float rx, float ry, float rz,
         rz < 0.0f ? (oz - (float)cz) * ddz : ((float)cz + 1.0f - oz) * ddz;
     int entered_axis = 0, entered_step = 1;
     float travelled = 0.0f;
-    const int max_cell_x = WORLD_WIDTH / LOD2_CELL;
+    const int max_cell_x = WORLD_COORD_LIMIT / LOD2_CELL;
     const int max_cell_y = WORLD_HEIGHT / LOD2_CELL;
-    const int max_cell_z = WORLD_DEPTH / LOD2_CELL;
+    const int max_cell_z = WORLD_COORD_LIMIT / LOD2_CELL;
     for (int step = 0; step < LOD2_MAX_STEPS; ++step) {
         if (ry <= 0.0f) {
             const float d_blocks = travelled * lod2_cell_f;
@@ -5179,8 +5202,8 @@ static int cast_lod2_impl(const Game *game, float rx, float ry, float rz,
             tz = rz < 0.0f ? (oz - (float)cz) * ddz
                            : ((float)cz + 1.0f - oz) * ddz;
         }
-        if (cx < 0 || cx >= max_cell_x || cy < 0 || cy >= max_cell_y ||
-            cz < 0 || cz >= max_cell_z) {
+        if (cx < -max_cell_x || cx >= max_cell_x || cy < 0 ||
+            cy >= max_cell_y || cz < -max_cell_z || cz >= max_cell_z) {
             *face_axis = entered_axis;
             *face_step = entered_step;
             *distance = travelled * lod2_cell_f;
@@ -5290,9 +5313,9 @@ static int cast_lod2_early(const Game *game, float rx, float ry, float rz,
        own hit test (entered within 0.001 blocks of the giveup point hits,
        deeper entries were walked through). tback >= 0 by construction. */
     float travelled = giveup_blocks * 0.25f - tback;
-    const int max_cell_x = WORLD_WIDTH / LOD2_CELL;
+    const int max_cell_x = WORLD_COORD_LIMIT / LOD2_CELL;
     const int max_cell_y = WORLD_HEIGHT / LOD2_CELL;
-    const int max_cell_z = WORLD_DEPTH / LOD2_CELL;
+    const int max_cell_z = WORLD_COORD_LIMIT / LOD2_CELL;
     if (remaining == 0) {
         return handoff_haze(travelled * lod2_cell_f, entered_axis,
                             entered_step, cx * LOD2_CELL, cy * LOD2_CELL,
@@ -5431,8 +5454,8 @@ static int cast_lod2_early(const Game *game, float rx, float ry, float rz,
             tz = rz < 0.0f ? (oz - (float)cz) * ddz
                            : ((float)cz + 1.0f - oz) * ddz;
         }
-        if (cx < 0 || cx >= max_cell_x || cy < 0 || cy >= max_cell_y ||
-            cz < 0 || cz >= max_cell_z) {
+        if (cx < -max_cell_x || cx >= max_cell_x || cy < 0 ||
+            cy >= max_cell_y || cz < -max_cell_z || cz >= max_cell_z) {
             *face_axis = entered_axis;
             *face_step = entered_step;
             *distance = travelled * lod2_cell_f;
@@ -5563,8 +5586,8 @@ static int cast_impl(const Game *game, float rx, float ry, float rz,
         tx = rx < 0.0f ? (px - (float)x) * ddx : ((float)x + 1.0f - px) * ddx;
         ty = ry < 0.0f ? (py - (float)y) * ddy : ((float)y + 1.0f - py) * ddy;
         tz = rz < 0.0f ? (pz - (float)z) * ddz : ((float)z + 1.0f - pz) * ddz;
-        if (x < 0 || x >= WORLD_WIDTH || y < 0 || y >= WORLD_HEIGHT ||
-            z < 0 || z >= WORLD_DEPTH) {
+        if (!world_in_x(x) || y < 0 || y >= WORLD_HEIGHT ||
+            !world_in_z(z)) {
             LOD_STAT_RAY(miss_init);
             LOD_STAT_STEPS(0);
             *block = BLOCK_AIR;
@@ -5730,9 +5753,7 @@ static int cast_impl(const Game *game, float rx, float ry, float rz,
             if (travelled <= 24.0f) ++lod_stats.lod0_cells_near;
             else ++lod_stats.lod0_cells_far;
             if (id == BLOCK_AIR) {
-                if ((x >> 4) == chunk_x && (z >> 4) == chunk_z && x >= 0 &&
-                    x < WORLD_WIDTH && y >= 0 && y < WORLD_HEIGHT && z >= 0 &&
-                    z < WORLD_DEPTH && view.col_min != NULL &&
+                if ((x >> 4) == chunk_x && (z >> 4) == chunk_z && world_in_x(x) && y >= 0 && y < WORLD_HEIGHT && world_in_z(z) && view.col_min != NULL &&
                     view.col_max != NULL) {
                     const int bidx = ((z & 15) * 16) + (x & 15);
                     const int bmin = (int)view.col_min[bidx];
@@ -6403,9 +6424,7 @@ static int cast_impl(const Game *game, float rx, float ry, float rz,
                have landed in a new chunk while view/chunk_x still track the
                old one (outer re-resolve runs at the bottom). Never read the
                old column's band for the new chunk's (x,z). */
-            if ((x >> 4) == chunk_x && (z >> 4) == chunk_z && x >= 0 &&
-                x < WORLD_WIDTH && y >= 0 && y < WORLD_HEIGHT && z >= 0 &&
-                z < WORLD_DEPTH) {
+            if ((x >> 4) == chunk_x && (z >> 4) == chunk_z && world_in_x(x) && y >= 0 && y < WORLD_HEIGHT && world_in_z(z)) {
                 const int cur_idx = ((z & 15) * 16) + (x & 15);
                 const int cur_min = (int)view.col_min[cur_idx];
                 const int cur_max = (int)view.col_max[cur_idx];
@@ -6449,9 +6468,8 @@ static int cast_impl(const Game *game, float rx, float ry, float rz,
                            (next column needs a re-resolve � never read its
                            band from this view), then section exit, then the
                            landing cell's own certificate. */
-                        if (nx < 0 || nx >= WORLD_WIDTH || ny < 0 ||
-                            ny >= WORLD_HEIGHT || nz < 0 ||
-                            nz >= WORLD_DEPTH)
+                        if (!world_in_x(nx) || ny < 0 ||
+                            ny >= WORLD_HEIGHT || !world_in_z(nz))
                             break;
                         if ((nx >> 4) != chunk_x || (nz >> 4) != chunk_z)
                             break;
@@ -6851,8 +6869,8 @@ static int cast_impl(const Game *game, float rx, float ry, float rz,
                                                               : ""));
         }
 #endif
-        if (x < 0 || x >= WORLD_WIDTH || y < 0 || y >= WORLD_HEIGHT ||
-            z < 0 || z >= WORLD_DEPTH) {
+        if (!world_in_x(x) || y < 0 || y >= WORLD_HEIGHT ||
+            !world_in_z(z)) {
             LOD_STAT_RAY(miss_world);
             LOD_STAT_STEPS(step + 1);
             *block = BLOCK_AIR;
@@ -8092,6 +8110,7 @@ static void draw_item_entities(uint32_t *target, int w, int h,
                 look_id = 0xfcu;
             } else {
                 look_id = material_icon_block(it->id);
+                tile = item_tile(look_id, 0);
             }
         } else if (it->kind == RECIPE_TOOL) {
             /* A dropped tool reads as the tool it is: the atlas sprite
@@ -8429,8 +8448,7 @@ static void draw_precip(Fbdev *fb, const Game *game) {
         const int cell_z = minenano_floorf(wz);
         const int cell_y = minenano_floorf(y);
         if (cell_y < 0 || cell_y >= WORLD_HEIGHT) continue;
-        if (cell_x < 0 || cell_x >= WORLD_WIDTH || cell_z < 0 ||
-            cell_z >= WORLD_DEPTH)
+        if (!world_in_x(cell_x) || !world_in_z(cell_z))
             continue;
         /* Occlusion without a ray: a drop below its column's top solid block
            is under terrain, a roof or inside a block, so it is not in open
@@ -9169,8 +9187,10 @@ static int calib_lookup_chunk(const Game *game, uint32_t *units) {
    uses so the occupancy flag is part of the measured cost. */
 static int calib_probe_chunk(const Game *game, uint32_t *units) {
     if (!game->lod) return 0;
-    const int base_x = minenano_floorf(game->x) / LOD1_CELL;
-    const int base_z = minenano_floorf(game->z) / LOD1_CELL;
+    const int base_x =
+        world_floor_div(minenano_floorf(game->x), LOD1_CELL);
+    const int base_z =
+        world_floor_div(minenano_floorf(game->z), LOD1_CELL);
     uint32_t acc = 0;
     for (uint32_t i = 0; i < CALIB_PROBE_CHUNK; ++i) {
         const uint32_t r = calib_mix32(calib_cursor + i);
@@ -9216,8 +9236,8 @@ static uint32_t calib_dda_walk(int x, int y, int z, float px, float py, float pz
         } else {
             z += sz; tz += ddz;
         }
-        if (x < 0 || x >= WORLD_WIDTH || y < 0 || y >= WORLD_HEIGHT ||
-            z < 0 || z >= WORLD_DEPTH)
+        if (!world_in_x(x) || y < 0 || y >= WORLD_HEIGHT ||
+            !world_in_z(z))
             break;
         *index_sink += (uint32_t)((size_t)(y & 15) * 256 +
                                   (size_t)(z & 15) * 16 + (size_t)(x & 15) +
@@ -9320,8 +9340,8 @@ static int calib_dda_chunk(const Game *game, uint32_t *units) {
     const int start_x = minenano_floorf(px);
     const int start_y = minenano_floorf(py);
     const int start_z = minenano_floorf(pz);
-    if (start_x < 0 || start_x >= WORLD_WIDTH || start_y < 0 ||
-        start_y >= WORLD_HEIGHT || start_z < 0 || start_z >= WORLD_DEPTH)
+    if (!world_in_x(start_x) || start_y < 0 ||
+        start_y >= WORLD_HEIGHT || !world_in_z(start_z))
         return 0;
     uint32_t index_sink = 0;
     uint32_t done = 0;

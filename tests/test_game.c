@@ -324,15 +324,14 @@ int main(void) {
     /* --- Surface height bounds and relief ------------------------------- */
     {
         int peak = 0, valley = 0;
-        for (int i = 0; i < 400; ++i) {
-            const int x = (i * 137) % WORLD_WIDTH;
-            const int z = (i * 251) % WORLD_DEPTH;
-            const int h = worldgen_surface_height(TEST_SEED,
-                                                  MINENANO_WORLDGEN_VERSION,
-                                                  x, z);
-            CHECK(h >= 1 && h <= 121);
-            if (h > 80) peak = 1;
-            if (h < WORLD_SEA_LEVEL - 4) valley = 1;
+        for (int z = 0; z < WORLD_DEPTH; ++z) {
+            for (int x = 0; x < WORLD_WIDTH; ++x) {
+                const int h = worldgen_surface_height(
+                    TEST_SEED, MINENANO_WORLDGEN_VERSION, x, z);
+                CHECK(h >= 1 && h <= 121);
+                if (h > 80) peak = 1;
+                if (h < WORLD_SEA_LEVEL - 4) valley = 1;
+            }
         }
         CHECK(peak);
         CHECK(valley);
@@ -698,7 +697,7 @@ int main(void) {
             CHECK(game_set_block(&game, 8, 20, 8, BLOCK_STONE) ==
                   WORLD_ACCESS_UNLOADED);
         }
-        CHECK(world_get_block(game.world, -1, 5, 8, &value) ==
+        CHECK(world_get_block(game.world, WORLD_COORD_MIN - 1, 5, 8, &value) ==
               WORLD_ACCESS_OUTSIDE);
         CHECK(world_get_block(game.world, 8, WORLD_HEIGHT, 8, &value) ==
               WORLD_ACCESS_OUTSIDE);
