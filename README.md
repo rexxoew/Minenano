@@ -1,8 +1,24 @@
-# minenano
+# Minenano
 
-An original, small voxel-game project targeting the Anbernic RG Nano and the
-FunKey/OpenDingux application ecosystem. It is not Minecraft and contains no
-Minecraft code, official assets, or sounds.
+**An original voxel sandbox engineered for the Anbernic RG Nano.** A compact, native-resolution 3D world built around software rendering, bounded memory, deterministic terrain, responsive handheld controls and persistent worlds.
+
+Designed for the RG Nano and the FunKey/OpenDingux ecosystem. Minenano is an independent project: it is not Minecraft and contains no Minecraft code, official assets or sounds.
+
+## Project snapshot
+
+| Area | Current status |
+|---|---|
+| Target | Anbernic RG Nano · FunKey/OpenDingux · ARMv7-A |
+| Display | Native 240 × 240 software-rendered 3D |
+| World | Seeded 864 × 864 × 128 voxel world with streamed chunks and MNR2 region saves |
+| Gameplay | Survival and Creative, mining/building, crafting, inventory, mobs and core survival systems |
+| Validation | Latest recorded host run: **81/81 fast + deep checks passed** (2026-10-21) |
+| Package | ARM OPK rebuilt and verified separately from the host test run |
+| Hardware status | **RG Nano end-to-end validation remains open**; controls, launch, save path and on-device performance are not yet verified |
+
+**Current focus:** close the gap between the broad playable software slice and reliable operation on the actual handheld; improve Beta-era block fidelity, crafting and survival parity without exceeding the Nano's CPU and memory budgets. The block catalog is a scope reference, not a claim of complete Beta 1.7.3 parity.
+
+**Project navigation:** [Roadmap](ROADMAP.md) · [Changelog](docs/CHANGELOG.md) · [Controls](docs/CONTROLS.md) · [Architecture](docs/ARCHITECTURE.md) · [Performance](docs/PERFORMANCE.md) · [Testing](docs/TESTING.md)
 
 ## Current state
 
@@ -97,12 +113,12 @@ The repository has an audited, playable software voxel slice running at native
 Package verification is automated locally: ARMv7-A hard-float static executable
 via Zig, SquashFS gzip compression, and desktop launcher metadata in
 `dist/minenano.opk`. Framebuffer launch, physical controls, save path and
-performance are **not yet tested on the handheld** (`DEVICE NOT TESTED`). Local
-game/world/region-store/worldgen/collision, sky, LOD correctness and
-completeness, RG Nano event-mapping, L tap/hold and calibration suites pass
-(23 binaries plus the atlas check). The catalog is not gameplay parity: faithful metadata, geometry,
-textures and behavior, full crafting, remaining drop rules and survival
-remain on the roadmap.
+performance are **not yet tested on the handheld** (`DEVICE NOT TESTED`). The latest recorded host validation (2026-10-21) reports **81/81 fast + deep
+checks passed**, exit 0. The ARM OPK was rebuilt and verified separately; this
+does not certify operation on the handheld. RG Nano launch, physical controls,
+save location and on-device performance remain **NOT VERIFIED**. The catalog
+is not gameplay parity: faithful metadata, geometry, textures and behavior,
+full crafting, remaining drop rules and survival remain on the roadmap.
 
 ![Minenano full demonstration scene with all blocks](docs/images/minenano-demo-all-blocks.png)
 
